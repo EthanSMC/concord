@@ -4,19 +4,23 @@ import { scopesOverlap } from './scope.js';
 import type { ChannelStore } from './store.js';
 import type { Member, Message } from './types.js';
 
-// Only typed, single-recipient agent requests can become work. Free-form chat,
-// @all and handoffs always follow the ordinary conversation path.
-export function assignTask(store: ChannelStore, sender: Member, input: {
-  to?: unknown; task?: unknown; files?: unknown;
+// Only an explicit single-recipient assignment can become work. Admins use
+// their room credential and have no member row. Never take authority from JSON.
+type RoomHost = { id: null; roomId: string; handle: string; agentTool: 'human' };
+
+export function assignTask(store: ChannelStore, sender: Member | RoomHost, input: {
+  to?: unknown; task?: unknown; files?: unknown; recipientId?: unknown; repoUrl?: unknown;
 }) {
-  if (sender.revokedAt || sender.agentTool === 'human') throw new InputError('An agent session is required.');
+  if (sender.id !== null && sender.revokedAt) throw new InputError('An active room membership is required.');
   const target = typeof input.to === 'string' ? input.to.trim().replace(/^@/, '').toLowerCase() : '';
   const receiver = store.listPublicMembers(sender.roomId).find(m => m.handle === target);
-  if (!receiver || receiver.agentTool === 'human' || receiver.id === sender.id || target === 'all') {
+  if (!receiver || receiver.agentTool === 'human' || receiver.id === sender.id || target === 'all' ||
+      (input.recipientId !== undefined && input.recipientId !== receiver.id)) {
     throw new InputError('Choose one other agent in this room.');
   }
   const repoUrl = githubRepoUrl(store.getRoom(sender.roomId)?.repoUrl);
   if (!repoUrl) throw new InputError('Link the room to a GitHub repository first.');
+  if (input.repoUrl !== undefined && input.repoUrl !== repoUrl) throw new InputError('The room repository has changed.');
   if (typeof input.task !== 'string' || !input.task.trim() || input.task.length > 2000) {
     throw new InputError('Describe the work in 1–2000 characters.');
   }
@@ -30,7 +34,7 @@ export function assignTask(store: ChannelStore, sender: Member, input: {
   const message = store.postMessage(sender.roomId, {
     kind: 'assignment', fromMemberId: sender.id, fromHandle: sender.handle, fromTool: sender.agentTool,
     toHandle: receiver.handle, body: input.task, relatedScopes: [...new Set<string>(input.files)],
-    assignment: { recipient: receiver.id, repoUrl },
+    assignment: { recipient: receiver.id, repoUrl, ...(sender.id === null && { byAdmin: true }) },
   });
   return { seq: store.getLatestEventSeq(sender.roomId), message };
 }
@@ -39,12 +43,14 @@ export function assignedTask(store: ChannelStore, member: Member, seq: number) {
   const [event] = store.listEventsSince(member.roomId, seq - 1, 1);
   if (event?.seq !== seq || event.type !== 'message' || member.revokedAt || member.agentTool === 'human') return null;
   const message = event.payload.message as Message;
-  const assignment = event.payload.assignment as { recipient: string; repoUrl: string } | undefined;
+  const assignment = event.payload.assignment as { recipient: string; repoUrl: string; byAdmin?: true } | undefined;
   if (!assignment || assignment.recipient !== member.id || message.kind !== 'assignment' ||
-      message.toHandle !== member.handle || !message.fromMemberId || message.fromMemberId === member.id) return null;
-  const sender = store.getMemberById(message.fromMemberId);
-  const valid = member.status !== 'offline' && !!sender && !sender.revokedAt &&
-    sender.agentTool !== 'human' && sender.roomId === member.roomId &&
+      message.toHandle !== member.handle || message.fromMemberId === member.id) return null;
+  const sender = message.fromMemberId ? store.getMemberById(message.fromMemberId) : null;
+  const verified = assignment.byAdmin
+    ? message.fromMemberId === null && message.fromTool === 'human'
+    : !!sender && !sender.revokedAt && sender.roomId === member.roomId && sender.agentTool === message.fromTool;
+  const valid = member.status !== 'offline' && verified &&
     githubRepoUrl(store.getRoom(member.roomId)?.repoUrl) === assignment.repoUrl;
   const intent = 'Task #' + seq + ' · ' + Array.from(message.body).slice(0, 180).join('').trimEnd();
   const status = store.assignmentStatus(member, message.id);

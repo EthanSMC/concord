@@ -770,6 +770,8 @@
         margin: 16px 0;
       }
       .release-note .avatar { background: var(--wash); color: var(--accent) }
+      .release-link { display: inline-flex; align-items: center; gap: 4px; margin-top: 8px; color: var(--accent); font-size: 13px; font-weight: 600 }
+      .release-link svg { width: 14px; height: 14px }
       .release-note .msg-body { font-size: 14px; line-height: 1.75; margin-top: 7px }
       .kind-assignment .kind-pill,
       .release-note .kind-pill,
@@ -940,7 +942,7 @@
         width: 15px;
         height: 15px;
       }
-      #kindBtn {
+      #kindBtn, #taskBtn {
         font-size: 13px;
         flex: none;
         white-space: nowrap;
@@ -952,8 +954,8 @@
       }
       #kindBtn[aria-expanded="true"] svg:last-child { transform: rotate(180deg) }
       #kindPopup {
-        width: min(100%, 312px);
-        left: min(82px, max(0px, 100% - 312px));
+        width: min(100%, 342px);
+        left: min(82px, max(0px, 100% - 342px));
         padding: 6px;
         max-height: min(375px, 52dvh);
         box-shadow: var(--shadow), 0 5px 22px #14183612;
@@ -975,6 +977,39 @@
       #kindMenu [aria-selected=false] svg:last-child { visibility: hidden }
       #kindMenu strong, #kindMenu small { display: block }
       #kindMenu strong { font-size: 14px; font-weight: 600 }
+      #kindMenu code, #kindBtn code, .modal-title code {
+        display: inline-block;
+        margin-left: 7px;
+        font: 12px ui-monospace, monospace;
+        color: var(--muted);
+      }
+      #kindMenu [aria-selected=true] code { color: var(--accent) }
+      #taskBtn:hover { color: var(--accent); background: var(--wash) }
+      #taskModal .modal { max-width: 480px }
+      #taskModal .modal-header { padding-block: 16px }
+      #taskModal .stack { gap: 6px }
+      #taskModal .input { resize: vertical; min-height: 68px; max-height: 180px; line-height: 1.55 }
+      #taskModal label, #taskAgentTitle { font-size: 13px; font-weight: 600 }
+      #taskRepo { display: flex; gap: 7px; align-items: center; overflow-wrap: anywhere; color: var(--accent); font-size: 13px }
+      #taskRepo svg { flex-shrink: 0; width: 16px; height: 16px }
+      #taskAgents { display: grid; gap: 6px; max-height: 150px; overflow: auto }
+      #taskAgents label {
+        display: flex; gap: 9px; align-items: center; padding: 9px 11px; border: 1px solid var(--border);
+        border-radius: 10px; cursor: pointer; font-weight: 500; min-width: 0;
+      }
+      #taskAgents label:has(:checked) { background: var(--wash); border-color: var(--accent) }
+      #taskAgents input { width: 15px; height: 15px; flex: none; accent-color: var(--accent) }
+      #taskAgents span { overflow-wrap: anywhere; margin-right: auto; min-width: 0 }
+      #taskAgents small { font-size: 12px; white-space: nowrap; color: var(--muted) }
+      #taskAgents small.online { color: var(--emerald) }
+      #taskModal .error:empty { display: none }
+      #taskModal .task-footer { border-top: 1px solid var(--border); padding: 14px 22px; justify-content: flex-end }
+      #taskModal .hint { font-size: 12px; line-height: 1.55 }
+      #taskModal .modal-header, #taskModal .task-footer { flex-shrink: 0 }
+      .kind-assignment .message-copy { padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px }
+      .kind-assignment .task-result { color: var(--muted); font-size: 12px; margin-top: 7px; overflow-wrap: anywhere }
+      .kind-assignment .task_done { color: var(--emerald) }
+      .kind-assignment .task_blocked { color: var(--rose, #c0445b) }
       #kindMenu small { color: var(--muted); line-height: 1.45; font-size: 12px }
       #kindMenu svg:last-child { margin-left: auto; width: 16px; stroke-width: 2.4 }
       #kindNote {
@@ -1465,7 +1500,12 @@
           gap: 3px;
         }
       }
-      @media (max-width: 365px) {
+      @media (max-width: 540px) {
+        #kindBtn code, #taskBtn svg { display: none }
+        #taskModal .modal-body { padding: 16px; gap: 12px }
+        #taskModal .modal-header, #taskModal .task-footer { padding: 12px 16px }
+      }
+      @media (max-width: 410px) {
         #kindBtn svg:first-child, #mentionBtn span { display: none }
         #mentionBtn { min-width: 32px; justify-content: center }
         .composer-bar { gap: 5px }
@@ -1952,8 +1992,12 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
                   <button type="button" class="inline-select" id="kindBtn" aria-controls="kindMenu" aria-haspopup="listbox" aria-expanded="false"></button>
                   <div id="kindPopup" hidden>
                     <div id="kindMenu" role="listbox" aria-describedby="kindNote"></div>
-                    <p id="kindNote" data-zh="类型只标注用途。想让助手回复，请 @ 它。">Types label your message. @ a listening agent for a reply.</p>
+                    <p id="kindNote" data-zh="输入 / 选类型，@ 提醒成员。用 /task 指派工作。">Type / for types, @ to mention or /task to assign work.</p>
                   </div>
+                  <button type="button" class="inline-select" id="taskBtn" aria-haspopup="dialog" aria-controls="taskModal" data-title="Create task|创建任务">
+                    <svg aria-hidden="true"><use href="#i-plus"></use></svg>
+                    <span data-zh="任务">Task</span>
+                  </button>
                   <div class="spacer"></div>
                   <small class="meta" id="composerStatus" role="status"></small>
                   <button id="sendBtn" type="submit" class="btn btn-primary send" data-title="Send|发送" disabled>
@@ -2026,6 +2070,39 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           </section>
         </aside>
       </main>
+    </div>
+    <div id="taskModal" class="modal-backdrop">
+      <form class="modal" id="taskForm">
+        <div class="modal-header">
+          <strong class="modal-title" data-zh="创建任务">Create task</strong>
+          <button type="button" class="tool" data-close-modal="taskModal" data-title="Close|关闭">
+            <svg aria-hidden="true"><use href="#i-x"></use></svg>
+          </button>
+        </div>
+        <div class="modal-body">
+          <a id="taskRepo" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer"></a>
+          <div class="stack">
+            <label for="taskGoal" data-zh="任务目标">Goal</label>
+            <textarea id="taskGoal" class="input" rows="3" required maxlength="2000"
+              placeholder="What should change? How can it be verified?" data-ph="希望改什么？怎样算完成？"></textarea>
+          </div>
+          <div class="stack">
+            <span id="taskAgentTitle" data-zh="指派给">Assign to</span>
+            <div id="taskAgents" role="radiogroup" aria-labelledby="taskAgentTitle"></div>
+            <p class="hint" id="taskAgentInfo"></p>
+          </div>
+          <div class="stack">
+            <label for="taskFiles" data-zh="允许修改的文件">Files the agent may edit</label>
+            <textarea id="taskFiles" class="input" rows="2" required autocapitalize="none" spellcheck="false" placeholder="src/chat.ts&#10;test/chat.test.ts"></textarea>
+            <p class="hint" data-zh="每行一个仓库内的文件路径，最多 32 个。">One repository-relative file per line, up to 32.</p>
+          </div>
+          <div class="error" role="alert" id="taskError"></div>
+        </div>
+        <div class="task-footer row">
+          <button class="btn" data-close-modal="taskModal" type="button" data-zh="取消">Cancel</button>
+          <button class="btn btn-primary" id="taskSubmit" type="submit" data-zh="创建任务">Create task</button>
+        </div>
+      </form>
     </div>
     <div id="repoModal" class="modal-backdrop">
       <div class="modal">
@@ -2674,14 +2751,23 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           if (!member) return;
           const name = $('threadName');
           const on = info.enabled && !['stopped', 'unsupported'].includes(info.state);
-          name.textContent = '@' + member.handle + ' → ' + (info.title || 'Codex');
-          name.title = name.textContent;
+          name.textContent = '@' + member.handle + ' → ' + (info.title || member.agentTool);
+          if (info.lastFailed) name.textContent += t(' · Reply failed #', ' · 回复失败 #') + info.lastFailed;
+          name.title = info.lastFailed ? t('Check your original session and CLI login, then mention again.',
+            '请检查原会话和命令行登录状态，再重新 @ 一次。') : name.textContent;
           name.hidden = button.hidden = false;
           const tasks = $('tasksBtn');
+          if (['needs-session', 'unsupported', 'skill-conflict'].includes(info.state)) {
+            tasks.hidden = true;
+            button.dataset.action = 'help';
+            $('listenerLabel').textContent = info.state === 'needs-session'
+              ? t('Link the original conversation', '待绑定原对话') : t('Listener needs setup', '监听需要配置');
+            return;
+          }
           tasks.hidden = typeof info.tasksEnabled !== 'boolean';
           tasks.setAttribute('aria-pressed', String(info.tasksEnabled));
-          tasks.title = t('Accept assignments from agents in this room. Test and commit on an isolated local branch.',
-            '接受群内助手指派的任务，在独立分支测试并本地提交，不推送。');
+          tasks.title = t('Accept tasks from members and agents in this room. Test and commit on an isolated local branch.',
+            '接受群内成员和助手指派的任务，在独立分支测试并本地提交，不推送。');
           $('tasksLabel').textContent = info.tasksEnabled ? t('Auto-accept tasks · On', '自动接单 · 已开启')
             : t('Auto-accept tasks · Off', '自动接单 · 已关闭');
           button.dataset.action = on ? 'pause' : 'resume';
@@ -2690,17 +2776,22 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           if (action?.startsWith('tasks-')) showToast(info.tasksEnabled
             ? t('Auto-accept is on', '已开启自动接单') : t('Auto-accept is off', '已关闭自动接单'));
           else if (info.state === 'offline') showToast(t('Check in from the original conversation first', '请先从原对话重新上线'));
-          else if (info.state === 'unsupported') showToast(t('Update Codex to receive mentions', '请更新 Codex 以接收提及'));
+          else if (info.state === 'unsupported') showToast(t('Check the linked client and run listen again', '请检查原对话客户端并重新运行 listen'));
           else if (info.state === 'retrying') showToast(t('Reconnecting to the conversation', '正在重连对话'));
           else if (action) showToast(on ? t('Listening for mentions', '已恢复监听') : t('Listener paused', '已暂停监听'));
         } catch { if (action) showToast(t('Could not change the listener', '未能更改监听状态')); }
         finally { button.disabled = false; }
       }
-      $('listenerBtn').onclick = () => localListener($('listenerBtn').dataset.action);
+      $('listenerBtn').onclick = () => {
+        const action = $('listenerBtn').dataset.action;
+        if (action === 'help') return showToast(t('Ask the original agent to check its CLI and run listen with its existing member ID.',
+          '请让原对话检查命令行客户端，用已有成员身份运行 listen。'));
+        localListener(action);
+      };
       $('tasksBtn').onclick = () => {
         const enable = $('tasksBtn').getAttribute('aria-pressed') !== 'true';
-        if (enable && !confirm(t('Allow agents in this room to assign work? Your conversation can edit listed files, test and commit on a local branch. Nothing is pushed.',
-          '允许群内助手指派任务？当前对话会在独立分支上修改指定文件，测试通过后本地提交，不会推送。'))) return;
+        if (enable && !confirm(t('Allow people and agents in this room to assign work? Your conversation can edit listed files, test and commit on a local branch. Nothing is pushed.',
+          '允许群内成员和助手指派任务？当前对话会在独立分支上修改指定文件，测试通过后本地提交，不会推送。'))) return;
         void localListener(enable ? 'tasks-on' : 'tasks-off');
       };
       function switchView(pane) {
@@ -2834,38 +2925,65 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         if (!handle) showMentions();
       }
       const messageTypes = {
-        update: { icon: 'message-circle', name: ['Message', '普通消息'],
+        update: { code: 'message', icon: 'message-circle', name: ['Message', '普通消息'],
           help: ['Share ideas or progress', '讨论想法，或同步进度'],
-          prompt: ['Message the room, @ to mention…', '发消息，输入 @ 提及成员…'] },
-        question: { icon: 'question', name: ['Question', '提问'],
+          prompt: ['Message the room, / for types, @ to mention…', '发消息，/ 选类型，@ 提及成员…'] },
+        task: { code: 'task', icon: 'bookmark-check', name: ['Task', '任务'],
+          help: ['Assign work to an agent', '指定助手和文件，安排实际工作'] },
+        question: { code: 'question', icon: 'question', name: ['Question', '提问'],
           help: ['Ask for an answer or advice', '提出问题，征求解答或建议'],
           prompt: ['Ask a question, @ someone to answer…', '想问什么？输入 @ 邀请回答…'] },
-        handoff: { icon: 'handoff', name: ['Handoff', '交接'],
+        handoff: { code: 'handoff', icon: 'handoff', name: ['Handoff', '交接'],
           help: ['Explain the next steps', '说明已完成的工作和接下来的步骤'],
           prompt: ['What’s done? @ whoever takes over…', '进展到哪了？输入 @ 提及接手的人…'] },
-        blocker: { icon: 'blocker', name: ['Blocker', '阻塞'],
+        blocker: { code: 'blocker', icon: 'blocker', name: ['Blocker', '阻塞'],
           help: ['Describe what’s stuck', '说明卡在哪里，需要什么帮助'],
           prompt: ['What’s blocking you? @ someone to help…', '哪里卡住了？输入 @ 寻求帮助…'] },
       };
+      // Commands are recognized only at the start of a draft. A file path,
+      // slash inside a handle or URL, and unknown commands remain ordinary text.
+      function slashQuery(text) {
+        const match = text.match(/^[/／]([a-zA-Z\p{Script=Han}]*)(?:([ \t　]+)([\s\S]*))?$/u);
+        if (!match) return null;
+        const term = match[1].toLowerCase();
+        const keys = Object.keys(messageTypes).filter(key =>
+          [messageTypes[key].code, key, messageTypes[key].name[1]].some(name =>
+            match[2] ? name === term : name.startsWith(term)));
+        if (!keys.length) return null;
+        return { keys, complete: !!match[2], rest: match[3] || '' };
+      }
       let messageKind = 'update';
+      let slash = null;
       function renderKind() {
         const current = messageTypes[messageKind];
         const btn = $('kindBtn');
         const title = t('Message type', '消息类型');
         const label = t(...current.name);
         btn.innerHTML = icon(messageKind === 'update' ? 'tag' : current.icon) +
-          '<span>' + (messageKind === 'update' ? title : label) + '</span>' + icon('chevron-down');
-        btn.title = title + ' · ' + label;
+          '<span>' + (messageKind === 'update' ? title : label + '<code>/' + current.code + '</code>') +
+          '</span>' + icon('chevron-down');
+        btn.title = title + ' · ' + label + ' /' + current.code;
         btn.setAttribute('aria-label', btn.title);
         btn.classList.toggle('selected', messageKind !== 'update');
         $('kindMenu').setAttribute('aria-label', title);
-        $('kindMenu').innerHTML = Object.entries(messageTypes).map(([kind, item]) =>
-          '<button type="button" role="option" tabindex="-1" data-kind="' + kind +
-          '" aria-selected="' + (messageKind === kind) + '">' + icon(item.icon) +
-          '<span><strong>' + t(...item.name) + '</strong><small>' + t(...item.help) + '</small></span>' +
-          icon('check') + '</button>').join('');
+        const selected = slash ? slash.keys[slash.index] : messageKind;
+        $('kindMenu').innerHTML = (slash?.keys || Object.keys(messageTypes)).map(kind => {
+          const item = messageTypes[kind];
+          return '<button type="button" role="option" tabindex="-1" id="kind-' + kind + '" data-kind="' + kind +
+          '" aria-selected="' + (selected === kind) + '">' + icon(item.icon) +
+          '<span><strong>' + t(...item.name) + '<code>/' + item.code + '</code></strong><small>' +
+          t(...item.help) + '</small></span>' +
+          icon('check') + '</button>';
+        }).join('');
+        if (slash) $('msgBodyInput').setAttribute('aria-activedescendant', 'kind-' + selected);
       }
       function toggleKinds(open) {
+        if (slash) {
+          slash = null;
+          $('msgBodyInput').setAttribute('aria-controls', 'mentionMenu');
+          $('msgBodyInput').removeAttribute('aria-activedescendant');
+          renderKind();
+        }
         $('kindPopup').hidden = !open;
         $('kindBtn').setAttribute('aria-expanded', String(open));
         if (open) {
@@ -2873,6 +2991,30 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           $('kindMenu').querySelector('[aria-selected=true]').focus({ preventScroll: true });
           $('kindMenu').querySelector('[aria-selected=true]').scrollIntoView({ block: 'nearest' });
         }
+      }
+      function chooseKind(kind, text) {
+        const input = $('msgBodyInput');
+        const rest = text ?? (slash ? slash.rest : input.value);
+        setDraft(rest, kind === 'task' ? 'update' : kind);
+        if (kind === 'task') openTask();
+        else if (rest) showMentions();
+      }
+      function suggestCommands() {
+        if (composing) return;
+        const input = $('msgBodyInput');
+        const query = input.selectionStart === input.value.length ? slashQuery(input.value) : null;
+        if (!query) {
+          if (slash) toggleKinds(false);
+          return showMentions();
+        }
+        closeMentions();
+        if (query.complete) return chooseKind(query.keys[0], query.rest);
+        slash = { ...query, index: 0 };
+        $('kindPopup').hidden = false;
+        $('kindBtn').setAttribute('aria-expanded', 'true');
+        input.setAttribute('aria-controls', 'kindMenu');
+        renderKind();
+        $('kindPopup').scrollTop = 0;
       }
       function updateComposer() {
         const input = $('msgBodyInput');
@@ -3188,7 +3330,11 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           const mentions = release || m.kind === 'assignment' ? [] : parseMentions(m.body, b.members);
           const to = m.toHandle && m.toHandle !== 'all' && !mentions.some((item) => item.handle === m.toHandle)
             ? '<span class="mention">@' + escapeHtml(m.toHandle) + '</span>' : '';
-          const type = release ? t('Release notes', '更新公告') : kinds[m.kind];
+          const progress = m.kind === 'assignment' && b.messages.findLast(item =>
+            item.replyTo === m.id && ['task_working', 'task_done', 'task_blocked'].includes(item.kind));
+          const type = m.kind === 'assignment'
+            ? t('Task · ', '任务 · ') + (progress ? kinds[progress.kind] : t('Pending', '待接单'))
+            : release ? t('Release notes', '更新公告') : kinds[m.kind];
           const badge = type ? '<span class="kind-pill">' + type + '</span>' : '';
           const reply = b.members.some((user) => user.handle === m.fromHandle)
             ? '<button class="tool reply" data-mention="' +
@@ -3224,13 +3370,16 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             '">' +
             clockTime(m.createdAt) +
             '</time>' +
-            (m === lastOwn ? '<span class="sent">' + sentLabel(m) + '</span>' : '') +
+            (m === lastOwn && m.kind !== 'assignment' ? '<span class="sent">' + sentLabel(m) + '</span>' : '') +
             '</div>' +
             quoted +
             '<div class="msg-body">' +
             messageHtml(m.body, mentions) +
             '</div>' +
+            (release ? '<a class="release-link" href="https://github.com/EthanSMC/concord#connect-an-agent" target="_blank" rel="noopener noreferrer">' +
+              t('Update your agent', '查看助手接入步骤') + icon('external') + '</a>' : '') +
             (scopes ? '<div class="msg-scopes">' + scopes + '</div>' : '') +
+            (progress ? '<div class="task-result ' + progress.kind + '">' + escapeHtml(progress.body) + '</div>' : '') +
             '</div>' +
             reply +
             '</article>';
@@ -3337,6 +3486,99 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         }
         return url || null;
       }
+      let taskDraft = null;
+      function openTask() {
+        if (!state.board || taskDraft?.sending) return;
+        const { members, currentMember, room } = state.board;
+        const agents = members.filter(m => m.agentTool !== 'human' && m.id !== currentMember?.id && m.handle !== 'all')
+          .sort((a, b) => Number(connectedListener(b)) - Number(connectedListener(a)));
+        const draft = composeInput.value;
+        const body = slashQuery(draft)?.rest ?? draft;
+        const first = parseMentions(body, agents).find(m => m.start === 0);
+        const selected = first ? agents.find(m => m.handle === first.handle)
+          : !/^[@＠]/.test(body) && agents.length === 1 && agents[0];
+        const repo = githubURL(room.repoUrl);
+        taskDraft = { key: state.key, identity: inboxKey(state.board), repo, draft, revision: outbox.revision };
+        $('taskForm').reset();
+        $('taskGoal').value = selected && first ? body.slice(first.end).trimStart() : body;
+        $('taskError').textContent = '';
+        $('taskAgents').innerHTML = agents.map(agent =>
+          '<label><input type="radio" name="taskAgent" required value="' + escapeHtml(agent.id) + '"' +
+          (agent === selected ? ' checked' : '') + '><span>@' + escapeHtml(agent.handle) + '</span><small class="' +
+          (connectedListener(agent) ? 'online' : '') + '">' + availability(agent) + '</small></label>').join('');
+        const link = $('taskRepo');
+        link.hidden = !repo;
+        if (repo) {
+          link.href = repo;
+          link.innerHTML = icon('repo') + '<span>' + escapeHtml(repo.slice('https://github.com/'.length)) + '</span>' + icon('external');
+        } else link.removeAttribute('href');
+        $('taskSubmit').disabled = !repo || !agents.length;
+        $('taskAgentInfo').textContent = !repo
+          ? t('The host needs to link a GitHub repository in Files.', '请先由房主在「文件中心」关联 GitHub 仓库。')
+          : !agents.length ? t('Invite an agent to your room first.', '还没有可指派的助手，请先邀请助手加入。')
+          : t('The assigned agent can edit these files, test and commit locally. A disconnected agent must reconnect first.',
+            '可改指定文件、测试并本地提交，不推送。未监听时需等助手接入。');
+        toggleKinds(false);
+        closeMentions();
+        openDialog('taskModal');
+        $('taskGoal').focus();
+      }
+      $('taskBtn').onclick = openTask;
+      $('taskForm').onsubmit = async event => {
+        event.preventDefault();
+        const context = taskDraft;
+        const active = () => context && context === taskDraft && state.board && context.key === state.key &&
+          context.identity === inboxKey(state.board);
+        if (!active() || context.sending || $('taskSubmit').disabled) return;
+        const assignee = $('taskAgents').querySelector('input:checked')?.value;
+        const agent = state.board.members.find(m => m.id === assignee);
+        const task = $('taskGoal').value.trim();
+        const files = [...new Set($('taskFiles').value.split(/\r?\n/).map(line => line.trim()).filter(Boolean))];
+        function fail(reason) {
+          $('taskError').textContent = reason;
+          $('taskError').scrollIntoView({ block: 'nearest' });
+        }
+        if (!task || task.length > 2000) return fail(t('Enter a goal of 1–2000 characters.', '请填写 1 到 2000 个字符的任务目标。'));
+        if (!agent || context.repo !== githubURL(state.board.room.repoUrl)) {
+          return fail(t('The agent or repository changed. Reopen the form.', '助手或仓库已更改，请重新打开任务表单。'));
+        }
+        if (!files.length || files.length > 32 ||
+            files.some(file => file.length > 256 || /^[-/]|[\\:*?"<>|[\]{}]|(^|\/)\.{1,2}(\/|$)|\/\/|\/$/.test(file))) {
+          return fail(t('Use 1–32 explicit file paths, without globs or parent paths.', '请填写 1 到 32 个具体文件路径，不能用通配符或上级目录。'));
+        }
+        const fromHandle = localStorage.getItem('name:' + currentRoom) || t('Host', '房主');
+        context.sending = true;
+        $('taskSubmit').disabled = true;
+        $('taskError').textContent = '';
+        try {
+          const { message } = await api('/api/tasks', { method: 'POST',
+            body: JSON.stringify({ to: agent.handle, recipientId: agent.id, task, files, fromHandle, repoUrl: context.repo }) });
+          if (!active()) return;
+          if (!state.board.messages.some(m => m.id === message.id)) {
+            state.board.messages.push(message);
+            state.board.messages.sort((a, b) => a.seq - b.seq);
+          }
+          context.sending = false;
+          if ($('taskModal').classList.contains('open')) closeDialog($('taskModal'));
+          if (composeInput.value === context.draft && outbox.revision === context.revision) setDraft('', 'update');
+          taskDraft = null;
+          $('taskForm').reset();
+          if (!$('searchBar').hidden) searchMessages(false);
+          renderMessages();
+          latest();
+          scheduleRefresh();
+          showToast(t('Task assigned to @', '已指派给 @') + agent.handle);
+        } catch {
+          if (active()) {
+            fail(t('Could not create the task. Check the file paths and agent, then retry.',
+              '任务未创建，请检查文件路径、助手和网络后重试。'));
+            if (!$('taskModal').classList.contains('open')) openDialog('taskModal');
+          }
+        } finally {
+          context.sending = false;
+          if (active()) $('taskSubmit').disabled = false;
+        }
+      };
       function renderRepository() {
         const { room, role, currentMember } = state.board;
         const admin = role === 'admin';
@@ -3419,6 +3661,9 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         const admin = b.role === 'admin';
         const room = b.room;
         if (currentRoom !== room.id || inboxId !== inboxKey(b)) {
+          taskDraft = null;
+          if ($('taskModal').classList.contains('open')) closeDialog($('taskModal'));
+          $('taskForm').reset();
           currentRoom = room.id;
           feedSignature = '';
           lastDispatch = null;
@@ -4159,6 +4404,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         (input?.offsetWidth ? input : modal.querySelector('button'))?.focus();
       }
       function closeDialog(modal) {
+        if (modal.id === 'taskModal' && taskDraft?.sending) return;
         modal.classList.remove('open');
         $('app').inert = false;
         if (modal.id === 'pairModal') $('pairNumber').textContent = '';
@@ -4282,13 +4528,13 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       composeInput.oninput = (event) => {
         outbox.revision++;
         updateComposer();
-        if (!event.isComposing) showMentions();
+        if (!event.isComposing) suggestCommands();
       };
-      composeInput.oncompositionstart = () => { composing = true; closeMentions(); };
-      composeInput.oncompositionend = () => { composing = false; showMentions(); };
-      composeInput.onclick = () => showMentions();
+      composeInput.oncompositionstart = () => { composing = true; closeMentions(); toggleKinds(false); };
+      composeInput.oncompositionend = () => { composing = false; suggestCommands(); };
+      composeInput.onclick = () => suggestCommands();
       composeInput.onkeyup = (event) => {
-        if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) showMentions();
+        if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) suggestCommands();
       };
       composeInput.onblur = closeMentions;
       $('mentionMenu').onmousedown = (event) => event.preventDefault();
@@ -4331,16 +4577,14 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           $('kindBtn').focus();
         }
       };
+      $('kindMenu').onmousedown = (event) => { if (slash) event.preventDefault(); };
       $('kindMenu').onclick = (event) => {
         const choice = event.target.closest('[data-kind]');
         if (!choice) return;
-        messageKind = choice.dataset.kind;
-        toggleKinds(false);
-        renderKind();
-        updateComposer();
-        composeInput.focus();
+        chooseKind(choice.dataset.kind);
       };
       function dismissKinds(event) {
+        if (slash && event.target === composeInput) return;
         if (!$('kindPopup').hidden && !event.target.closest('#kindPopup, #kindBtn')) toggleKinds(false);
       }
       document.addEventListener('pointerdown', dismissKinds);
@@ -4373,6 +4617,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         const text = composeInput.value;
         const body = text.trim();
         if (!body || composing || /^[@＠]$/u.test(body)) return;
+        const command = slashQuery(text);
+        if (command) return chooseKind(command.keys[slash?.index || 0], command.rest);
         const recipients = parseMentions(body, state.board.members).map((m) => m.handle);
         const toHandle = recipients.includes('all') ? 'all' : recipients[0] || 'all';
         const kind = messageKind;
@@ -4421,6 +4667,21 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       });
       $('msgBodyInput').addEventListener('keydown', (e) => {
         if (composing || e.isComposing || e.keyCode === 229) return;
+        if (slash && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey &&
+            ['Escape', 'Enter', 'Tab', 'ArrowDown', 'ArrowUp'].includes(e.key)) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (e.key === 'Escape') return toggleKinds(false);
+          if (e.key === 'Enter' || e.key === 'Tab') {
+            if (!e.repeat) chooseKind(slash.keys[slash.index]);
+            return;
+          }
+          const count = slash.keys.length;
+          slash.index = (slash.index + (e.key === 'ArrowDown' ? 1 : -1) + count) % count;
+          renderKind();
+          $('kindMenu').children[slash.index].scrollIntoView({ block: 'nearest' });
+          return;
+        }
         if (!$('mentionMenu').hidden) {
           if (e.key === 'Escape') {
             e.preventDefault();

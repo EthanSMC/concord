@@ -450,18 +450,20 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           return;
         }
 
-        // ---------- Cloud / Headless Agent REST Endpoints (strictly member's own access key) ----------
-
-        if (req.method === 'POST' && pathname === '/api/agent/assign') {
-          if (auth.role !== 'member' || auth.member.agentTool === 'human') {
-            sendJson(res, 403, { error: 'An agent session is required.' });
-            return;
-          }
-          const body = (await readJsonBody(req)) as Parameters<typeof assignTask>[2] | undefined;
-          sendJson(res, 201, assignTask(store, auth.member, body ?? {}));
+        // The dashboard and agent clients share validation and delivery. Only
+        // a verified agent recipient may read or update the execution record.
+        if (req.method === 'POST' && (pathname === '/api/tasks' || pathname === '/api/agent/assign')) {
+          const body = (await readJsonBody(req) ?? {}) as Parameters<typeof assignTask>[2] & { fromHandle?: unknown };
+          const label = typeof body.fromHandle === 'string'
+            ? body.fromHandle.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 60) : '';
+          const sender = auth.role === 'member' ? auth.member : {
+            id: null, roomId: auth.room.id, agentTool: 'human' as const, handle: label || 'Host',
+          };
+          sendJson(res, 201, assignTask(store, sender, body));
           return;
         }
 
+        // ---------- Cloud / Headless Agent REST Endpoints (strictly member's own access key) ----------
         const taskRoute = pathname.match(/^\/api\/agent\/tasks\/([1-9]\d*)$/);
         if (taskRoute && (req.method === 'GET' || req.method === 'POST')) {
           if (auth.role !== 'member' || auth.member.agentTool === 'human') {
@@ -497,7 +499,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             status: body.status,
           });
           const board = store.getBoardSnapshot(auth.room.id, { messageLimit: 15, decisionLimit: 10 });
-          sendJson(res, 200, { member, board });
+          sendJson(res, 200, { member, board, listenerNotice: store.listenerNotice(member) });
           return;
         }
 
@@ -608,6 +610,9 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           }
           const controller = new AbortController();
           res.once('close', () => controller.abort());
+          if (mentionsOnly && reqUrl.searchParams.has('client_version')) {
+            store.confirmListener(auth.member, reqUrl.searchParams.get('client_version')!);
+          }
           const resWait = await store.waitForEvents(auth.member, {
             sinceSeq: sinceSeqRaw !== null ? Number.parseInt(sinceSeqRaw, 10) : undefined,
             timeoutSeconds: timeoutRaw !== null ? Number.parseInt(timeoutRaw, 10) : 25,
@@ -650,6 +655,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           sendJson(res, 200, {
             role: auth.role,
             currentMember: auth.role === 'member' ? { id: auth.member.id, handle: auth.member.handle } : null,
+            listenerNotice: auth.role === 'member' ? store.listenerNotice(auth.member) : undefined,
             defaultPublicUrl,
             ...snap,
             room: {

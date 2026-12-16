@@ -158,6 +158,10 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         `Then pass your session's access_key on subsequent channel tools, including channel_assign for scoped agent tasks.`;
 
   const project = githubRepoUrl(auth.room.repoUrl);
+  const noticeFor = (member: Member) => {
+    const notice = store.listenerNotice(member);
+    return notice ? 'Concord ' + notice.version + ' · ' + notice.body + '\n' : '';
+  };
   const server = new McpServer(
     {
       name: 'concord',
@@ -293,7 +297,7 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         content: [
           {
             type: 'text',
-            text: `Checked in as ${member.handle}.\n\n${formatBoardText(snap, member.handle)}${pingNotice}`,
+            text: noticeFor(member) + `Checked in as ${member.handle}.\n\n${formatBoardText(snap, member.handle)}${pingNotice}`,
           },
         ],
       };
@@ -456,7 +460,7 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         decisionLimit: include_decisions ?? 15,
       })!;
       return {
-        content: [{ type: 'text', text: formatBoardText(snap, selfHandle) }],
+        content: [{ type: 'text', text: noticeFor(resolved.member) + formatBoardText(snap, selfHandle) }],
       };
     }
   );
@@ -598,11 +602,12 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
       }
 
       const lines = result.events.map((e) => `- seq #${e.seq} [${e.type}] ${e.summary}`);
+      if (result.listenerNotice) lines.unshift('Concord ' + result.listenerNotice.version + ' · ' + result.listenerNotice.body);
       return {
         content: [
           {
             type: 'text',
-            text: `Received ${result.events.length} update(s) (latest seq: ${result.latestSeq}):\n${lines.join('\n')}`,
+            text: `Received ${lines.length} update(s) (latest seq: ${result.latestSeq}):\n${lines.join('\n')}`,
           },
         ],
       };

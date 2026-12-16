@@ -10,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { run, startDashboard, wakeNotice } from '../scripts/connect.mjs';
+import { currentRelease } from '../src/release.js';
 import { createChannelServer } from '../src/server.js';
 import { ChannelStore } from '../src/store.js';
 
@@ -40,6 +41,64 @@ async function until(check: () => boolean, what: string) {
     await delay(30);
   }
 }
+
+test('a release reaches each existing agent, persists offline and never turns into a room reply', async t => {
+  const { store, room, api, url, post } = await setup(t);
+  const second = store.createRoom('private');
+  store.updateRoom(second.id, { allowSelfRegister: false });
+  const member = (owner: string, roomId = room.id, agentTool = 'opencode') =>
+    store.createMember(roomId, { owner, agentTool });
+  const a = member('live'), b = member('off'), other = member('second', second.id);
+  const human = member('alice', room.id, 'human'), revoked = member('revoked');
+  store.checkin(b, { status: 'offline', task: 'Away' });
+  store.revokeMember(room.id, revoked.id);
+  const since = store.getLatestEventSeq(room.id);
+  const live = store.waitForEvents(a, { sinceSeq: since, mentionsOnly: true, timeoutSeconds: 1 });
+  assert.equal(store.publishRelease(currentRelease), 2);
+  const batch = await live;
+  assert.equal(batch.timedOut, false);
+  assert.equal(batch.listenerNotice?.body, currentRelease.listenerNotice);
+  assert.equal(batch.latestSeq, batch.listenerNotice?.seq);
+  assert.deepEqual(batch.events, []);
+  assert.equal(store.getMention(a, batch.latestSeq), null);
+  assert.equal(store.listenerNotice(human), undefined);
+  assert.equal(store.listenerNotice(revoked), undefined);
+  assert.equal(store.listenerNotice(member('later')), undefined);
+  assert.equal(store.listenerNotice(b)?.version, currentRelease.id);
+  assert.equal(store.listenerNotice(other)?.version, currentRelease.id);
+  assert.notEqual(store.listenerNotice(other)?.seq, batch.latestSeq);
+  const read = async () => (await fetch(url + '/api/board', {
+    headers: { Authorization: 'Bearer ' + b.token },
+  })).json();
+  assert.equal((await read()).listenerNotice.body, currentRelease.listenerNotice);
+  const checkin = await (await api('checkin', b.token, { task: 'Returning', status: 'idle' })).json();
+  assert.equal(checkin.listenerNotice.version, currentRelease.id);
+  const msg = post('@' + b.handle + ' ping');
+  const path = 'wait?mentions_only=true&since_seq=' + since + '&timeout_seconds=1&client_version=';
+  const before = await (await api(path + '0.0.0', b.token)).json();
+  assert.equal(before.listenerNotice.body, currentRelease.listenerNotice);
+  assert.deepEqual(before.events.map((e: any) => e.payload.message.id), [msg.id]);
+  const mcp = new Client({ name: 'release-test', version: '1' });
+  await mcp.connect(new StreamableHTTPClientTransport(new URL(url + '/mcp'),
+    { requestInit: { headers: { Authorization: 'Bearer ' + b.token } } }));
+  try {
+    for (const [name, args] of [
+      ['channel_board', {}], ['channel_checkin', { task: 'Returning' }],
+      ['channel_wait', { since_seq: since, mentions_only: true, timeout_seconds: 1 }],
+    ] as const) {
+      const result = await mcp.callTool({ name, arguments: args });
+      assert.ok(JSON.stringify(result.content).includes(currentRelease.listenerNotice), name);
+    }
+  } finally { await mcp.close(); }
+  const after = await (await api(path + currentRelease.id, b.token)).json();
+  assert.equal(after.listenerNotice, undefined);
+  assert.equal((await read()).listenerNotice, undefined);
+  assert.equal(after.events.length, 1);
+  assert.equal(store.publishRelease(currentRelease), 0);
+  assert.equal(store.listenerNotice(b), undefined);
+  assert.equal(store.listenerNotice(other)?.body, currentRelease.listenerNotice);
+  assert.equal(store.listenerNotice(a)?.body, currentRelease.listenerNotice);
+});
 
 test('exact mention routing is shared by long polling, inbox, replies, and MCP', async t => {
   const { store, room, api, url, post } = await setup(t);

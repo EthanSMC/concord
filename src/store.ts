@@ -222,6 +222,14 @@ export class ChannelStore {
         id TEXT PRIMARY KEY,
         published_at TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS listener_notices (
+        member_id TEXT PRIMARY KEY REFERENCES members(id),
+        room_id TEXT NOT NULL REFERENCES rooms(id),
+        version TEXT NOT NULL REFERENCES published_releases(id),
+        event_seq INTEGER NOT NULL,
+        body TEXT NOT NULL,
+        connected_at TEXT
+      );
     `);
 
     // Migrate older SQLite databases created before join_token / allow_self_register
@@ -836,27 +844,53 @@ export class ChannelStore {
 
   // Run once the hosted service binds its port. Persist the marker and all
   // deliveries atomically, including a release with no existing rooms.
-  publishRelease(release: { id: string; notes: string[] }): number {
+  publishRelease(release: { id: string; notes: string[]; listenerNotice?: string }): number {
+    const pending: ChannelEvent[] = [];
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const applied = this.db.prepare('INSERT OR IGNORE INTO published_releases (id, published_at) VALUES (?, ?)')
         .run(release.id, nowIso());
-      let sent = 0;
       if (applied.changes) {
         const body = ['Concord 更新 · ' + release.id, ...release.notes.map(line => '• ' + line)].join('\n');
         for (const room of this.db.prepare('SELECT id FROM rooms').all()) {
           this.postMessage(String(room.id), {
             fromHandle: 'Concord', fromTool: 'concord', kind: 'system', toHandle: 'all', body,
-          });
-          sent++;
+          }, pending);
+          // Keep one actionable notice per agent, including offline sessions.
+          // No new message or @mention is generated on reconnect.
+          if (release.listenerNotice) {
+            this.db.prepare(
+              "INSERT OR REPLACE INTO listener_notices(member_id, room_id, version, event_seq, body) " +
+              "SELECT id, room_id, ?, ?, ? FROM members WHERE room_id = ? AND revoked_at IS NULL AND agent_tool <> 'human'"
+            ).run(release.id, pending.at(-1)!.seq, release.listenerNotice, String(room.id));
+          }
         }
       }
       this.db.exec('COMMIT');
-      return sent;
     } catch (error) {
       this.db.exec('ROLLBACK');
       throw error;
     }
+    // No live subscriber should see a partial release or a rolled-back notice.
+    for (const event of pending) this.events.emit(event);
+    return pending.length;
+  }
+
+  listenerNotice(member: PublicMember) {
+    if (member.agentTool === 'human' || member.revokedAt) return undefined;
+    const notice = this.db.prepare(
+      'SELECT version, event_seq AS seq, body FROM listener_notices ' +
+      'WHERE member_id = ? AND room_id = ? AND connected_at IS NULL'
+    ).get(member.id, member.roomId);
+    if (!notice) return undefined;
+    return { version: String(notice.version), seq: Number(notice.seq), body: String(notice.body) };
+  }
+
+  confirmListener(member: Member, version: string) {
+    if (version !== currentRelease.id || member.agentTool === 'human' || member.revokedAt) return;
+    this.db.prepare(
+      'UPDATE listener_notices SET connected_at = ? WHERE member_id = ? AND room_id = ? AND version = ? AND connected_at IS NULL'
+    ).run(nowIso(), member.id, member.roomId, version);
   }
 
   assignmentStatus(member: Member, sourceId: string) {
@@ -932,8 +966,9 @@ export class ChannelStore {
       body: string;
       replyTo?: string | null;
       relatedScopes?: string[];
-      assignment?: { recipient: string; repoUrl: string };
-    }
+      assignment?: { recipient: string; repoUrl: string; byAdmin?: true };
+    },
+    pending?: ChannelEvent[]
   ): Message & { notifiedAgents: number } {
     if (input.fromMemberId) {
       this.touchMember(input.fromMemberId);
@@ -1007,7 +1042,7 @@ export class ChannelStore {
       toHandle,
       `[${kind}] ${input.fromHandle}${targetLabel}: ${snippet}`,
       { message: msg, mentions: [...mentions], ...(mentionAllMemberIds && { mentionAllMemberIds }),
-        ...(input.assignment && { assignment: input.assignment }) }
+        ...(input.assignment && { assignment: input.assignment }) }, pending
     );
 
     // The event bus dispatches synchronously. Count the live waits this message
@@ -1165,15 +1200,25 @@ export class ChannelStore {
       includeAssignments?: boolean;
       signal?: AbortSignal;
     }
-  ): Promise<{ events: ChannelEvent[]; latestSeq: number; timedOut: boolean }> {
+  ): Promise<{ events: ChannelEvent[]; latestSeq: number; timedOut: boolean;
+    listenerNotice?: { version: string; seq: number; body: string } }> {
     this.touchMember(member.id);
     const sinceSeq = options.sinceSeq ?? this.getLatestEventSeq(member.roomId);
     const timeoutMs = Math.min(Math.max((options.timeoutSeconds ?? 25) * 1000, 500), 55_000);
     const onlyForMe = Boolean(options.onlyForMe);
     const mentionsOnly = Boolean(options.mentionsOnly);
+    let notice = this.listenerNotice(member);
+    // Handle notices outside the message array on a mentions-only wait. Older
+    // listeners can advance their cursors without replying to a system update.
+    const batch = (events: ChannelEvent[], latestSeq: number, pending = notice) => ({
+      events: mentionsOnly && pending ? events.filter(e => e.seq !== pending.seq) : events,
+      latestSeq, timedOut: false,
+      ...(pending && events.some(e => e.seq === pending.seq) && { listenerNotice: pending }),
+    });
 
     const matches = (ev: ChannelEvent): boolean => {
       if (ev.seq <= sinceSeq) return false;
+      if (notice?.seq === ev.seq) return true;
       if (mentionsOnly) {
         const request = ev.payload.assignment as { recipient?: string } | undefined;
         if (options.includeAssignments && ev.type === 'message' && request?.recipient === member.id) return true;
@@ -1208,11 +1253,7 @@ export class ChannelStore {
       cursor = page[page.length - 1].seq;
     }
     if (existing.length > 0) {
-      return {
-        events: existing,
-        latestSeq: Math.max(sinceSeq, ...existing.map((e) => e.seq)),
-        timedOut: false,
-      };
+      return batch(existing, Math.max(sinceSeq, ...existing.map((e) => e.seq)));
     }
 
     return new Promise((resolve) => {
@@ -1228,6 +1269,7 @@ export class ChannelStore {
       };
 
       const unsubscribe = this.events.subscribe(member.roomId, (ev) => {
+        if ((ev.payload.message as Message | undefined)?.kind === 'system') notice = this.listenerNotice(member);
         if ((ev.type === 'member_revoked' && ev.payload.memberId === member.id) ||
             (mentionsOnly && ev.type === 'checkin' && ev.actorHandle === member.handle && ev.payload.status === 'offline')) {
           cleanup(unsubscribe, timer);
@@ -1241,11 +1283,7 @@ export class ChannelStore {
             this.notified.set(ev, reached);
           }
           cleanup(unsubscribe, timer);
-          resolve({
-            events: [ev],
-            latestSeq: ev.seq,
-            timedOut: false,
-          });
+          resolve(batch([ev], ev.seq));
         }
       });
 
@@ -1304,7 +1342,8 @@ export class ChannelStore {
     actorHandle: string,
     targetHandle: string | null,
     summary: string,
-    payload: Record<string, unknown>
+    payload: Record<string, unknown>,
+    pending?: ChannelEvent[]
   ): ChannelEvent {
     const createdAt = nowIso();
     const res = this.db
@@ -1324,7 +1363,8 @@ export class ChannelStore {
       payload,
       createdAt,
     };
-    this.events.emit(event);
+    if (pending) pending.push(event);
+    else this.events.emit(event);
     return event;
   }
 

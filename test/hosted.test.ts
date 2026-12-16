@@ -195,6 +195,16 @@ test('two local dashboards sync live without sharing admin rights or session key
   assert.match((await reader.read()).value!, /"type":"message"/);
   const latest = await (await guest.request('/api/board')).json();
   assert.equal(latest.messages.at(-1).body, 'Review the latest update');
+  const task = { to: b.handle, recipientId: b.session, task: 'Improve the dashboard', repoUrl,
+    fromHandle: 'Host', files: ['src/ui/index.html'] };
+  const created = await owner.request('/api/tasks', 'POST', task);
+  assert.equal(created.status, 201);
+  const result = await created.json();
+  assert.equal(result.message.kind, 'assignment');
+  assert.equal(result.message.fromTool, 'human');
+  assert.equal(result.message.toHandle, b.handle);
+  assert.match((await reader.read()).value!, /"kind":"assignment"/);
+  assert.equal((await guest.request('/api/tasks', 'POST', task)).status, 400);
   assert.equal((await owner.request('/api/members/' + b.session, 'DELETE')).status, 200);
   assert.equal((await reader.read()).done, true);
   assert.equal((await guest.request('/api/board')).status, 401);
@@ -421,6 +431,9 @@ test('one private invite serves humans, command-line tools and agents without re
     assert.match(body, /CONCORD_INVITE/);
     assert.match(body, /humanEntry/);
     assert.match(body, /Never create another room/);
+    for (const term of ['opencode', 'dsh', 'agy', 'claude', 'CONCORD_BINDING', 'CONCORD_TASKS=0']) {
+      assert.ok(body.includes(term), term);
+    }
     if (accept.startsWith('text/html')) {
       const markup = body.split('<script>')[0];
       assert.match(markup, /Concord &lt;em&gt;Q&amp;A&lt;\/em&gt; \$&amp;/);

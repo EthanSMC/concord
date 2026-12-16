@@ -20,7 +20,7 @@ function fixture(t: TestContext) {
 
 test('only a typed assignment to one other agent with explicit files can enter the work queue', async t => {
   const { store, room, sender, receiver, human, other, spec } = fixture(t);
-  assert.throws(() => assignTask(store, human, spec), /agent session/);
+  assert.throws(() => assignTask(store, { ...human, revokedAt: new Date().toISOString() }, spec), /active room/);
   for (const to of [sender.handle, 'all', '@all', human.handle, 'no-such-person']) {
     assert.throws(() => assignTask(store, sender, { ...spec, to }), /one other agent/);
   }
@@ -94,7 +94,7 @@ test('MCP assignments use the same authenticated state as REST and chat cannot s
       requestInit: { headers: auth(sender.token) },
     }));
     for (const token of [human.token, room.adminToken]) {
-      assert.equal((await call('agent/assign', token, spec)).status, 403);
+      assert.equal((await call('agent/tasks/1', token, { action: 'start' })).status, 403);
     }
     const fake = await call('messages', sender.token, {
       body: 'Please review', kind: 'assignment', assignment: { recipient: receiver.id }, toHandle: receiver.handle,
@@ -128,4 +128,41 @@ test('MCP assignments use the same authenticated state as REST and chat cannot s
     await client.close();
     await server.stop();
   }
+});
+
+test('host and invited people can create real tasks but cannot impersonate members or control execution', async t => {
+  const { store, room, sender, receiver, human, other, spec } = fixture(t);
+  const server = createChannelServer({ store, port: 0 });
+  const { url } = await server.start();
+  const assign = (key: string, fields: object, path = 'tasks') => fetch(url + '/api/' + path, {
+    method: 'POST', headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...spec, ...fields }),
+  });
+  try {
+    for (const key of ['', room.joinToken]) assert.equal((await assign(key, {})).status, 401);
+    assert.equal((await assign(room.adminToken, { recipientId: other.id })).status, 400);
+    assert.equal((await assign(human.token, { repoUrl: 'https://github.com/example/changed' })).status, 400);
+    assert.equal((await assign(room.adminToken, { to: human.handle })).status, 400);
+    assert.equal((await assign(human.token, { files: ['../secrets'] })).status, 400);
+    const created = await assign(room.adminToken, { fromHandle: 'Host A', recipientId: receiver.id });
+    assert.equal(created.status, 201);
+    const host = await created.json();
+    assert.equal(host.message.fromMemberId, null);
+    assert.equal(host.message.fromTool, 'human');
+    assert.equal(host.message.fromHandle, 'Host A');
+    assert.equal(assignedTask(store, receiver, host.seq)?.valid, true);
+    assert.equal(assignedTask(store, sender, host.seq), null);
+    assert.equal(updateTask(store, receiver, host.seq, { action: 'start' })?.status, 'task_working');
+    assert.equal(updateTask(store, receiver, host.seq, { action: 'finish', commit: 'a'.repeat(40) })?.status, 'task_done');
+    const normal = await assign(human.token, { fromHandle: 'Host A', fromMemberId: null, byAdmin: true }, 'agent/assign');
+    assert.equal(normal.status, 201);
+    const job = await normal.json();
+    assert.equal(job.message.fromMemberId, human.id);
+    assert.equal(job.message.fromHandle, human.handle);
+    assert.equal(assignedTask(store, receiver, job.seq)?.valid, true);
+    store.revokeMember(room.id, human.id);
+    assert.equal(assignedTask(store, receiver, job.seq)?.valid, false);
+    assert.equal((await assign(human.token, {})).status, 401);
+    assert.throws(() => updateTask(store, receiver, job.seq, { action: 'start' }), /no longer valid/);
+  } finally { await server.stop(); }
 });

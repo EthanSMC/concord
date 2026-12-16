@@ -15,9 +15,10 @@ describe('ChannelStore coordination engine', () => {
   it('keeps release delivery idempotent across actual database restarts', () => {
     const dir = mkdtempSync(join(tmpdir(), 'concord-update-'));
     const file = join(dir, 'room.db');
-    const release = { id: 'restart', notes: ['One notice'] };
+    const release = { id: 'restart', notes: ['One notice'], listenerNotice: 'Reconnect' };
     const first = new ChannelStore(file, undefined, true);
     const room = first.createRoom('First');
+    const agent = first.createMember(room.id, { owner: 'off', agentTool: 'claude' });
     try {
       assert.equal(first.publishRelease(release), 1);
     } finally { first.close(); }
@@ -25,6 +26,7 @@ describe('ChannelStore coordination engine', () => {
     try {
       assert.equal(second.publishRelease(release), 0);
       assert.equal(second.listMessages(room.id).length, 1);
+      assert.equal(second.listenerNotice(agent)?.body, 'Reconnect');
     } finally {
       second.close();
       rmSync(dir, { recursive: true, force: true });
