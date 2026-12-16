@@ -780,6 +780,12 @@
 
       [data-hosted="false"] .hosted-only,
       [data-hosted="true"] .self-only { display: none !important; }
+      html:not([data-local]) .local-only,
+      [data-local] #authGate > :not(.brand, #authError),
+      [data-local] #copyKeyBtn,
+      [data-local] #addMemberBtn { display: none !important; }
+      [data-local] #roomBadgeBtn { cursor: default; }
+      #localIdentity { color: var(--muted); font-size: 13px; margin-right: auto; }
       .gate-card a { color: var(--accent); }
       .gate-card form { display: grid; gap: 10px; }
       .gate-card form .input { width: 100%; }
@@ -899,6 +905,7 @@
         </div>
         <button id="roomBadgeBtn" class="room-badge" title="View or create project rooms">Loading...</button>
         <span id="livePill" class="live-pill offline">Connecting</span>
+        <span class="local-only" id="localIdentity"></span>
 
         <div
           class="share-url-wrap self-only"
@@ -1250,7 +1257,10 @@
       }
 
       const hosted = document.documentElement.dataset.hosted === 'true';
+      const localOrigin = document.documentElement.dataset.local;
+      const localHelp = 'Open your private Concord shortcut on this computer to enter the room.';
       function getBaseUrl() {
+        if (localOrigin) return localOrigin;
         if (hosted) return window.location.origin;
         const raw = ($('publicUrlInput').value || window.location.origin).trim();
         return raw.replace(/\/+$/, '') || window.location.origin;
@@ -1284,6 +1294,13 @@
       }
 
       function initKey() {
+        if (localOrigin) {
+          // The temporary key works only with this local process.
+          const launch = new URLSearchParams(location.hash.slice(1)).get('local');
+          if (location.hash) history.replaceState({}, '', '/');
+          if (launch) localStorage.setItem('concord_local', launch);
+          return localStorage.getItem('concord_local') || '';
+        }
         const params = new URLSearchParams(window.location.search);
         const urlKey = params.get('key');
         if (urlKey) {
@@ -1332,7 +1349,7 @@
         $('publicUrlInput').value = savedUrl || window.location.origin;
         $('tunnelCmd').textContent = `cloudflared tunnel --url ${window.location.origin}`;
 
-        const urlInvite = detectInviteFromUrl();
+        const urlInvite = !localOrigin && detectInviteFromUrl();
         if (urlInvite) {
           history.replaceState({}, '', '/');
           await showInviteLanding(urlInvite);
@@ -1346,7 +1363,7 @@
         }
 
         if (!state.key) {
-          showAuthGate();
+          showAuthGate(localOrigin ? localHelp : '');
           return;
         }
 
@@ -1358,8 +1375,8 @@
           connectSse();
           const mdRes = await api('/api/agents-md').catch(() => ({ content: '' }));
           state.agentsMd = mdRes.content || '';
-        } catch {
-          showAuthGate('Invalid or expired Concord key.');
+        } catch (error) {
+          showAuthGate(localOrigin ? error.message + ' ' + localHelp : 'Invalid or expired Concord key.');
         }
       }
 
@@ -1374,7 +1391,12 @@
         const data = await api('/api/board');
         state.role = data.role;
         state.board = data;
-        if (data.currentMember) {
+        if (localOrigin) {
+          $('localIdentity').textContent = 'Local dashboard · ' + (data.role === 'admin' ? 'Room admin' : data.currentMember.handle);
+          $('disconnectBtn').textContent = 'Stop local dashboard';
+          $('roomBadgeBtn').disabled = true;
+          $('roomBadgeBtn').title = data.room.id;
+        } else if (data.currentMember) {
           const me = data.members.find(m => m.id === data.currentMember.id);
           if (me) me.token = state.key;
         }
@@ -1403,8 +1425,8 @@
             headers: { Authorization: 'Bearer ' + state.key }, signal: controller.signal,
           });
           if (res.status === 401) {
-            localStorage.removeItem('concord_key');
-            showAuthGate('This key is no longer valid.');
+            localStorage.removeItem(localOrigin ? 'concord_local' : 'concord_key');
+            showAuthGate(localOrigin ? 'Access has ended. ' + localHelp : 'This key is no longer valid.');
             return;
           }
           if (!res.ok || !res.body) throw new Error('Stream unavailable');
@@ -1438,7 +1460,7 @@
         const b = state.board;
         if (!b) return;
 
-        $('roomBadgeBtn').textContent = b.room.name + (state.role === 'admin' ? ' ▾' : '');
+        $('roomBadgeBtn').textContent = b.room.name + (!localOrigin && state.role === 'admin' ? ' ▾' : '');
         $('addMemberBtn').style.display = state.role === 'admin' ? '' : 'none';
         $('inviteBtn').style.display = state.role === 'admin' ? '' : 'none';
 
@@ -1977,7 +1999,18 @@
         finally { button.disabled = false; }
       });
       $('copyKeyBtn').addEventListener('click', () => copyText(state.key, 'Key copied. Store it privately.'));
-      $('disconnectBtn').addEventListener('click', () => {
+      $('disconnectBtn').addEventListener('click', async () => {
+        if (localOrigin) {
+          try {
+            await api('/local/stop', { method: 'POST' });
+            state.eventSource?.abort();
+            clearTimeout(state.refreshTimer);
+            localStorage.removeItem('concord_local');
+            state.key = '';
+            showAuthGate('Local dashboard stopped. Reopen your Concord shortcut to return.');
+          } catch { showToast('Could not stop the local dashboard.'); }
+          return;
+        }
         if (!confirm('Save your key privately before disconnecting. Remove it from this browser?')) return;
         localStorage.removeItem('concord_key');
         location.replace('/');

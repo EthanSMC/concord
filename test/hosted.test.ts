@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, statSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, statSync, readFileSync } from 'node:fs';
+import { get } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { run } from '../scripts/connect.mjs';
+import { dirname, join } from 'node:path';
+import { run, startDashboard } from '../scripts/connect.mjs';
 import { ChannelStore } from '../src/store.js';
 import { createChannelServer } from '../src/server.js';
 
@@ -85,4 +86,96 @@ test('standalone connector reuses the local room, joins by invite and finishes a
   await assert.rejects(run(['connect', 'cloud'], {}, peer, url), /401/);
   await run(['connect', 'cloud'], { CONCORD_JOIN_KEY: store.getRoom(a.roomId)!.joinToken }, peer, url);
   assert.equal((await run(['connect', 'cloud'], {}, peer, url)).roomId, a.roomId);
+});
+
+async function localPanel(t: import('node:test').TestContext, url: string, connection: {
+  session: string; sessionFile: string; humanEntry: string;
+}) {
+  const shortcut = readFileSync(connection.humanEntry, 'utf8');
+  assert.match(shortcut, /dashboard/);
+  assert.ok(shortcut.includes(connection.session));
+  const panel = await startDashboard(dirname(connection.sessionFile), connection.session, url);
+  t.after(panel.close);
+  assert.match(panel.url, /^http:\/\/127\.0\.0\.1:\d+$/);
+  const html = readFileSync(panel.entryFile, 'utf8');
+  const key = html.match(/#local=([a-f0-9-]+)/)![1];
+  assert.doesNotMatch(shortcut + html + JSON.stringify(panel), /(?:cadm|cjoin|cc)_[\w-]{15,}/);
+  assert.ok(!(shortcut + JSON.stringify(panel)).includes(key));
+  if (process.platform !== 'win32') {
+    assert.equal(statSync(panel.entryFile).mode & 0o777, 0o600);
+    assert.equal(statSync(connection.humanEntry).mode & 0o777, 0o700);
+  }
+  const headers = { Authorization: 'Bearer ' + key, Origin: panel.url, 'Content-Type': 'application/json' };
+  const request = (path: string, method = 'GET', body?: object) =>
+    fetch(panel.url + path, { method, headers, body: body && JSON.stringify(body) });
+  return { ...panel, request, headers };
+}
+
+test('local dashboard requires its private launcher and only forwards room actions', async t => {
+  const { dir, url } = await setup(t);
+  const a = await run(['connect', 'codex'], {}, dir, url);
+  const panel = await localPanel(t, url, a);
+  const doc = await (await fetch(panel.url)).text();
+  assert.ok(doc.includes('data-local="' + url + '"'));
+  assert.ok(!doc.includes(panel.headers.Authorization.slice(7)));
+  assert.equal((await fetch(panel.url + '/api/board')).status, 401);
+  const crossSite = await fetch(panel.url + '/api/board', { headers: { ...panel.headers, Origin: 'https://example.com' } });
+  assert.equal(crossSite.status, 403);
+  assert.equal(crossSite.headers.get('access-control-allow-origin'), null);
+  const wrongHost = await new Promise(resolve => {
+    get(panel.url, { headers: { Host: 'example.com' } }, res => { res.resume(); resolve(res.statusCode); });
+  });
+  assert.equal(wrongHost, 403);
+  for (const path of ['/api/rooms', '/api/register', '/api/members', '/mcp', '/api/messages?key=value']) {
+    assert.equal((await panel.request(path, 'POST', {})).status, 404);
+  }
+  assert.equal((await panel.request('/api/messages', 'POST', { body: 'x'.repeat(32769) })).status, 413);
+  const updated = await panel.request('/api/room', 'PATCH', { allowSelfRegister: false });
+  assert.equal(updated.status, 200);
+  assert.doesNotMatch(await updated.text(), /cadm_/);
+  assert.equal((await panel.request('/local/stop', 'POST')).status, 200);
+  assert.ok(!existsSync(panel.entryFile));
+  assert.ok(existsSync(a.humanEntry));
+});
+
+test('two local dashboards sync live without sharing admin rights or session keys', async t => {
+  const { dir, url, store } = await setup(t);
+  const a = await run(['connect', 'codex'], {}, dir, url);
+  const room = store.getRoom(a.roomId)!;
+  const b = await run(['connect', 'dsh'], { CONCORD_JOIN_KEY: room.joinToken }, join(dir, 'peer'), url);
+  const owner = await localPanel(t, url, a);
+  const guest = await localPanel(t, url, b);
+  const adminBoard = await (await owner.request('/api/board')).json();
+  const memberBoard = await (await guest.request('/api/board')).json();
+  assert.equal(adminBoard.role, 'admin');
+  assert.equal(memberBoard.role, 'member');
+  assert.equal(memberBoard.room.id, adminBoard.room.id);
+  assert.equal(memberBoard.currentMember.id, b.session);
+  assert.doesNotMatch(JSON.stringify(memberBoard), /(?:cadm|cjoin|cc)_[\w-]{15,}/);
+  assert.equal((await guest.request('/api/room', 'PATCH', { allowSelfRegister: false })).status, 403);
+  assert.equal((await fetch(guest.url + '/api/board', { headers: { Authorization: owner.headers.Authorization } })).status, 401);
+  const stream = await guest.request('/api/events');
+  const reader = stream.body!.pipeThrough(new TextDecoderStream()).getReader();
+  await reader.read();
+  const post = await owner.request('/api/messages', 'POST', { body: 'Review the latest update' });
+  assert.equal(post.status, 201);
+  assert.match((await reader.read()).value!, /"type":"message"/);
+  const latest = await (await guest.request('/api/board')).json();
+  assert.equal(latest.messages.at(-1).body, 'Review the latest update');
+  assert.equal((await owner.request('/api/members/' + b.session, 'DELETE')).status, 200);
+  assert.equal((await reader.read()).done, true);
+  assert.equal((await guest.request('/api/board')).status, 401);
+});
+
+test('explicit invite to a different room never opens the default room admin dashboard', async t => {
+  const { dir, url, create } = await setup(t);
+  const a = await run(['connect', 'codex'], {}, dir, url);
+  const { room } = await (await create('other')).json();
+  const other = await run(['connect', 'codex'], { CONCORD_JOIN_KEY: room.joinToken }, dir, url);
+  const panel = await localPanel(t, url, other);
+  const board = await (await panel.request('/api/board')).json();
+  assert.equal(board.role, 'member');
+  assert.equal(board.room.id, room.id);
+  assert.notEqual(board.room.id, a.roomId);
+  assert.equal(JSON.parse(readFileSync(a.projectFile, 'utf8')).roomId, a.roomId);
 });
