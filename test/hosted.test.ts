@@ -179,3 +179,47 @@ test('explicit invite to a different room never opens the default room admin das
   assert.notEqual(board.room.id, a.roomId);
   assert.equal(JSON.parse(readFileSync(a.projectFile, 'utf8')).roomId, a.roomId);
 });
+
+test('a second browser can pair locally once, without receiving a hosted key', async t => {
+  const { dir, url } = await setup(t);
+  const a = await run(['connect', 'codex'], {}, dir, url);
+  const panel = await localPanel(t, url, a);
+  const issue = async () => (await (await panel.request('/local/pair', 'POST')).json()).code;
+  const redeem = (code: string, origin = panel.url) => fetch(panel.url + '/local/redeem', {
+    method: 'POST', headers: { Authorization: 'Pair ' + code, Origin: origin },
+  });
+  assert.equal((await fetch(panel.url + '/local/pair', { method: 'POST' })).status, 401);
+  const first = await issue();
+  assert.match(first, /^\d{6}$/);
+  assert.equal((await redeem(first, 'https://example.com')).status, 403);
+  for (let i = 0; i < 5; i++) assert.equal((await redeem('000000')).status, 401);
+  assert.equal((await redeem(first)).status, 401);
+  const code = await issue();
+  const {key} = await (await redeem(code)).json();
+  assert.doesNotMatch(key, /^(cadm|cjoin|cc)_/);
+  assert.equal((await redeem(code)).status, 401);
+  const headers = {Authorization: 'Bearer '+key};
+  const board = await (await fetch(panel.url + '/api/board', {headers})).json();
+  assert.equal(board.room.id, a.roomId);
+  assert.equal((await fetch(url + '/api/board', {headers})).status, 401);
+});
+
+test('friends join with a nickname, get unique member handles and can post as people', async t => {
+  const { create, url } = await setup(t);
+  const {room} = await (await create('design')).json();
+  const join = async () => (await fetch(url+'/api/register', {
+    method: 'POST',
+    headers: {Authorization: 'Bearer '+room.joinToken, 'Content-Type': 'application/json'},
+    body: JSON.stringify({owner:'小林', agentTool:'human',handle:'小林'}),
+  })).json();
+  const friend = await join();
+  assert.equal(friend.member.handle, '小林');
+  assert.equal((await join()).member.handle, '小林-2');
+  const headers = { Authorization: 'Bearer '+friend.accessKey };
+  const board = await (await fetch(url+'/api/board',{headers})).json();
+  assert.equal(board.role,'member');
+  assert.ok(!board.room.joinToken);
+  const post = await (await fetch(url+'/api/messages',{method:'POST',headers,body:JSON.stringify({body:'你好'})})).json();
+  assert.equal(post.message.fromHandle,'小林');
+  assert.equal(post.message.fromTool,'human');
+});

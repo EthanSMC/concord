@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Standalone client. Only Node built-ins, no installation or MCP restart needed.
 import { execFileSync, spawn } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync, existsSync, realpathSync, unlinkSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir } from 'node:os';
@@ -74,7 +74,7 @@ export async function startDashboard(dir, id, base = hosted) {
   const html = dashboardHtml(base);
   const localKey = randomUUID();
   const entryFile = join(dir, 'open-' + randomUUID() + '.html');
-  let origin, idle, streams = 0;
+  let origin, idle, pairing, streams = 0;
   function close() {
     clearTimeout(idle);
     server.close();
@@ -103,7 +103,24 @@ export async function startDashboard(dir, id, base = hosted) {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       return res.end(html);
     }
-    if (req.headers.authorization !== 'Bearer ' + localKey) return fail(401, 'Open your local Concord shortcut.');
+    // A second browser has its own storage. An authenticated browser can
+    // authorize it on this machine without transferring any hosted credentials.
+    if (route === 'POST /local/redeem' && req.headers.origin === origin) {
+      if (!pairing || pairing.expires <= Date.now() || pairing.tries <= 0) {
+        return fail(401, 'Request a new pairing code.');
+      }
+      pairing.tries--;
+      if (req.headers.authorization !== 'Pair ' + pairing.code) return fail(401, 'Invalid pairing code.');
+      pairing = undefined;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ key: localKey }));
+    }
+    if (req.headers.authorization !== 'Bearer ' + localKey) return fail(401, 'Pair this browser to access the room.');
+    if (route === 'POST /local/pair') {
+      pairing = { code: String(randomInt(100000, 1000000)), expires: Date.now() + 120000, tries: 5 };
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ code: pairing.code }));
+    }
     if (route === 'POST /local/stop') {
       res.end('{}', close);
       return;

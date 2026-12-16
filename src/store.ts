@@ -46,6 +46,14 @@ function sanitizeHandlePart(value: string): string {
   return cleaned || 'agent';
 }
 
+// Personal invitations accept names in the user's own writing system.
+function displayName(value: string): string {
+  const name = value.normalize('NFC').trim()
+    .replace(/[^\p{L}\p{M}\p{N}._-]+/gu, '-')
+    .replace(/^-+|-+$/g, '');
+  return name.toLowerCase() === 'all' ? 'all-human' : name || 'guest';
+}
+
 export interface ClaimResult {
   ok: boolean;
   forced: boolean;
@@ -327,14 +335,13 @@ export class ChannelStore {
     if (input.owner.length > 80 || input.agentTool.length > 80 || (input.handle?.length ?? 0) > 256) {
       throw new InputError('Session name is too long');
     }
-    const owner = sanitizeHandlePart(input.owner);
     const agentTool = sanitizeHandlePart(input.agentTool);
-    let baseHandle = input.handle
-      ? input.handle
-          .trim()
-          .toLowerCase()
-          .replace(/[^a-z0-9/._-]+/g, '-')
-      : `${owner}/${agentTool}`;
+    const owner = agentTool === 'human' ? displayName(input.owner) : sanitizeHandlePart(input.owner);
+    const baseHandle = agentTool === 'human'
+      ? displayName(input.handle || owner).toLowerCase()
+      : input.handle
+        ? input.handle.trim().toLowerCase().replace(/[^a-z0-9/._-]+/g, '-')
+        : `${owner}/${agentTool}`;
 
     // Ensure unique handle within room (append -2, -3 if needed)
     let handle = baseHandle;
@@ -443,14 +450,10 @@ export class ChannelStore {
       throw new Error('Self-registration is currently disabled for this room');
     }
 
-    const owner = sanitizeHandlePart(input.owner);
     const agentTool = sanitizeHandlePart(input.agentTool);
-    const desiredHandle = input.handle?.trim()
-      ? input.handle
-          .trim()
-          .toLowerCase()
-          .replace(/[^a-z0-9/._-]+/g, '-')
-      : `${owner}/${agentTool}`;
+    // createMember normalizes handles and preserves names for human participants.
+    const owner = agentTool === 'human' ? input.owner : sanitizeHandlePart(input.owner);
+    const desiredHandle = input.handle?.trim() || undefined;
 
     // Always create a distinct unique account + unique access key (auto-suffixes handle if taken)
     const member = this.createMember(roomId, {

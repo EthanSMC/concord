@@ -6,1086 +6,1777 @@
     <title>Concord — Agent Alignment Board</title>
     <style>
       :root {
-        --bg: #0b0f17;
-        --panel: #111827;
-        --panel-2: #162033;
-        --border: #24324a;
-        --border-strong: #334768;
-        --text: #e5edf8;
-        --muted: #8fa3bf;
-        --dim: #607491;
-        --accent: #38bdf8;
-        --emerald: #10b981;
-        --amber: #f59e0b;
-        --rose: #f43f5e;
-        --violet: #a78bfa;
-        --indigo: #818cf8;
-        --pink: #f472b6;
-        --radius: 12px;
-        --mono: 'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-        --sans: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        color-scheme: light;
+        --bg: #fff;
+        --panel: #f6f7fb;
+        --panel-2: #edeff6;
+        --border: #e6e8ef;
+        --border-strong: #d7dae5;
+        --text: #1d2135;
+        --muted: #5d657a;
+        --dim: #6a7185;
+        --accent: #5647d9;
+        --wash: #efedff;
+        --emerald: #109266;
+        --rose: #c23f53;
+        --amber: #aa600e;
+        --violet: var(--accent);
+        --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        --shadow: 0 12px 40px #17204512, 0 2px 6px #17204508;
+        font:
+          14px/1.55 -apple-system,
+          BlinkMacSystemFont,
+          'Segoe UI',
+          'PingFang SC',
+          sans-serif;
       }
-
+      [data-theme='dark'] {
+        color-scheme: dark;
+        --bg: #191a22;
+        --panel: #14151c;
+        --panel-2: #252732;
+        --border: #2d303d;
+        --border-strong: #414454;
+        --text: #f1f2fa;
+        --muted: #b7b9cc;
+        --dim: #9b9fb8;
+        --accent: #b3a9ff;
+        --wash: #312d50;
+        --emerald: #53cba2;
+        --rose: #ff94a5;
+        --amber: #f4b867;
+        --shadow: 0 15px 42px #0003;
+      }
       * {
         box-sizing: border-box;
       }
-
-      html,
+      [hidden],
+      [data-hosted='false'] .hosted-only,
+      [data-hosted='true'] .self-only,
+      html:not([data-local]) .local-only,
+      [data-local] .remote-only,
+      [data-local] #addMemberBtn {
+        display: none !important;
+      }
       body {
         margin: 0;
-        padding: 0;
-        background: var(--bg);
         color: var(--text);
-        font-family: var(--sans);
-        font-size: 14px;
-        line-height: 1.45;
-        height: 100%;
+        background: var(--panel);
+        -webkit-font-smoothing: antialiased;
       }
-
+      h1,
+      h2,
+      h3,
+      p,
+      pre {
+        margin: 0;
+      }
       button,
       input,
       select,
       textarea {
-        font-family: inherit;
-        font-size: inherit;
+        font: inherit;
         color: inherit;
+        max-width: 100%;
       }
-
-      .app {
-        display: flex;
-        flex-direction: column;
-        min-height: 100vh;
-      }
-
-      .topbar {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 10px;
-        padding: 12px 18px;
-        background: rgba(17, 24, 39, 0.92);
-        border-bottom: 1px solid var(--border);
-        position: sticky;
-        top: 0;
-        z-index: 20;
-        backdrop-filter: blur(10px);
-      }
-
-      .brand {
-        display: flex;
-        align-items: center;
-        gap: 9px;
-        font-weight: 700;
-        letter-spacing: -0.01em;
-      }
-
-      .brand-dot {
-        width: 10px;
-        height: 10px;
-        border-radius: 50%;
-        background: var(--accent);
-        box-shadow: 0 0 12px var(--accent);
-      }
-
-      .room-badge {
-        background: var(--panel-2);
-        border: 1px solid var(--border);
-        border-radius: 8px;
-        padding: 4px 10px;
-        font-size: 13px;
-        color: var(--text);
-        font-weight: 600;
+      button,
+      summary,
+      select {
         cursor: pointer;
       }
-
-      .live-pill {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        font-size: 12px;
-        padding: 4px 10px;
-        border-radius: 999px;
-        background: rgba(16, 185, 129, 0.14);
-        color: #6ee7b7;
-        border: 1px solid rgba(16, 185, 129, 0.3);
+      button {
+        background: none;
+        border: 0;
+        padding: 0;
       }
-
-      .live-pill.offline {
-        background: rgba(244, 63, 94, 0.14);
-        color: #fda4af;
-        border-color: rgba(244, 63, 94, 0.3);
+      button:disabled {
+        cursor: default;
       }
-
-      .live-pill::before {
-        content: '';
-        width: 7px;
-        height: 7px;
-        border-radius: 50%;
-        background: currentColor;
+      button,
+      summary,
+      a {
+        -webkit-tap-highlight-color: transparent;
       }
-
-      .share-url-wrap {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        margin-left: auto;
-        background: var(--bg);
-        border: 1px solid var(--border);
-        border-radius: 8px;
-        padding: 4px 8px;
-        min-width: 240px;
-        flex: 1 1 240px;
-        max-width: 400px;
+      button,
+      a {
+        transition:
+          color 0.15s,
+          background-color 0.15s,
+          box-shadow 0.15s;
       }
-
-      .share-url-wrap label {
-        font-size: 11px;
-        text-transform: uppercase;
-        letter-spacing: 0.05em;
-        color: var(--muted);
-        white-space: nowrap;
-      }
-
-      .share-url-wrap input {
-        background: transparent;
-        border: none;
-        outline: none;
-        width: 100%;
-        font-family: var(--mono);
-        font-size: 12px;
+      a {
         color: var(--accent);
+        text-underline-offset: 3px;
       }
-
-      .btn {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: 6px;
-        padding: 7px 12px;
-        border-radius: 8px;
-        border: 1px solid var(--border-strong);
-        background: var(--panel-2);
-        color: var(--text);
-        font-weight: 500;
-        font-size: 13px;
-        cursor: pointer;
-        transition: background 0.15s, border-color 0.15s, transform 0.05s;
+      :focus-visible {
+        outline: 3px solid var(--accent);
+        outline-offset: 2px;
       }
-
-      .btn:hover {
-        background: #1f2d45;
-        border-color: #46608a;
-      }
-
-      .btn:active {
+      button:active:not(:disabled) {
         transform: translateY(1px);
       }
-
-      .btn-primary {
-        background: linear-gradient(135deg, #0284c7, #2563eb);
-        border-color: rgba(56, 189, 248, 0.5);
-        color: #fff;
+      svg {
+        width: 18px;
+        height: 18px;
+        flex: none;
+        stroke: currentColor;
+        fill: none;
+        stroke-width: 1.8;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        vertical-align: middle;
+        pointer-events: none;
       }
-
-      .btn-primary:hover {
-        background: linear-gradient(135deg, #0369a1, #1d4ed8);
-      }
-
-      .btn-discord {
-        background: linear-gradient(135deg, #5865f2, #4752c4);
-        border-color: rgba(129, 140, 248, 0.55);
-        color: #fff;
-      }
-
-      .btn-discord:hover {
-        background: linear-gradient(135deg, #4752c4, #3c45a5);
-      }
-
-      .btn-danger {
-        background: rgba(244, 63, 94, 0.12);
-        border-color: rgba(244, 63, 94, 0.35);
-        color: #fda4af;
-      }
-
-      .btn-danger:hover {
-        background: rgba(244, 63, 94, 0.22);
-      }
-
-      .btn-sm {
-        padding: 4px 8px;
-        font-size: 12px;
-        border-radius: 6px;
-      }
-
-      .layout {
-        display: grid;
-        grid-template-columns: 320px minmax(0, 1fr) 340px;
-        gap: 16px;
-        padding: 16px 18px 24px;
-        flex: 1;
-        align-items: start;
-      }
-
-      @media (max-width: 1180px) {
-        .layout {
-          grid-template-columns: 290px minmax(0, 1fr);
-        }
-        .right-col {
-          grid-column: 1 / -1;
-        }
-      }
-
-      @media (max-width: 820px) {
-        .layout {
-          grid-template-columns: 1fr;
-        }
-      }
-
-      .col {
-        display: flex;
-        flex-direction: column;
-        gap: 16px;
-        min-width: 0;
-      }
-
-      .card {
-        background: var(--panel);
-        border: 1px solid var(--border);
-        border-radius: var(--radius);
-        overflow: hidden;
-      }
-
-      .card-header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 10px;
-        padding: 12px 14px;
-        border-bottom: 1px solid var(--border);
-        background: rgba(22, 32, 51, 0.5);
-      }
-
-      .card-title {
-        font-weight: 600;
-        font-size: 13px;
-        letter-spacing: 0.02em;
-        text-transform: uppercase;
-        color: var(--muted);
+      .brand,
+      .row,
+      .topbar,
+      .tabs,
+      .btn,
+      .tab-btn,
+      .tool,
+      .identity,
+      .live-pill,
+      .nav,
+      .avatar,
+      .member-row,
+      .message-meta,
+      .composer-bar,
+      .modal-header,
+      .badge,
+      .switches,
+      .invite-row {
         display: flex;
         align-items: center;
         gap: 8px;
       }
-
-      .count-badge {
-        background: var(--panel-2);
-        border: 1px solid var(--border);
+      .brand {
+        font-size: 18px;
+        font-weight: 730;
+        letter-spacing: -0.55px;
+      }
+      .brand-mark {
+        display: grid;
+        place-items: center;
+        width: 33px;
+        height: 33px;
+        background: #6251e6;
+        color: white;
+        border-radius: 11px;
+        flex: none;
+        box-shadow: inset 0 1px #ffffff40;
+      }
+      .brand-mark svg {
+        width: 21px;
+        height: 21px;
+        stroke-width: 2.1;
+      }
+      .spacer {
+        flex: 1;
+      }
+      .btn,
+      .tool {
+        justify-content: center;
+        min-height: 36px;
+        padding: 7px 13px;
+        font-size: 13px;
+        line-height: 1.4;
+        font-weight: 550;
+        border-radius: 9px;
+        color: var(--muted);
+        white-space: nowrap;
+      }
+      .btn {
+        border: 1px solid var(--border-strong);
+        background: var(--bg);
         color: var(--text);
-        font-size: 11px;
-        padding: 1px 7px;
-        border-radius: 999px;
       }
-
-      .card-body {
-        padding: 12px 14px;
-      }
-
-      .tool-badge {
-        display: inline-flex;
-        align-items: center;
-        font-size: 11px;
-        font-weight: 600;
-        padding: 2px 7px;
-        border-radius: 6px;
-        font-family: var(--mono);
-        border: 1px solid transparent;
-      }
-
-      .tool-codex {
-        background: rgba(16, 185, 129, 0.14);
-        color: #6ee7b7;
-        border-color: rgba(16, 185, 129, 0.32);
-      }
-      .tool-dsh {
-        background: rgba(56, 189, 248, 0.14);
-        color: #7dd3fc;
-        border-color: rgba(56, 189, 248, 0.35);
-      }
-      .tool-claude {
-        background: rgba(245, 158, 11, 0.14);
-        color: #fcd34d;
-        border-color: rgba(245, 158, 11, 0.35);
-      }
-      .tool-cursor {
-        background: rgba(167, 139, 250, 0.14);
-        color: #c4b5fd;
-        border-color: rgba(167, 139, 250, 0.35);
-      }
-      .tool-antigravity {
-        background: rgba(129, 140, 248, 0.14);
-        color: #a5b4fc;
-        border-color: rgba(129, 140, 248, 0.35);
-      }
-      .tool-human {
-        background: rgba(244, 114, 182, 0.14);
-        color: #f9a8d4;
-        border-color: rgba(244, 114, 182, 0.35);
-      }
-      .tool-default {
-        background: rgba(148, 163, 184, 0.14);
-        color: #cbd5e1;
-        border-color: rgba(148, 163, 184, 0.3);
-      }
-
-      .status-dot {
-        display: inline-block;
-        width: 8px;
-        height: 8px;
-        border-radius: 50%;
+      .tool {
+        height: 36px;
+        min-width: 36px;
+        padding: 0 8px;
         flex-shrink: 0;
       }
-      .status-working {
-        background: var(--emerald);
-        box-shadow: 0 0 8px rgba(16, 185, 129, 0.6);
-      }
-      .status-blocked {
-        background: var(--rose);
-        box-shadow: 0 0 8px rgba(244, 63, 94, 0.6);
-      }
-      .status-reviewing {
-        background: var(--amber);
-      }
-      .status-idle {
-        background: #64748b;
-      }
-      .status-offline {
-        background: #334155;
-      }
-
-      .member-list {
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
-      }
-
-      .member-item {
+      .btn:hover:not(:disabled),
+      .tool:hover,
+      summary:hover,
+      .member-row:hover {
         background: var(--panel-2);
-        border: 1px solid var(--border);
-        border-radius: 10px;
-        padding: 10px 12px;
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-      }
-
-      .member-item.is-offline {
-        opacity: 0.6;
-      }
-
-      .member-top {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-      }
-
-      .member-id {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        font-weight: 600;
-        min-width: 0;
-      }
-
-      .member-handle {
-        font-family: var(--mono);
-        font-size: 13px;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-      }
-
-      .member-meta {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 6px;
-        align-items: center;
-        font-size: 12px;
-        color: var(--muted);
-      }
-
-      .branch-chip,
-      .scope-chip {
-        display: inline-flex;
-        align-items: center;
-        font-family: var(--mono);
-        font-size: 11.5px;
-        padding: 2px 7px;
-        border-radius: 6px;
-        background: rgba(11, 15, 23, 0.75);
-        border: 1px solid var(--border);
-        color: #cbd5e1;
-        word-break: break-all;
-      }
-
-      .scope-chip {
-        color: #93c5fd;
-        border-color: rgba(56, 189, 248, 0.28);
-        background: rgba(56, 189, 248, 0.08);
-      }
-
-      .member-task {
-        font-size: 12.5px;
-        color: #cbd5e1;
-      }
-
-      .member-actions {
-        display: flex;
-        gap: 6px;
-        margin-top: 2px;
-      }
-
-      .conflict-banner {
-        background: rgba(244, 63, 94, 0.12);
-        border: 1px solid rgba(244, 63, 94, 0.4);
-        border-radius: 10px;
-        padding: 10px 12px;
-        margin-bottom: 12px;
-        color: #fecdd3;
-        font-size: 13px;
-      }
-
-      .claim-list {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-      }
-
-      .claim-item {
-        background: var(--panel-2);
-        border: 1px solid var(--border);
-        border-radius: 10px;
-        padding: 10px 12px;
-        display: flex;
-        flex-wrap: wrap;
-        align-items: flex-start;
-        justify-content: space-between;
-        gap: 10px;
-      }
-
-      .claim-item.forced {
-        border-color: rgba(245, 158, 11, 0.55);
-      }
-
-      .claim-main {
-        display: flex;
-        flex-direction: column;
-        gap: 5px;
-        min-width: 0;
-        flex: 1 1 260px;
-      }
-
-      .claim-header-row {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 8px;
-      }
-
-      .claim-intent {
-        font-size: 13px;
-        color: #d7e2f1;
-      }
-
-      .claim-meta {
-        font-size: 12px;
-        color: var(--muted);
-        display: flex;
-        flex-wrap: wrap;
-        gap: 10px;
-      }
-
-      .feed {
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
-        max-height: 440px;
-        overflow-y: auto;
-        padding-right: 4px;
-      }
-
-      .msg-item {
-        background: var(--panel-2);
-        border: 1px solid var(--border);
-        border-left: 3px solid var(--border-strong);
-        border-radius: 10px;
-        padding: 10px 12px;
-      }
-
-      .msg-item.kind-question {
-        border-left-color: var(--accent);
-      }
-      .msg-item.kind-blocker {
-        border-left-color: var(--rose);
-      }
-      .msg-item.kind-handoff {
-        border-left-color: var(--emerald);
-      }
-      .msg-item.kind-system {
-        border-left-color: var(--amber);
-      }
-
-      .msg-head {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 8px;
-        margin-bottom: 5px;
-        font-size: 12px;
-      }
-
-      .kind-pill {
-        font-size: 10.5px;
-        text-transform: uppercase;
-        letter-spacing: 0.05em;
-        padding: 1px 6px;
-        border-radius: 4px;
-        background: rgba(255, 255, 255, 0.06);
-        color: var(--muted);
-        font-weight: 600;
-      }
-
-      .msg-body {
-        white-space: pre-wrap;
-        word-break: break-word;
         color: var(--text);
-        font-size: 13.5px;
       }
-
-      .msg-scopes {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 6px;
-        margin-top: 6px;
+      .btn-primary,
+      .btn-discord {
+        background: #5e4ddd;
+        color: #fff;
+        border-color: transparent;
+        box-shadow: 0 2px 3px #4632b418;
       }
-
-      .composer {
-        margin-top: 12px;
-        padding-top: 12px;
-        border-top: 1px solid var(--border);
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
+      .btn-primary:hover:not(:disabled),
+      .btn-discord:hover:not(:disabled) {
+        background: #4938c5;
+        color: #fff;
       }
-
-      .composer-row {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 8px;
+      .btn-danger,
+      .danger {
+        color: var(--rose);
       }
-
+      .btn-sm {
+        min-height: 30px;
+        padding: 5px 10px;
+        font-size: 12px;
+        border-radius: 7px;
+      }
+      .btn:disabled {
+        opacity: 0.62;
+      }
       .input,
       .select,
       .textarea {
         background: var(--bg);
-        border: 1px solid var(--border);
-        border-radius: 8px;
-        padding: 7px 10px;
+        border: 1px solid var(--border-strong);
+        border-radius: 9px;
+        padding: 10px 12px;
+        min-width: 0;
+        width: 100%;
         outline: none;
-        color: var(--text);
       }
-
       .input:focus,
       .select:focus,
-      .textarea:focus {
+      .textarea:focus,
+      .composer:focus-within,
+      .search:focus-within {
         border-color: var(--accent);
+        box-shadow: 0 0 0 3px var(--wash);
       }
-
-      .textarea {
-        width: 100%;
-        min-height: 62px;
+      textarea {
         resize: vertical;
       }
-
-      .tabs {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 4px;
+      .textarea {
+        min-height: 96px;
       }
-
-      .tab-btn {
-        background: transparent;
-        border: 1px solid transparent;
-        border-radius: 7px;
-        padding: 5px 10px;
-        font-size: 12px;
-        font-weight: 600;
+      ::placeholder {
+        color: var(--dim);
+        opacity: 0.9;
+      }
+      .hint,
+      .label-row,
+      .muted,
+      .meta {
         color: var(--muted);
-        cursor: pointer;
-      }
-
-      .tab-btn.active {
-        background: var(--panel-2);
-        border-color: var(--border-strong);
-        color: var(--text);
-      }
-
-      .decision-item,
-      .event-item {
-        background: var(--panel-2);
-        border: 1px solid var(--border);
-        border-radius: 9px;
-        padding: 9px 11px;
-        margin-bottom: 8px;
-      }
-
-      .decision-item.superseded {
-        opacity: 0.55;
-      }
-
-      .decision-title {
-        font-weight: 600;
         font-size: 13px;
-        margin-bottom: 4px;
+        overflow-wrap: anywhere;
       }
-
-      .decision-text {
-        font-size: 12.5px;
-        color: #cbd5e1;
-        white-space: pre-wrap;
-      }
-
-      .event-item {
-        font-size: 12px;
-        color: #cbd5e1;
-      }
-
-      .event-time {
-        color: var(--dim);
-        font-family: var(--mono);
-        font-size: 11px;
-        margin-right: 6px;
-      }
-
-      .empty {
-        color: var(--dim);
-        text-align: center;
-        padding: 18px 10px;
-        font-size: 13px;
-      }
-
-      .modal-backdrop {
-        position: fixed;
-        inset: 0;
-        background: rgba(4, 8, 15, 0.78);
-        backdrop-filter: blur(4px);
-        display: none;
-        align-items: center;
-        justify-content: center;
-        padding: 18px;
-        z-index: 50;
-      }
-
-      .modal-backdrop.open {
-        display: flex;
-      }
-
-      .modal {
-        background: var(--panel);
-        border: 1px solid var(--border-strong);
-        border-radius: 14px;
-        width: 100%;
-        max-width: 780px;
-        max-height: 90vh;
-        display: flex;
-        flex-direction: column;
-        overflow: hidden;
-        box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
-      }
-
-      .modal-header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        padding: 14px 18px;
-        border-bottom: 1px solid var(--border);
-        background: var(--panel-2);
-      }
-
-      .modal-title {
-        font-weight: 700;
-        font-size: 15px;
-      }
-
-      .modal-body {
-        padding: 16px 18px;
-        overflow-y: auto;
-        display: flex;
-        flex-direction: column;
-        gap: 14px;
-      }
-
-      .code-box {
-        position: relative;
-        background: #070b12;
-        border: 1px solid var(--border);
-        border-radius: 10px;
-        padding: 12px 14px;
-        overflow-x: auto;
-      }
-
-      .code-box pre {
-        margin: 0;
-        font-family: var(--mono);
-        font-size: 12px;
-        line-height: 1.5;
-        color: #dbeafe;
-        white-space: pre;
-      }
-
-      .copy-btn {
-        position: absolute;
-        top: 8px;
-        right: 8px;
-      }
-
       .label-row {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        font-size: 12px;
-        font-weight: 600;
-        color: var(--muted);
         margin-bottom: 6px;
+        font-weight: 550;
       }
-
-      .hint {
-        font-size: 12.5px;
-        color: var(--muted);
+      .error {
+        color: var(--rose);
+        font-size: 13px;
+        overflow-wrap: anywhere;
       }
-
-      .callout {
-        background: rgba(56, 189, 248, 0.08);
-        border: 1px solid rgba(56, 189, 248, 0.3);
-        border-radius: 10px;
-        padding: 10px 12px;
-        font-size: 12.5px;
-        color: #bae6fd;
-      }
-
-      .callout.warn {
-        background: rgba(245, 158, 11, 0.09);
-        border-color: rgba(245, 158, 11, 0.35);
-        color: #fde68a;
-      }
-
-      [data-hosted="false"] .hosted-only,
-      [data-hosted="true"] .self-only { display: none !important; }
-      html:not([data-local]) .local-only,
-      [data-local] #authGate > :not(.brand, #authError),
-      [data-local] #copyKeyBtn,
-      [data-local] #addMemberBtn { display: none !important; }
-      [data-local] #roomBadgeBtn { cursor: default; }
-      #localIdentity { color: var(--muted); font-size: 13px; margin-right: auto; }
-      .gate-card a { color: var(--accent); }
-      .gate-card form { display: grid; gap: 10px; }
-      .gate-card form .input { width: 100%; }
-      .gate-card {
-        max-width: 500px;
-        margin: 8vh auto;
-        width: calc(100% - 28px);
-        background: var(--panel);
-        border: 1px solid var(--border-strong);
-        border-radius: 14px;
-        padding: 24px;
+      .error:empty {
         display: none;
+      }
+      /* Sign-in and personal invitations */
+      .gate-card {
+        margin: clamp(28px, 11vh, 148px) auto 32px;
+        display: none;
+        flex-direction: column;
+        width: min(422px, calc(100% - 32px));
+        padding: 32px;
+        gap: 22px;
+        background: var(--bg);
+        border: 1px solid var(--border);
+        border-radius: 22px;
+        box-shadow: var(--shadow);
+      }
+      .gate-card h1 {
+        letter-spacing: -0.7px;
+        font-size: 25px;
+        line-height: 1.28;
+        overflow-wrap: anywhere;
+      }
+      .gate-card .btn:not(.btn-sm) {
+        width: 100%;
+        min-height: 42px;
+        font-size: 14px;
+      }
+      .gate-card label,
+      .stack,
+      .gate-card form,
+      .gate-card .remote-only,
+      .gate-card .local-only {
+        display: flex;
         flex-direction: column;
         gap: 12px;
       }
-
-      .room-row {
+      .gate-card label {
+        gap: 6px;
+        font-size: 13px;
+        font-weight: 550;
+      }
+      .gate-card .input {
+        font-size: 16px;
+        font-weight: 400;
+      }
+      .gate-card summary,
+      .advanced summary {
+        color: var(--muted);
+        font-size: 13px;
+        padding: 7px 0;
+        list-style-position: inside;
+      }
+      .gate-card summary:hover,
+      .advanced summary:hover {
+        background: none;
+        color: var(--accent);
+      }
+      .gate-card details[open] summary,
+      .advanced[open] summary {
+        margin-bottom: 10px;
+      }
+      .gate-card .hint {
+        line-height: 1.7;
+      }
+      /* Shared room */
+      .app {
+        display: flex;
+        flex-direction: column;
+        height: 100vh;
+        height: 100dvh;
+        min-height: 0;
+        overflow: hidden;
+        background: var(--bg);
+      }
+      .topbar {
+        padding: 0 24px;
+        gap: 12px;
+        height: 68px;
+        flex: none;
+        border-bottom: 1px solid var(--border);
+        position: relative;
+        z-index: 4;
+      }
+      .divider {
+        height: 20px;
+        width: 1px;
+        background: var(--border-strong);
+        margin: 0 5px;
+      }
+      #roomBadgeBtn {
+        font-size: 16px;
+        font-weight: 650;
+        letter-spacing: -0.3px;
+        min-width: 0;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        max-width: 42vw;
+        text-align: left;
+      }
+      #roomBadgeBtn:not(:disabled):hover {
+        color: var(--accent);
+      }
+      .live-pill {
+        font-size: 12px;
+        color: var(--muted);
+        white-space: nowrap;
+        gap: 6px;
+      }
+      .live-pill:before,
+      .presence {
+        content: '';
+        display: inline-block;
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--emerald);
+        flex-shrink: 0;
+      }
+      .live-pill.offline:before {
+        background: var(--amber);
+      }
+      .status-offline {
+        background: var(--dim);
+      }
+      .status-blocked {
+        background: var(--rose);
+      }
+      .status-reviewing {
+        background: var(--accent);
+      }
+      .status-idle {
+        background: var(--amber);
+      }
+      #peopleBtn[aria-expanded='true'] {
+        color: var(--accent);
+        background: var(--wash);
+      }
+      #inviteBtn {
+        min-height: 35px;
+      }
+      #inviteBtn svg,
+      .btn-sm svg {
+        width: 16px;
+        height: 16px;
+      }
+      .menu-anchor {
+        position: relative;
+      }
+      .menu {
+        position: absolute;
+        top: calc(100% + 10px);
+        right: 0;
+        width: 255px;
+        max-width: calc(100vw - 24px);
+        padding: 6px;
+        background: var(--bg);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        box-shadow: var(--shadow);
+        max-height: calc(100dvh - 78px);
+        overflow: auto;
+      }
+      .menu .tool {
+        width: 100%;
+        justify-content: flex-start;
+        gap: 11px;
+        height: 38px;
+        white-space: normal;
+        text-align: left;
+        font-weight: 500;
+      }
+      .menu-info {
+        padding: 8px 10px 12px;
+        margin-bottom: 4px;
+        border-bottom: 1px solid var(--border);
+        overflow-wrap: anywhere;
+      }
+      .menu-info strong {
+        display: block;
+        font-size: 14px;
+      }
+      .menu-info small {
+        color: var(--muted);
+      }
+      .workspace {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        position: relative;
+      }
+      .chat {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        position: relative;
+      }
+      .nav {
+        height: 55px;
+        border-bottom: 1px solid var(--border);
+        gap: 24px;
+        padding: 0 clamp(18px, 3vw, 40px);
+        flex: none;
+      }
+      .nav-btn {
+        font-size: 14px;
+        font-weight: 560;
+        color: var(--muted);
         display: flex;
         align-items: center;
-        justify-content: space-between;
-        gap: 10px;
-        background: var(--panel-2);
-        border: 1px solid var(--border);
-        border-radius: 10px;
-        padding: 10px 12px;
+        gap: 7px;
+        height: 100%;
+        position: relative;
+        white-space: nowrap;
       }
-
-      .toast {
-        position: fixed;
-        bottom: 18px;
-        right: 18px;
-        background: var(--panel-2);
-        border: 1px solid var(--accent);
+      .nav-btn:hover,
+      .nav-btn.active {
+        color: var(--accent);
+      }
+      .nav-btn.active:after {
+        content: '';
+        position: absolute;
+        inset: auto 0 -1px;
+        height: 2px;
+        background: var(--accent);
+        border-radius: 2px 2px 0 0;
+      }
+      .nav-btn svg {
+        width: 16px;
+        height: 16px;
+      }
+      .count {
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--muted);
+        font-variant-numeric: tabular-nums;
+      }
+      .search {
+        margin: 12px 24px 0;
+        border: 1px solid var(--border-strong);
+        border-radius: 10px;
+        padding: 0 6px 0 12px;
+        color: var(--muted);
+      }
+      .search input {
+        border: 0;
+        outline: none;
+        width: 100%;
+        background: none;
+        min-width: 0;
+        height: 40px;
         color: var(--text);
-        padding: 10px 14px;
+      }
+      #chatView {
+        display: flex;
+        flex-direction: column;
+        flex: 1;
+        min-height: 0;
+        position: relative;
+      }
+      .scroll {
+        overflow-y: auto;
+        flex: 1;
+        min-height: 0;
+        scrollbar-width: thin;
+        overscroll-behavior: contain;
+        scrollbar-color: var(--border-strong) transparent;
+      }
+      .conversation {
+        width: min(100%, 970px);
+        margin: auto;
+        padding: 18px clamp(18px, 3vw, 40px);
+      }
+      .date {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        font-size: 12px;
+        color: var(--dim);
+        margin: 6px 0 15px;
+        justify-content: center;
+      }
+      .date:before,
+      .date:after {
+        content: '';
+        height: 1px;
+        background: var(--border);
+        flex: 1;
+      }
+      .msg-item {
+        display: flex;
+        gap: 13px;
+        align-items: flex-start;
+        position: relative;
+        padding: 13px 10px;
+        margin: 0 -10px;
+        border-radius: 12px;
+        overflow-wrap: anywhere;
+      }
+      .msg-item:hover,
+      .msg-item:focus-within {
+        background: var(--panel);
+      }
+      .avatar {
+        flex: 0 0 37px;
+        height: 37px;
+        width: 37px;
+        border-radius: 12px;
+        justify-content: center;
+        color: var(--hue);
+        background: var(--tint);
+        font-size: 15px;
+        font-weight: 650;
+        position: relative;
+      }
+      .avatar svg {
+        width: 21px;
+        height: 21px;
+      }
+      .avatar .presence {
+        position: absolute;
+        right: -2px;
+        bottom: -2px;
+        border: 2px solid var(--bg);
+        width: 12px;
+        height: 12px;
+      }
+      .message-copy {
+        min-width: 0;
+        flex: 1;
+      }
+      .message-meta {
+        flex-wrap: wrap;
+        gap: 3px 9px;
+        padding-right: 30px;
+        font-size: 14px;
+      }
+      .message-meta strong {
+        font-size: 14px;
+        font-weight: 640;
+        overflow-wrap: anywhere;
+      }
+      .message-meta time,
+      .meta {
+        color: var(--dim);
+        font-size: 12px;
+      }
+      .msg-body {
+        margin-top: 3px;
+        line-height: 1.65;
+        white-space: pre-wrap;
+        word-break: break-word;
+        font-size: 15px;
+      }
+      .mention {
+        background: var(--wash);
+        color: var(--accent);
+        border-radius: 5px;
+        font-size: 12px;
+        padding: 1px 6px;
+      }
+      .reply {
+        position: absolute;
+        right: 7px;
+        top: 10px;
+        opacity: 0;
+        height: 31px;
+        min-width: 31px;
+      }
+      .msg-item:hover .reply,
+      .reply:focus-visible {
+        opacity: 1;
+      }
+      @media (hover: none) {
+        .reply {
+          opacity: 1;
+        }
+      }
+      .kind-pill,
+      .scope-chip,
+      .branch-chip {
+        font-size: 12px;
+        background: var(--panel-2);
+        color: var(--muted);
+        padding: 2px 6px;
+        border-radius: 6px;
+        overflow-wrap: anywhere;
+      }
+      .kind-blocker .kind-pill,
+      .conflict-banner {
+        color: var(--rose);
+      }
+      .kind-question .kind-pill {
+        color: var(--accent);
+        background: var(--wash);
+      }
+      .scope-chip,
+      .branch-chip {
+        font-family: var(--mono);
+        white-space: normal;
+      }
+      .msg-scopes {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
+        margin-top: 6px;
+      }
+      .empty {
+        text-align: center;
+        padding: 34px 14px;
+        color: var(--muted);
+        font-size: 14px;
+        line-height: 1.65;
+      }
+      .empty svg {
+        width: 29px;
+        height: 29px;
+        color: var(--accent);
+        display: block;
+        margin: 0 auto 13px;
+        stroke-width: 1.65;
+      }
+      .empty b {
+        color: var(--text);
+        display: block;
+        font-size: 17px;
+        margin-bottom: 4px;
+      }
+      .scroll:has(.empty):not(:has(#decisionForm.is-editing)) {
+        display: grid;
+        align-items: center;
+      }
+      #decisionForm.is-editing + #decisionsPane .empty {
+        display: none;
+      }
+      /* Message composer */
+      .composer-wrap {
+        width: min(100%, 970px);
+        margin: auto auto 0;
+        padding: 10px clamp(18px, 3vw, 40px) 24px;
+        position: relative;
+      }
+      .composer {
+        border: 1px solid var(--border-strong);
+        box-shadow: 0 3px 13px #18254108;
+        border-radius: 16px;
+        background: var(--bg);
+        padding: 12px;
+        transition:
+          box-shadow 0.15s,
+          border-color 0.15s;
+      }
+      #msgBodyInput {
+        width: 100%;
+        font-family: inherit;
+        background: none;
+        display: block;
+        outline: none;
+        resize: none;
+        border: 0;
+        padding: 4px 6px;
+        min-height: 51px;
+        max-height: 140px;
+        font-size: 15px;
+      }
+      .composer-bar {
+        gap: 4px;
+        margin-top: 6px;
+      }
+      .inline-select {
+        position: relative;
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        max-width: 34%;
+        background: var(--panel);
+        border-radius: 8px;
+        padding: 0 9px;
+        color: var(--muted);
+        height: 32px;
+        min-width: 0;
+      }
+      .inline-select svg {
+        width: 15px;
+        height: 15px;
+      }
+      .inline-select select {
+        cursor: pointer;
+        appearance: none;
+        border: none;
+        outline: 0;
+        background: transparent;
+        padding-right: 0;
+        font-size: 13px;
+        min-width: 0;
+        text-overflow: ellipsis;
+        field-sizing: content;
+        white-space: nowrap;
+      }
+      .inline-select:focus-within {
+        box-shadow: 0 0 0 2px var(--accent);
+      }
+      .inline-select.selected {
+        background: var(--wash);
+        color: var(--accent);
+      }
+      .inline-select svg:last-child {
+        width: 13px;
+        height: 13px;
+      }
+      .send {
+        width: 38px;
+        height: 38px;
+        padding: 0;
+        border-radius: 12px;
+      }
+      .send:disabled {
+        opacity: 1;
+        color: var(--dim);
+        background: var(--panel-2);
+        box-shadow: none;
+      }
+      #jumpLatest {
+        position: absolute;
+        top: -34px;
+        left: 50%;
+        transform: translateX(-50%);
+        border-radius: 28px;
+        box-shadow: var(--shadow);
+        color: var(--accent);
+        z-index: 1;
+      }
+      /* Team and work */
+      .people {
+        width: clamp(280px, 26vw, 345px);
+        background: var(--panel);
+        border-left: 1px solid var(--border);
+        padding: 22px 18px;
+        overflow: auto;
+      }
+      .people-title {
+        font-size: 14px;
+        font-weight: 650;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-height: 26px;
+        margin-bottom: 10px;
+      }
+      .people-title svg {
+        color: var(--muted);
+        width: 17px;
+      }
+      .people-sect + .people-sect {
+        border-top: 1px solid var(--border);
+        margin-top: 20px;
+        padding-top: 18px;
+      }
+      .member-row {
+        border-radius: 10px;
+        gap: 4px;
+        padding: 5px 4px;
+        margin: 0 -4px;
+        position: relative;
+      }
+      .member-info {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        text-align: left;
+        gap: 11px;
+        align-items: flex-start;
+        padding: 5px 0;
+      }
+      .member-info .avatar {
+        width: 33px;
+        height: 33px;
+        flex-basis: 33px;
+        border-radius: 10px;
+      }
+      .member-info .avatar svg {
+        width: 19px;
+        height: 19px;
+      }
+      .member-info strong,
+      .member-task,
+      .member-meta {
+        display: block;
+        overflow-wrap: anywhere;
+      }
+      .member-info strong {
+        font-weight: 600;
+        line-height: 1.45;
+      }
+      .member-task {
+        color: var(--muted);
+        font-size: 13px;
+        margin-top: 4px;
+      }
+      .member-meta {
+        font-size: 12px;
+        color: var(--dim);
+      }
+      .member-row .tool {
+        opacity: 0;
+      }
+      #memberList:not(.managing) [data-revoke-member] {
+        display: none;
+      }
+      #memberList.managing .danger {
+        opacity: 1;
+      }
+      .manage {
+        font-size: 12px;
+        min-height: 30px;
+        height: 30px;
+        color: var(--accent);
+      }
+      .member-row:hover .tool,
+      .member-row .tool:focus-visible {
+        opacity: 1;
+      }
+      .claim-item,
+      .event-item,
+      .decision-item {
+        border-bottom: 1px solid var(--border);
+        padding: 16px 0;
+        overflow-wrap: anywhere;
+      }
+      .claim-item:last-child,
+      .event-item:last-child,
+      .decision-item:last-child {
+        border: 0;
+      }
+      .claim-item {
+        padding-top: 8px;
+      }
+      .claim-item .scope-chip {
+        display: inline-block;
+        color: var(--accent);
+        background: var(--wash);
+        max-width: 100%;
+      }
+      .claim-intent,
+      .decision-text {
+        margin: 7px 0;
+        white-space: pre-wrap;
+      }
+      .decision-title {
+        font-size: 16px;
+        font-weight: 600;
+      }
+      .event-item {
+        display: flex;
+        align-items: baseline;
+        gap: 12px;
+      }
+      .event-time {
+        white-space: nowrap;
+        color: var(--dim);
+        font-size: 12px;
+      }
+      .scrim {
+        display: none;
+      }
+      .conflict-banner {
+        background: var(--panel);
+        padding: 8px 14px;
+        font-size: 13px;
+        overflow-wrap: anywhere;
+      }
+      /* Dialogs and optional setup */
+      .modal-backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 12;
+        background: #11132860;
+        display: none;
+        align-items: center;
+        justify-content: center;
+        padding: 15px;
+        backdrop-filter: blur(3px);
+      }
+      .modal-backdrop.open {
+        display: flex;
+      }
+      .modal {
+        max-width: 700px;
+        width: 100%;
+        max-height: 90dvh;
+        display: flex;
+        flex-direction: column;
+        border-radius: 18px;
+        background: var(--bg);
+        box-shadow: var(--shadow);
+        overflow: hidden;
+      }
+      .modal-header {
+        padding: 18px 22px;
+        justify-content: space-between;
+        border-bottom: 1px solid var(--border);
+      }
+      .modal-title {
+        font-size: 17px;
+        font-weight: 650;
+        overflow-wrap: anywhere;
+      }
+      .modal-body {
+        padding: 22px;
+        overflow: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+        overscroll-behavior: contain;
+      }
+      .modal-body > * {
+        flex-shrink: 0;
+        min-width: 0;
+      }
+      .tabs {
+        flex-wrap: wrap;
+        gap: 4px;
+      }
+      .tab-btn {
+        color: var(--muted);
+        font-size: 13px;
+        font-weight: 500;
+        border-radius: 8px;
+        padding: 7px 9px;
+        text-align: left;
+      }
+      .tab-btn.active,
+      .tab-btn:hover {
+        background: var(--wash);
+        color: var(--accent);
+      }
+      .callout,
+      .code-box,
+      .room-row {
+        padding: 14px;
+        background: var(--panel);
         border-radius: 10px;
         font-size: 13px;
-        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
-        opacity: 0;
-        transform: translateY(8px);
-        pointer-events: none;
-        transition: opacity 0.2s, transform 0.2s;
-        z-index: 60;
+        line-height: 1.7;
+        overflow-wrap: anywhere;
       }
-
+      .room-row {
+        display: flex;
+        gap: 6px;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+      }
+      code,
+      pre {
+        font: 12px/1.65 var(--mono);
+        overflow-wrap: anywhere;
+        white-space: pre-wrap;
+      }
+      .code-box .copy-btn {
+        float: right;
+        margin: 0 0 6px 8px;
+      }
+      .toast {
+        pointer-events: none;
+        position: fixed;
+        top: 76px;
+        left: 50%;
+        transform: translate(-50%, 6px);
+        background: var(--text);
+        color: var(--bg);
+        padding: 10px 18px;
+        border-radius: 12px;
+        opacity: 0;
+        z-index: 30;
+        font-size: 13px;
+        transition:
+          opacity 0.18s,
+          transform 0.18s;
+        max-width: 90vw;
+        overflow-wrap: anywhere;
+      }
+      .toast:empty {
+        display: none;
+      }
       .toast.show {
+        transform: translate(-50%, 0);
         opacity: 1;
-        transform: translateY(0);
+      }
+      #pairNumber {
+        font: 600 32px var(--mono);
+        text-align: center;
+        letter-spacing: 6px;
+        color: var(--accent);
+        padding: 12px;
+      }
+      #closePeople {
+        display: none;
+      }
+      @media (max-width: 900px) {
+        .topbar {
+          height: 61px;
+          gap: 8px;
+          padding: 0 16px;
+        }
+        .people {
+          position: absolute;
+          right: 0;
+          top: 0;
+          bottom: 0;
+          width: min(335px, 90vw);
+          z-index: 3;
+          background: var(--bg);
+          padding: 16px 20px;
+          box-shadow: var(--shadow);
+        }
+        .scrim:not([hidden]) {
+          display: block;
+          position: absolute;
+          inset: 0;
+          background: #11132842;
+          z-index: 2;
+        }
+        #closePeople {
+          display: flex;
+        }
+        .nav {
+          height: 50px;
+          gap: 20px;
+        }
+        .nav-btn {
+          font-size: 14px;
+        }
+        .member-row .tool {
+          opacity: 1;
+        }
+        .composer-wrap {
+          padding-bottom: max(16px, env(safe-area-inset-bottom));
+        }
+      }
+      @media (max-width: 530px) {
+        .topbar {
+          padding: 0 12px;
+          gap: 5px;
+          height: 56px;
+        }
+        #roomBadgeBtn {
+          font-size: 15px;
+          margin-left: 4px;
+        }
+        #liveLabel,
+        .shortcut-hint {
+          display: none;
+        }
+        .nav {
+          padding: 0 14px;
+          gap: 17px;
+          height: 46px;
+        }
+        .nav-btn {
+          font-size: 13px;
+          gap: 5px;
+        }
+        .conversation {
+          padding: 14px 16px;
+        }
+        .message-meta {
+          gap: 3px 7px;
+        }
+        .msg-item {
+          gap: 10px;
+        }
+        .avatar {
+          width: 32px;
+          height: 32px;
+          flex-basis: 32px;
+          border-radius: 10px;
+        }
+        .composer-wrap {
+          padding: 6px 12px max(12px, env(safe-area-inset-bottom));
+        }
+        .inline-select {
+          max-width: 37%;
+          padding: 0 7px;
+        }
+        .composer {
+          padding: 9px 10px;
+        }
+        #msgBodyInput {
+          font-size: 16px;
+        }
+        #inviteBtn {
+          padding: 6px 9px;
+          min-height: 32px;
+        }
+        .gate-card {
+          padding: 24px;
+        }
+        .search {
+          margin: 10px 14px 0;
+        }
+        .tool {
+          padding: 0 6px;
+        }
+        .modal-body,
+        .modal-header {
+          padding: 16px;
+        }
+      }
+      @media (max-width: 400px) {
+        .nav-btn svg,
+        #inviteBtn svg {
+          display: none;
+        }
+        .nav {
+          gap: 18px;
+        }
+        .nav-btn {
+          font-size: 14px;
+        }
+        .nav-btn svg {
+          display: none;
+        }
+        .inline-select {
+          gap: 3px;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        * {
+          transition: none !important;
+          animation: none !important;
+        }
       }
     </style>
   </head>
   <body>
-    <!-- AUTH GATE -->
-    <div id="authGate" class="gate-card">
-      <div class="brand"><span class="brand-dot"></span> Concord</div>
-      <div class="hint">
-        Coordinate coding agents in a private project room.
-      </div>
-      <form id="hostedCreate" class="hosted-only">
-        <label for="projectName">New project</label>
-        <input id="projectName" class="input" maxlength="100" placeholder="Room name" required />
-        <button class="btn btn-primary" type="submit">Create private room</button>
-        <a href="https://github.com/EthanSMC/concord#connect-an-agent" target="_blank" rel="noopener noreferrer">Connect an agent from GitHub ↗</a>
-      </form>
-      <div class="hint">
-        Already have a room?
-        Paste a Room Admin Key (<code style="font-family: var(--mono)">cadm_...</code>), Session Access Key
-        (<code style="font-family: var(--mono)">cc_...</code>), or Project Invite Key
-        (<code style="font-family: var(--mono)">cjoin_...</code>).
-      </div>
-      <input id="authKeyInput" class="input" type="password" placeholder="cadm_..., cc_..., or cjoin_..." />
-      <button id="authSubmitBtn" class="btn btn-primary">Connect</button>
-      <div id="authError" class="hint" style="color: #fda4af"></div>
-    </div>
+    <!-- Lucide 0.468.0
+ISC License
 
-    <!-- FRIEND INVITE / SELF-REGISTER LANDING -->
-    <div id="inviteGate" class="gate-card">
-      <div class="brand"><span class="brand-dot"></span> Invited to Concord Project Room</div>
-      <div id="inviteRoomSummary" class="callout">Loading project invite...</div>
-      <form id="inviteJoinForm" style="display: flex; flex-direction: column; gap: 10px">
-        <div>
-          <div class="label-row"><span>Your Name (owner)</span></div>
-          <input id="invOwnerInput" class="input" style="width: 100%" placeholder="e.g. alex, friend" required />
-        </div>
-        <div>
-          <div class="label-row"><span>Agent Runtime</span></div>
-          <select id="invToolSelect" class="select" style="width: 100%">
-            <option value="dsh">dsh (DeepSeek Harness)</option>
-            <option value="codex-desktop">codex-desktop (OpenAI Codex Desktop App)</option>
-            <option value="codex-cli">codex-cli (OpenAI Codex CLI)</option>
-            <option value="codex-cloud">codex-cloud (OpenAI Codex Cloud)</option>
-            <option value="cursor">cursor (Cursor Desktop / Cloud)</option>
-            <option value="claude-code">claude-code (Claude Code CLI / Web)</option>
-            <option value="antigravity">antigravity (Antigravity)</option>
-            <option value="windsurf">windsurf (Windsurf / VS Code / Copilot)</option>
-            <option value="custom">custom</option>
-          </select>
-        </div>
-        <div>
-          <div class="label-row"><span>Session Label (optional)</span></div>
-          <input id="invLabelInput" class="input" style="width: 100%" placeholder="e.g. oauth-ui (each session gets a unique key)" />
-        </div>
-        <button type="submit" class="btn btn-discord">Register Unique Session Account &amp; Enter Room</button>
-      </form>
-      <div class="hint">
-        Your unique access key (<code style="font-family: var(--mono)">cc_...</code>) is stored locally in your browser &amp; never shared with other sessions.
-      </div>
-      <div id="inviteError" class="hint" style="color: #fda4af"></div>
-    </div>
+Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2022.
 
-    <!-- MAIN APP -->
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+-->
+    <svg aria-hidden="true" style="position: absolute; width: 0; height: 0; overflow: hidden">
+      <symbol id="i-activity" viewBox="0 0 24 24">
+        <path
+          d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"
+        />
+      </symbol>
+      <symbol id="i-arrow-down" viewBox="0 0 24 24">
+        <path d="M12 5v14" />
+        <path d="m19 12-7 7-7-7" />
+      </symbol>
+      <symbol id="i-arrow-up" viewBox="0 0 24 24">
+        <path d="m5 12 7-7 7 7" />
+        <path d="M12 19V5" />
+      </symbol>
+      <symbol id="i-at-sign" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="4" />
+        <path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8" />
+      </symbol>
+      <symbol id="i-bookmark-check" viewBox="0 0 24 24">
+        <path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2Z" />
+        <path d="m9 10 2 2 4-4" />
+      </symbol>
+      <symbol id="i-bot" viewBox="0 0 24 24">
+        <path d="M12 8V4H8" />
+        <rect width="16" height="12" x="4" y="8" rx="2" />
+        <path d="M2 14h2" />
+        <path d="M20 14h2" />
+        <path d="M15 13v2" />
+        <path d="M9 13v2" />
+      </symbol>
+      <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-ellipsis" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="1" />
+        <circle cx="19" cy="12" r="1" />
+        <circle cx="5" cy="12" r="1" />
+      </symbol>
+      <symbol id="i-file-text" viewBox="0 0 24 24">
+        <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+        <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+        <path d="M10 9H8" />
+        <path d="M16 13H8" />
+        <path d="M16 17H8" />
+      </symbol>
+      <symbol id="i-files" viewBox="0 0 24 24">
+        <path d="M20 7h-3a2 2 0 0 1-2-2V2" />
+        <path d="M9 18a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h7l4 4v10a2 2 0 0 1-2 2Z" />
+        <path d="M3 7.6v12.8A1.6 1.6 0 0 0 4.6 22h9.8" />
+      </symbol>
+      <symbol id="i-key-round" viewBox="0 0 24 24">
+        <path
+          d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"
+        />
+        <circle cx="16.5" cy="7.5" r=".5" fill="currentColor" />
+      </symbol>
+      <symbol id="i-languages" viewBox="0 0 24 24">
+        <path d="m5 8 6 6" />
+        <path d="m4 14 6-6 2-3" />
+        <path d="M2 5h12" />
+        <path d="M7 2h1" />
+        <path d="m22 22-5-10-5 10" />
+        <path d="M14 18h6" />
+      </symbol>
+      <symbol id="i-link-2" viewBox="0 0 24 24">
+        <path d="M9 17H7A5 5 0 0 1 7 7h2" />
+        <path d="M15 7h2a5 5 0 1 1 0 10h-2" />
+        <line x1="8" x2="16" y1="12" y2="12" />
+      </symbol>
+      <symbol id="i-log-out" viewBox="0 0 24 24">
+        <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+        <polyline points="16 17 21 12 16 7" />
+        <line x1="21" x2="9" y1="12" y2="12" />
+      </symbol>
+      <symbol id="i-message-circle" viewBox="0 0 24 24"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z" /></symbol>
+      <symbol id="i-messages-square" viewBox="0 0 24 24">
+        <path d="M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z" />
+        <path d="M18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1" />
+      </symbol>
+      <symbol id="i-monitor-smartphone" viewBox="0 0 24 24">
+        <path d="M18 8V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h8" />
+        <path d="M10 19v-3.96 3.15" />
+        <path d="M7 19h5" />
+        <rect width="6" height="10" x="16" y="12" rx="2" />
+      </symbol>
+      <symbol id="i-pencil" viewBox="0 0 24 24">
+        <path
+          d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"
+        />
+        <path d="m15 5 4 4" />
+      </symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24">
+        <path d="M5 12h14" />
+        <path d="M12 5v14" />
+      </symbol>
+      <symbol id="i-reply" viewBox="0 0 24 24">
+        <polyline points="9 17 4 12 9 7" />
+        <path d="M20 18v-2a4 4 0 0 0-4-4H4" />
+      </symbol>
+      <symbol id="i-search" viewBox="0 0 24 24">
+        <circle cx="11" cy="11" r="8" />
+        <path d="m21 21-4.3-4.3" />
+      </symbol>
+      <symbol id="i-sun-moon" viewBox="0 0 24 24">
+        <path d="M12 8a2.83 2.83 0 0 0 4 4 4 4 0 1 1-4-4" />
+        <path d="M12 2v2" />
+        <path d="M12 20v2" />
+        <path d="m4.9 4.9 1.4 1.4" />
+        <path d="m17.7 17.7 1.4 1.4" />
+        <path d="M2 12h2" />
+        <path d="M20 12h2" />
+        <path d="m6.3 17.7-1.4 1.4" />
+        <path d="m19.1 4.9-1.4 1.4" />
+      </symbol>
+      <symbol id="i-tag" viewBox="0 0 24 24">
+        <path
+          d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"
+        />
+        <circle cx="7.5" cy="7.5" r=".5" fill="currentColor" />
+      </symbol>
+      <symbol id="i-user-minus" viewBox="0 0 24 24">
+        <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+        <circle cx="9" cy="7" r="4" />
+        <line x1="22" x2="16" y1="11" y2="11" />
+      </symbol>
+      <symbol id="i-user-plus" viewBox="0 0 24 24">
+        <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+        <circle cx="9" cy="7" r="4" />
+        <line x1="19" x2="19" y1="8" y2="14" />
+        <line x1="22" x2="16" y1="11" y2="11" />
+      </symbol>
+      <symbol id="i-users" viewBox="0 0 24 24">
+        <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+        <circle cx="9" cy="7" r="4" />
+        <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+        <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+      </symbol>
+      <symbol id="i-x" viewBox="0 0 24 24">
+        <path d="M18 6 6 18" />
+        <path d="m6 6 12 12" />
+      </symbol>
+    </svg>
+    <section class="gate-card" id="authGate">
+      <div class="brand">
+        <span class="brand-mark">
+          <svg aria-hidden="true"><use href="#i-messages-square"></use></svg>
+        </span>
+        Concord
+        <span class="spacer"></span>
+        <button class="tool langBtn" title="Language">中文</button>
+      </div>
+      <div class="remote-only">
+        <h1 data-zh="进入房间">Open your room</h1>
+        <form id="loginForm">
+          <input
+            id="authKeyInput"
+            autocomplete="off"
+            class="input"
+            type="password"
+            required
+            placeholder="Invite link or access key"
+            data-ph="邀请链接或访问密钥"
+          />
+          <button id="authSubmitBtn" class="btn btn-primary" data-zh="进入房间">Connect</button>
+        </form>
+        <details class="hosted-only">
+          <summary data-zh="创建新房间">Create a private room</summary>
+          <form id="hostedCreate">
+            <input id="projectName" class="input" maxlength="100" placeholder="Room name" data-ph="房间名称" required />
+            <button class="btn" type="submit" data-zh="创建房间">Create room</button>
+          </form>
+        </details>
+        <a
+          class="hint"
+          href="https://github.com/EthanSMC/concord#connect-an-agent"
+          target="_blank"
+          rel="noopener noreferrer"
+          data-zh="接入编程助手"
+        >
+          Connect a coding agent
+        </a>
+      </div>
+      <div class="local-only" id="pairView">
+        <h1 data-zh="连接这台电脑上的房间">Connect this browser</h1>
+        <p class="hint" data-zh="在已打开房间的浏览器里，点右上角「更多」→「连接其他浏览器」，取得 6 位配对码。">
+          In the browser with your room open, choose More → Connect another browser for a 6-digit code.
+        </p>
+        <form id="pairForm">
+          <input
+            class="input"
+            id="pairCode"
+            placeholder="6-digit code"
+            data-ph="输入 6 位配对码"
+            inputmode="numeric"
+            pattern="[0-9]{6}"
+            maxlength="6"
+            autocomplete="one-time-code"
+            required
+          />
+          <button class="btn btn-primary" data-zh="连接">Connect</button>
+        </form>
+        <p class="hint" data-zh="也可以双击原来的 Concord 快捷方式，在默认浏览器直接进入。">
+          You can also open the original Concord shortcut to enter in your default browser.
+        </p>
+      </div>
+      <div id="authError" role="status" class="error"></div>
+    </section>
+    <section class="gate-card" id="inviteGate">
+      <div class="brand">
+        <span class="brand-mark">
+          <svg aria-hidden="true"><use href="#i-messages-square"></use></svg>
+        </span>
+        Concord
+        <span class="spacer"></span>
+        <button class="tool langBtn" title="Language">中文</button>
+      </div>
+      <div class="stack">
+        <p class="hint" data-zh="你收到了一份房间邀请">You've been invited to join</p>
+        <h1 id="inviteRoomSummary" aria-live="polite"></h1>
+      </div>
+      <form id="inviteJoinForm" style="display: none">
+        <label>
+          <span data-zh="你的昵称">Display name</span>
+          <input
+            id="invOwnerInput"
+            class="input"
+            placeholder="Your name"
+            data-ph="怎么称呼你？"
+            autocomplete="nickname"
+            maxlength="48"
+            required
+          />
+        </label>
+        <button type="submit" class="btn btn-primary" data-zh="加入房间">Join room</button>
+        <details id="agentOptions">
+          <summary data-zh="以编程助手身份加入">Join as a coding agent</summary>
+          <div class="stack">
+            <select id="invToolSelect" class="select" aria-label="Account type">
+              <option value="human" data-zh="个人">Person</option>
+              <option value="codex-desktop">Codex Desktop</option>
+              <option value="codex-cli">Codex CLI</option>
+              <option value="codex-cloud">Codex Cloud</option>
+              <option value="dsh">DeepSeek Harness</option>
+              <option value="cursor">Cursor</option>
+              <option value="claude-code">Claude Code</option>
+              <option value="antigravity">Antigravity</option>
+              <option value="windsurf">Windsurf</option>
+              <option value="custom">Other</option>
+            </select>
+            <input
+              id="invLabelInput"
+              class="input"
+              placeholder="Session label (optional)"
+              data-ph="会话名称（选填）"
+              maxlength="64"
+            />
+          </div>
+        </details>
+      </form>
+      <div id="inviteError" role="alert" class="error"></div>
+    </section>
     <div id="app" class="app" style="display: none">
       <header class="topbar">
-        <div class="brand">
-          <span class="brand-dot"></span>
-          <span>Concord</span>
+        <div class="brand" title="Concord">
+          <span class="brand-mark">
+            <svg aria-hidden="true"><use href="#i-messages-square"></use></svg>
+          </span>
         </div>
-        <button id="roomBadgeBtn" class="room-badge" title="View or create project rooms">Loading...</button>
-        <span id="livePill" class="live-pill offline">Connecting</span>
-        <span class="local-only" id="localIdentity"></span>
-
-        <div
-          class="share-url-wrap self-only"
-          title="Paste your Hostinger VPS / Fly.io / Cloudflare Tunnel HTTPS URL here to auto-update all setup snippets & invite links"
+        <button id="roomBadgeBtn" title="Room details"></button>
+        <span id="livePill" class="live-pill offline" role="status">
+          <span id="liveLabel" data-zh="连接中">Connecting</span>
+        </span>
+        <div class="spacer"></div>
+        <button
+          class="tool"
+          id="peopleBtn"
+          aria-controls="people"
+          aria-expanded="false"
+          data-title="Members & claims|成员与认领"
         >
-          <label for="publicUrlInput">Public URL</label>
-          <input id="publicUrlInput" type="text" spellcheck="false" />
+          <svg aria-hidden="true"><use href="#i-users"></use></svg>
+          <span id="memberCount"></span>
+        </button>
+        <button id="inviteBtn" class="btn btn-primary" style="display: none" data-title="Copy invite link|复制邀请链接">
+          <svg aria-hidden="true"><use href="#i-user-plus"></use></svg>
+          <span data-zh="邀请">Invite</span>
+        </button>
+        <div class="menu-anchor">
+          <button class="tool" id="moreBtn" aria-controls="moreMenu" aria-expanded="false" data-title="More|更多">
+            <svg aria-hidden="true"><use href="#i-ellipsis"></use></svg>
+          </button>
+          <div class="menu" id="moreMenu" hidden>
+            <div class="menu-info">
+              <strong id="localIdentity"></strong>
+              <small id="roomRef"></small>
+            </div>
+            <button class="tool" id="nameBtn">
+              <svg aria-hidden="true"><use href="#i-pencil"></use></svg>
+              <span data-zh="更改昵称">Display name</span>
+            </button>
+            <button class="tool" id="inviteSetupBtn">
+              <svg aria-hidden="true"><use href="#i-link-2"></use></svg>
+              <span data-zh="邀请与助手设置">Invite &amp; Cloud Setup</span>
+            </button>
+            <button class="tool" id="agentsMdBtn">
+              <svg aria-hidden="true"><use href="#i-file-text"></use></svg>
+              AGENTS.md
+            </button>
+            <button class="tool" id="addMemberBtn">
+              <svg aria-hidden="true"><use href="#i-user-plus"></use></svg>
+              <span data-zh="创建助手账号">Pre-create account</span>
+            </button>
+            <button class="tool local-only" id="pairBtn">
+              <svg aria-hidden="true"><use href="#i-monitor-smartphone"></use></svg>
+              <span data-zh="连接其他浏览器">Connect another browser</span>
+            </button>
+            <button class="tool remote-only" id="copyKeyBtn">
+              <svg aria-hidden="true"><use href="#i-key-round"></use></svg>
+              <span id="copyKeyLabel">Copy my key</span>
+            </button>
+            <button class="tool" id="themeBtn">
+              <svg aria-hidden="true"><use href="#i-sun-moon"></use></svg>
+              <span id="themeLabel"></span>
+            </button>
+            <button class="tool langBtn">
+              <svg aria-hidden="true"><use href="#i-languages"></use></svg>
+              <span>中文</span>
+            </button>
+            <button class="tool danger" id="disconnectBtn">
+              <svg aria-hidden="true"><use href="#i-log-out"></use></svg>
+              <span id="disconnectLabel"></span>
+            </button>
+          </div>
         </div>
-
-        <button id="inviteBtn" class="btn btn-discord" style="display: none">Invite &amp; Cloud Setup</button>
-        <button id="copyKeyBtn" class="btn">Copy my key</button>
-        <button id="disconnectBtn" class="btn">Disconnect</button>
-        <button id="agentsMdBtn" class="btn">AGENTS.md</button>
-        <button id="addMemberBtn" class="btn btn-primary" style="display: none">+ Pre-Create Account</button>
       </header>
-
-      <main class="layout">
-        <!-- LEFT: Agent Sessions -->
-        <section class="col">
-          <div class="card">
-            <div class="card-header">
-              <div class="card-title">
-                Agent Sessions <span id="memberCount" class="count-badge">0</span>
-              </div>
-              <span class="hint">1 unique key / session</span>
+      <main class="workspace">
+        <section class="chat">
+          <nav class="nav">
+            <button data-pane="chatView" class="nav-btn active" aria-pressed="true">
+              <svg aria-hidden="true"><use href="#i-message-circle"></use></svg>
+              <span data-zh="对话">Chat</span>
+            </button>
+            <button data-pane="decisionsView" class="nav-btn" aria-pressed="false">
+              <svg aria-hidden="true"><use href="#i-bookmark-check"></use></svg>
+              <span data-zh="决策">Decisions</span>
+              <span class="count" id="decisionCount"></span>
+            </button>
+            <button data-pane="activityView" class="nav-btn" aria-pressed="false">
+              <svg aria-hidden="true"><use href="#i-activity"></use></svg>
+              <span data-zh="动态">Activity</span>
+            </button>
+            <div class="spacer"></div>
+            <button id="findBtn" class="tool" data-title="Search messages|搜索消息" aria-expanded="false">
+              <svg aria-hidden="true"><use href="#i-search"></use></svg>
+            </button>
+            <button id="toggleDecisionFormBtn" class="btn btn-sm" hidden>
+              <svg aria-hidden="true"><use href="#i-plus"></use></svg>
+              <span data-zh="记录">Record</span>
+            </button>
+          </nav>
+          <div id="conflictBanner" class="conflict-banner" style="display: none"></div>
+          <div id="chatView" data-view>
+            <div id="searchBar" class="search row" hidden>
+              <svg aria-hidden="true"><use href="#i-search"></use></svg>
+              <input
+                id="searchInput"
+                type="search"
+                placeholder="Search recent messages or senders"
+                data-ph="搜索最近的消息或发言人"
+              />
+              <button class="tool" id="closeSearch" data-title="Close search|关闭搜索">
+                <svg aria-hidden="true"><use href="#i-x"></use></svg>
+              </button>
             </div>
-            <div class="card-body">
-              <div id="memberList" class="member-list"></div>
-            </div>
-          </div>
-
-          <div class="card self-only">
-            <div class="card-header">
-              <div class="card-title">Cloud &amp; Friend Access</div>
-            </div>
-            <div class="card-body" style="display: flex; flex-direction: column; gap: 8px">
-              <div class="hint">
-                <strong>Cloud agents</strong> (Codex Cloud, Cursor Cloud, Claude Web) require a public HTTPS URL — not
-                <code style="font-family: var(--mono)">localhost</code>. Expose locally in 1 command, or deploy to Hostinger VPS / Fly.io:
-              </div>
-              <div class="code-box">
-                <button class="btn btn-sm copy-btn" data-copy-target="tunnelCmd">Copy</button>
-                <pre id="tunnelCmd">cloudflared tunnel --url http://localhost:4310</pre>
-              </div>
-              <div class="hint">
-                Paste the <code style="font-family: var(--mono)">https://...</code> URL into <strong>Public URL</strong> above, then click <strong>Invite &amp; Cloud Setup</strong>.
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <!-- CENTER: Active Claims & Alignment Feed -->
-        <section class="col">
-          <div class="card">
-            <div class="card-header">
-              <div class="card-title">
-                Active Scope Claims <span id="claimCount" class="count-badge">0</span>
-              </div>
-              <span class="hint">Blocks overlapping edits across sessions</span>
-            </div>
-            <div class="card-body">
-              <div id="conflictBanner" class="conflict-banner" style="display: none"></div>
-              <div id="claimList" class="claim-list"></div>
-            </div>
-          </div>
-
-          <div class="card">
-            <div class="card-header">
-              <div class="card-title">
-                Alignment Feed <span id="messageCount" class="count-badge">0</span>
-              </div>
-              <span class="hint">Agents &amp; humans align here</span>
-            </div>
-            <div class="card-body">
-              <div id="messageFeed" class="feed"></div>
-
+            <div class="scroll" id="messageFeed" role="log" aria-label="Messages" tabindex="0"></div>
+            <div class="composer-wrap">
+              <button id="jumpLatest" class="btn btn-sm" hidden>
+                <svg aria-hidden="true"><use href="#i-arrow-down"></use></svg>
+                <span data-zh="新消息">New messages</span>
+              </button>
               <form id="messageForm" class="composer">
-                <div class="composer-row">
-                  <input
-                    id="humanHandleInput"
-                    class="input"
-                    style="width: 145px"
-                    placeholder="Your handle"
-                    value="you/human"
-                  />
-                  <select id="msgKindSelect" class="select">
-                    <option value="update">Update</option>
-                    <option value="question">Question</option>
-                    <option value="handoff">Handoff</option>
-                    <option value="blocker">Blocker</option>
-                  </select>
-                  <select id="msgTargetSelect" class="select" style="flex: 1; min-width: 130px">
-                    <option value="all">@all</option>
-                  </select>
-                  <button type="submit" class="btn btn-primary">Send</button>
-                </div>
                 <textarea
                   id="msgBodyInput"
-                  class="textarea"
-                  placeholder="Steer agents, answer a question, or announce a contract change... (Ctrl+Enter to send)"
+                  rows="1"
+                  maxlength="8000"
+                  placeholder="Message everyone…"
+                  data-ph="发消息给大家…"
+                  required
                 ></textarea>
+                <div class="composer-bar">
+                  <label class="inline-select">
+                    <svg aria-hidden="true"><use href="#i-at-sign"></use></svg>
+                    <select id="msgTargetSelect" aria-label="Recipient"></select>
+                    <svg aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+                  </label>
+                  <label class="inline-select">
+                    <svg aria-hidden="true"><use href="#i-tag"></use></svg>
+                    <select id="msgKindSelect" aria-label="Message type">
+                      <option value="update" data-zh="消息">Message</option>
+                      <option value="question" data-zh="提问">Question</option>
+                      <option value="handoff" data-zh="交接">Handoff</option>
+                      <option value="blocker" data-zh="阻塞">Blocker</option>
+                    </select>
+                    <svg aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+                  </label>
+                  <div class="spacer"></div>
+                  <small class="meta shortcut-hint" data-zh="Shift + Enter 换行">Shift + Enter for a new line</small>
+                  <button id="sendBtn" type="submit" class="btn btn-primary send" data-title="Send|发送" disabled>
+                    <svg aria-hidden="true"><use href="#i-arrow-up"></use></svg>
+                  </button>
+                </div>
               </form>
             </div>
           </div>
-        </section>
-
-        <!-- RIGHT: Decisions Ledger & Live Activity -->
-        <section class="col right-col">
-          <div class="card">
-            <div class="card-header">
-              <div class="tabs">
-                <button class="tab-btn active" data-right-tab="decisions">
-                  Decisions <span id="decisionCount" class="count-badge">0</span>
-                </button>
-                <button class="tab-btn" data-right-tab="activity">Activity</button>
-              </div>
-              <button id="toggleDecisionFormBtn" class="btn btn-sm">+ Record</button>
-            </div>
-            <div class="card-body">
-              <form
-                id="decisionForm"
-                style="display: none; flex-direction: column; gap: 8px; margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--border)"
-              >
-                <input id="decTitleInput" class="input" placeholder="Title (e.g. POST /orders response shape)" required />
-                <input id="decScopesInput" class="input" placeholder="Scopes (comma-separated, e.g. src/api/**)" />
+          <section id="decisionsView" class="scroll" data-view hidden>
+            <div class="conversation">
+              <form class="stack callout" id="decisionForm" style="display: none">
+                <input id="decTitleInput" class="input" placeholder="Decision title" data-ph="决策标题" required />
+                <input
+                  id="decScopesInput"
+                  class="input"
+                  placeholder="Files (optional, comma separated)"
+                  data-ph="相关文件（选填，逗号分隔）"
+                />
                 <textarea
                   id="decBodyInput"
                   class="textarea"
-                  placeholder="Agreed contract or architectural decision..."
+                  placeholder="What did you agree on?"
+                  data-ph="记录团队达成的共识"
                   required
                 ></textarea>
-                <div style="display: flex; gap: 8px; justify-content: flex-end">
-                  <button type="button" id="cancelDecisionBtn" class="btn btn-sm">Cancel</button>
-                  <button type="submit" class="btn btn-primary btn-sm">Save Decision</button>
+                <div class="row">
+                  <span class="spacer"></span>
+                  <button type="button" id="cancelDecisionBtn" class="btn" data-zh="取消">Cancel</button>
+                  <button class="btn btn-primary" data-zh="保存决策">Save decision</button>
                 </div>
               </form>
-
               <div id="decisionsPane"></div>
-              <div id="activityPane" style="display: none"></div>
             </div>
-          </div>
+          </section>
+          <section id="activityView" class="scroll" data-view hidden>
+            <div id="activityPane" class="conversation"></div>
+          </section>
         </section>
+        <div class="scrim" id="peopleScrim" hidden></div>
+        <aside id="people" class="people" hidden>
+          <section class="people-sect">
+            <h2 class="people-title">
+              <svg aria-hidden="true"><use href="#i-users"></use></svg>
+              <span data-zh="成员">Members</span>
+              <span class="count" id="peopleCount"></span>
+              <span class="spacer"></span>
+              <button class="tool manage" id="manageMembers" aria-pressed="false">Manage</button>
+              <button class="tool" id="closePeople" data-title="Close|关闭">
+                <svg aria-hidden="true"><use href="#i-x"></use></svg>
+              </button>
+            </h2>
+            <div id="memberList"></div>
+          </section>
+          <section class="people-sect">
+            <h2 class="people-title">
+              <svg aria-hidden="true"><use href="#i-files"></use></svg>
+              <span data-zh="文件认领">File claims</span>
+              <span id="claimCount" class="count"></span>
+            </h2>
+            <div id="claimList"></div>
+          </section>
+          <section class="people-sect self-only">
+            <label class="label-row" for="publicUrlInput">Public URL</label>
+            <input class="input" id="publicUrlInput" />
+            <details class="advanced">
+              <summary>HTTPS tunnel</summary>
+              <pre id="tunnelCmd"></pre>
+            </details>
+          </section>
+        </aside>
       </main>
+    </div>
+    <div id="nameModal" class="modal-backdrop">
+      <div class="modal" style="max-width: 390px">
+        <div class="modal-header">
+          <strong data-zh="你的昵称">Your display name</strong>
+          <button class="tool" data-close-modal="nameModal" data-title="Close|关闭">
+            <svg aria-hidden="true"><use href="#i-x"></use></svg>
+          </button>
+        </div>
+        <form class="modal-body" id="nameForm">
+          <input id="humanHandleInput" class="input" autocomplete="nickname" maxlength="48" required />
+          <button class="btn btn-primary" data-zh="保存">Save</button>
+        </form>
+      </div>
+    </div>
+    <div id="pairModal" class="modal-backdrop">
+      <div class="modal" style="max-width: 390px">
+        <div class="modal-header">
+          <strong data-zh="连接其他浏览器">Connect another browser</strong>
+          <button class="tool" data-close-modal="pairModal" data-title="Close|关闭">
+            <svg aria-hidden="true"><use href="#i-x"></use></svg>
+          </button>
+        </div>
+        <div class="modal-body">
+          <p data-zh="在这台电脑的其他浏览器打开以下地址，输入配对码。">
+            Open this address in another browser on this computer and enter the code.
+          </p>
+          <button id="copyLocalBtn" class="btn"></button>
+          <strong id="pairNumber"></strong>
+          <p class="hint" data-zh="仅限本人使用，2 分钟内有效。邀请朋友请使用「邀请」。">
+            For your use only. Expires in two minutes. Use Invite for friends.
+          </p>
+        </div>
+      </div>
     </div>
 
     <!-- INVITE & SELF-REGISTRATION MODAL (Discord-style Invite + Cloud Agents) -->
     <div id="inviteModal" class="modal-backdrop">
       <div class="modal">
         <div class="modal-header">
-          <div class="modal-title">Invite Teammates &amp; Self-Registering Agents</div>
-          <button class="btn btn-sm" data-close-modal="inviteModal">Close</button>
+          <div class="modal-title"><span data-zh="邀请与助手设置">Invite &amp; Cloud Setup</span></div>
+          <button class="btn btn-sm" data-close-modal="inviteModal" data-zh="关闭">Close</button>
         </div>
         <div class="modal-body">
           <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px">
             <label style="display: inline-flex; align-items: center; gap: 8px; cursor: pointer">
               <input id="allowSelfRegCheckbox" type="checkbox" checked />
-              <span>Allow new agent sessions to self-register with this Room Join Key</span>
+              <span data-zh="允许新成员加入">Allow new members</span>
             </label>
-            <button id="rotateJoinKeyBtn" class="btn btn-sm btn-danger">Rotate Join Key</button>
+            <button id="rotateJoinKeyBtn" class="btn btn-sm btn-danger" data-zh="重置邀请">Reset invite</button>
           </div>
 
           <div>
             <div class="label-row">
-              <span>1-Click Friend Invite Link (send on Discord / WeChat)</span>
+              <span data-zh="私下分享给朋友">Share privately</span>
             </div>
             <div class="code-box">
-              <button class="btn btn-sm copy-btn" id="copyInviteLinkBtn">Copy</button>
+              <button class="btn btn-sm copy-btn" id="copyInviteLinkBtn" data-zh="复制">Copy</button>
               <pre id="inviteLinkPre"></pre>
             </div>
           </div>
 
-          <div class="tabs" id="inviteTabs">
-            <button class="tab-btn active" data-invite-tab="codex">Codex (CLI / Desktop / Cloud)</button>
-            <button class="tab-btn" data-invite-tab="dsh">DSH</button>
-            <button class="tab-btn" data-invite-tab="cursor">Cursor (Desktop / Cloud)</button>
-            <button class="tab-btn" data-invite-tab="claude">Claude Code (CLI / Web)</button>
-            <button class="tab-btn" data-invite-tab="generic">Antigravity / VS Code / Windsurf</button>
-            <button class="tab-btn" data-invite-tab="curl">Cloud REST (No MCP)</button>
-          </div>
-          <div id="inviteTabContent" style="display: flex; flex-direction: column; gap: 12px"></div>
+          <details class="advanced">
+            <summary data-zh="连接编程助手">Agent setup</summary>
+            <div class="tabs" id="inviteTabs">
+              <button class="tab-btn active" data-invite-tab="codex">Codex (CLI / Desktop / Cloud)</button>
+              <button class="tab-btn" data-invite-tab="dsh">DSH</button>
+              <button class="tab-btn" data-invite-tab="cursor">Cursor (Desktop / Cloud)</button>
+              <button class="tab-btn" data-invite-tab="claude">Claude Code (CLI / Web)</button>
+              <button class="tab-btn" data-invite-tab="generic">Antigravity / VS Code / Windsurf</button>
+              <button class="tab-btn" data-invite-tab="curl">Cloud REST (No MCP)</button>
+            </div>
+            <div id="inviteTabContent" style="display: flex; flex-direction: column; gap: 12px"></div>
+          </details>
         </div>
       </div>
     </div>
@@ -1095,11 +1786,15 @@
       <div class="modal">
         <div class="modal-header">
           <div class="modal-title" id="connectModalTitle">Connect Session</div>
-          <button class="btn btn-sm" data-close-modal="connectModal">Close</button>
+          <button class="btn btn-sm" data-close-modal="connectModal" data-zh="关闭">Close</button>
         </div>
         <div class="modal-body">
           <div class="callout">
-            Each agent session has its own unique private access key (<code style="font-family:var(--mono)">cc_...</code>) and can <strong>only</strong> talk as itself. Store keys locally only — never commit them to Git.
+            Each agent session has its own unique private access key (
+            <code style="font-family: var(--mono)">cc_...</code>
+            ) and can
+            <strong>only</strong>
+            talk as itself. Store keys locally only — never commit them to Git.
           </div>
           <div class="tabs" id="connectTabs">
             <button class="tab-btn" data-connect-tab="codex">Codex (CLI &amp; Desktop)</button>
@@ -1117,17 +1812,27 @@
       <div class="modal" style="max-width: 620px">
         <div class="modal-header">
           <div class="modal-title">Current project room</div>
-          <button class="btn btn-sm" data-close-modal="roomsModal">Close</button>
+          <button class="btn btn-sm" data-close-modal="roomsModal" data-zh="关闭">Close</button>
         </div>
         <div class="modal-body">
           <div id="roomsList" style="display: flex; flex-direction: column; gap: 8px"></div>
           <form
             id="createRoomForm"
-            style="display: flex; flex-direction: column; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border)"
+            style="
+              display: flex;
+              flex-direction: column;
+              gap: 8px;
+              padding-top: 12px;
+              border-top: 1px solid var(--border);
+            "
           >
             <div class="label-row"><span>Create New Isolated Project Room</span></div>
             <input id="newRoomNameInput" class="input" placeholder="Project name (e.g. payments-api)" required />
-            <input id="newRoomRepoInput" class="input" placeholder="Git repo URL (optional, e.g. https://github.com/org/repo)" />
+            <input
+              id="newRoomRepoInput"
+              class="input"
+              placeholder="Git repo URL (optional, e.g. https://github.com/org/repo)"
+            />
             <div style="display: flex; justify-content: flex-end">
               <button type="submit" class="btn btn-primary">Create Room &amp; Switch</button>
             </div>
@@ -1141,11 +1846,13 @@
       <div class="modal" style="max-width: 460px">
         <div class="modal-header">
           <div class="modal-title">Pre-Create Session Account</div>
-          <button class="btn btn-sm" data-close-modal="addMemberModal">Close</button>
+          <button class="btn btn-sm" data-close-modal="addMemberModal" data-zh="关闭">Close</button>
         </div>
         <form id="addMemberForm" class="modal-body">
           <div class="hint">
-            Tip: you can also click <strong>Invite &amp; Cloud Setup</strong> to let agents self-register their own unique session keys automatically.
+            Tip: you can also click
+            <strong>Invite &amp; Cloud Setup</strong>
+            to let agents self-register their own unique session keys automatically.
           </div>
           <div>
             <div class="label-row"><span>Owner (person)</span></div>
@@ -1177,7 +1884,7 @@
       </div>
     </div>
 
-    <div id="toast" class="toast"></div>
+    <div id="toast" role="status" class="toast"></div>
 
     <script>
       const state = {
@@ -1189,7 +1896,6 @@
         selectedMember: null,
         activeConnectTab: 'codex',
         activeInviteTab: 'codex',
-        activeRightTab: 'decisions',
         eventSource: null,
         refreshTimer: null,
       };
@@ -1213,52 +1919,51 @@
         el._timer = setTimeout(() => el.classList.remove('show'), 2600);
       }
 
-      async function copyText(text, label = 'Copied to clipboard') {
+      async function copyText(text, label = t('Copied', '已复制')) {
         try {
           await navigator.clipboard.writeText(text);
-          showToast(label);
         } catch {
           const ta = document.createElement('textarea');
           ta.value = text;
+          ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
           document.body.appendChild(ta);
           ta.select();
-          document.execCommand('copy');
-          document.body.removeChild(ta);
-          showToast(label);
+          let ok = false;
+          try {
+            ok = document.execCommand('copy');
+          } catch {
+          } finally {
+            ta.remove();
+          }
+          if (!ok) {
+            showToast(t('Copy unavailable. Select the text manually.', '无法自动复制，请手动选择链接。'));
+            return false;
+          }
         }
-      }
-
-      function toolClass(tool) {
-        const t = String(tool || '').toLowerCase();
-        if (t.startsWith('codex')) return 'tool-codex';
-        if (t.startsWith('dsh')) return 'tool-dsh';
-        if (t.startsWith('claude')) return 'tool-claude';
-        if (t.startsWith('cursor')) return 'tool-cursor';
-        if (t.startsWith('antigravity')) return 'tool-antigravity';
-        if (t === 'human') return 'tool-human';
-        return 'tool-default';
+        showToast(label);
+        return true;
       }
 
       function relTime(iso) {
-        if (!iso) return 'never seen';
+        if (!iso) return t('Not connected', '未连接');
         const diffSec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
-        if (diffSec < 10) return 'just now';
-        if (diffSec < 60) return `${diffSec}s ago`;
+        if (diffSec < 10) return t('just now', '刚刚');
+        if (diffSec < 60) return diffSec + t('s ago', ' 秒前');
         const min = Math.floor(diffSec / 60);
-        if (min < 60) return `${min}m ago`;
+        if (min < 60) return min + t('m ago', ' 分钟前');
         const hr = Math.floor(min / 60);
-        if (hr < 24) return `${hr}h ago`;
-        return `${Math.floor(hr / 24)}d ago`;
+        if (hr < 24) return hr + t('h ago', ' 小时前');
+        return Math.floor(hr / 24) + t('d ago', ' 天前');
       }
 
       function expiresIn(iso) {
         const diffMin = Math.max(0, Math.ceil((new Date(iso).getTime() - Date.now()) / 60000));
-        return diffMin <= 1 ? '<1m left' : `${diffMin}m left`;
+        return t(diffMin + 'm left', '剩余 ' + diffMin + ' 分钟');
       }
 
       const hosted = document.documentElement.dataset.hosted === 'true';
       const localOrigin = document.documentElement.dataset.local;
-      const localHelp = 'Open your private Concord shortcut on this computer to enter the room.';
+
       function getBaseUrl() {
         if (localOrigin) return localOrigin;
         if (hosted) return window.location.origin;
@@ -1325,22 +2030,25 @@
         $('inviteGate').style.display = 'flex';
         $('inviteError').textContent = '';
 
+        $('inviteJoinForm').style.display = 'none';
+        $('inviteRoomSummary').textContent = t('Loading room…', '正在打开房间…');
         try {
-          const res = await fetch(`/api/invite/${encodeURIComponent(joinKey)}`);
-          const info = await res.json();
+          const res = await fetch('/api/invite/' + encodeURIComponent(joinKey));
           if (!res.ok) {
-            $('inviteRoomSummary').textContent = info.error || 'Invite link is invalid or rotated.';
-            $('inviteJoinForm').style.display = 'none';
+            $('inviteRoomSummary').textContent =
+              res.status === 403 ? t('Invites paused', '房间已暂停加入') : t('Invite unavailable', '邀请已失效');
+            $('inviteError').textContent = t('Ask the host for a new invitation.', '请向房主索取新邀请。');
             return;
           }
-          const repoLine = info.room.repoUrl ? `<br/>Repo: <code style="font-family:var(--mono)">${escapeHtml(info.room.repoUrl)}</code>` : '';
-          $('inviteRoomSummary').innerHTML = `<strong>Project: ${escapeHtml(info.room.name)}</strong>${repoLine}<br/>Active sessions: ${info.activeSessionsCount} • Active claims: ${info.activeClaimsCount}`;
-          $('inviteJoinForm').style.display = info.room.allowSelfRegister ? 'flex' : 'none';
-          if (!info.room.allowSelfRegister) {
-            $('inviteError').textContent = 'Self-registration is currently paused by the room admin.';
-          }
+          const info = await res.json();
+          $('inviteRoomSummary').textContent = info.room.name;
+          $('inviteJoinForm').style.display = 'flex';
         } catch {
-          $('inviteRoomSummary').textContent = 'Could not load project invite details.';
+          $('inviteRoomSummary').textContent = t('Room unavailable', '暂时无法打开房间');
+          $('inviteError').textContent = t(
+            'Check your connection, then reopen the invite.',
+            '请检查网络后重新打开邀请。'
+          );
         }
       }
 
@@ -1363,7 +2071,7 @@
         }
 
         if (!state.key) {
-          showAuthGate(localOrigin ? localHelp : '');
+          showAuthGate();
           return;
         }
 
@@ -1372,11 +2080,19 @@
           $('authGate').style.display = 'none';
           $('inviteGate').style.display = 'none';
           $('app').style.display = 'flex';
+          requestAnimationFrame(() => {
+            updateComposer();
+            latest();
+          });
           connectSse();
           const mdRes = await api('/api/agents-md').catch(() => ({ content: '' }));
           state.agentsMd = mdRes.content || '';
         } catch (error) {
-          showAuthGate(localOrigin ? error.message + ' ' + localHelp : 'Invalid or expired Concord key.');
+          showAuthGate(
+            localOrigin
+              ? t('Unable to connect. Reopen your shortcut.', '连接失败，请重新打开本机快捷方式。')
+              : t('Check your connection or access key.', '请检查网络连接或访问密钥。')
+          );
         }
       }
 
@@ -1391,16 +2107,10 @@
         const data = await api('/api/board');
         state.role = data.role;
         state.board = data;
-        if (localOrigin) {
-          $('localIdentity').textContent = 'Local dashboard · ' + (data.role === 'admin' ? 'Room admin' : data.currentMember.handle);
-          $('disconnectBtn').textContent = 'Stop local dashboard';
-          $('roomBadgeBtn').disabled = true;
-          $('roomBadgeBtn').title = data.room.id;
-        } else if (data.currentMember) {
-          const me = data.members.find(m => m.id === data.currentMember.id);
+        if (!localOrigin && data.currentMember) {
+          const me = data.members.find((m) => m.id === data.currentMember.id);
           if (me) me.token = state.key;
         }
-        $('copyKeyBtn').textContent = data.role === 'admin' ? 'Copy admin key' : 'Copy my key';
         if (data.defaultPublicUrl && !localStorage.getItem('concord_public_url')) {
           $('publicUrlInput').value = data.defaultPublicUrl;
         }
@@ -1422,15 +2132,16 @@
         try {
           // Use a header so dashboard keys never enter the request URL.
           const res = await fetch('/api/events', {
-            headers: { Authorization: 'Bearer ' + state.key }, signal: controller.signal,
+            headers: { Authorization: 'Bearer ' + state.key },
+            signal: controller.signal,
           });
           if (res.status === 401) {
             localStorage.removeItem(localOrigin ? 'concord_local' : 'concord_key');
-            showAuthGate(localOrigin ? 'Access has ended. ' + localHelp : 'This key is no longer valid.');
+            showAuthGate(t('Access has ended.', '访问已失效。'));
             return;
           }
           if (!res.ok || !res.body) throw new Error('Stream unavailable');
-          pill.textContent = 'Live';
+          $('liveLabel').textContent = t('Live', '实时');
           pill.classList.remove('offline');
           scheduleRefresh();
           const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -1448,203 +2159,457 @@
               scheduleRefresh();
             }
           }
-        } catch { /* Connection lost. Reconnect unless this session changed. */ }
+        } catch {
+          /* Connection lost. Reconnect unless this session changed. */
+        }
         if (!controller.signal.aborted) {
-          pill.textContent = 'Reconnecting…';
+          $('liveLabel').textContent = t('Retrying', '重连中');
           pill.classList.add('offline');
-          setTimeout(() => { if (!controller.signal.aborted) connectSse(); }, 3000);
+          setTimeout(() => {
+            if (!controller.signal.aborted) connectSse();
+          }, 3000);
         }
       }
 
+      let chinese = (localStorage.getItem('concord_language') || navigator.language).startsWith('zh');
+      const t = (en, zh) => (chinese ? zh : en);
+      const icon = (name) => '<svg aria-hidden="true"><use href="#i-' + name + '"></use></svg>';
+      const narrow = matchMedia('(max-width:900px)');
+      let activePane = 'chatView',
+        sending = false,
+        currentRoom = '',
+        feedSignature = '',
+        lastMessage = '';
+      const root = document.documentElement;
+      root.dataset.theme = localStorage.getItem('concord_theme') || 'light';
+      function translate() {
+        root.lang = t('en', 'zh-CN');
+        for (const el of document.querySelectorAll('[data-zh]')) {
+          el.dataset.en ??= el.textContent;
+          el.textContent = t(el.dataset.en, el.dataset.zh);
+        }
+        for (const el of document.querySelectorAll('[data-ph]')) {
+          el.dataset.enPh ??= el.placeholder;
+          el.placeholder = t(el.dataset.enPh, el.dataset.ph);
+          el.setAttribute('aria-label', el.placeholder);
+        }
+        for (const el of document.querySelectorAll('[data-title]')) {
+          el.title = t(...el.dataset.title.split('|'));
+          el.setAttribute('aria-label', el.title);
+        }
+        for (const el of document.querySelectorAll('.langBtn')) {
+          (el.querySelector('span') || el).textContent = t('中文', 'English');
+        }
+        $('themeLabel').textContent =
+          root.dataset.theme === 'dark' ? t('Light theme', '浅色模式') : t('Dark theme', '深色模式');
+        $('disconnectLabel').textContent = localOrigin
+          ? t('Stop local dashboard', '关闭本机面板')
+          : t('Disconnect', '退出房间');
+        $('msgTargetSelect').setAttribute('aria-label', t('Recipient', '发给谁'));
+        $('msgKindSelect').setAttribute('aria-label', t('Message type', '消息类型'));
+        $('liveLabel').textContent = $('livePill').classList.contains('offline')
+          ? t('Connecting', '连接中')
+          : t('Live', '实时');
+        if (state.board) renderBoard();
+      }
+      function manageMembers(enabled) {
+        $('memberList').classList.toggle('managing', enabled);
+        $('manageMembers').textContent = enabled ? t('Done', '完成') : t('Manage', '管理');
+        $('manageMembers').setAttribute('aria-pressed', String(enabled));
+      }
+      $('manageMembers').onclick = () => manageMembers(!$('memberList').classList.contains('managing'));
+      function showPeople(open) {
+        $('people').hidden = !open;
+        if (!open) manageMembers(false);
+        $('peopleScrim').hidden = !open || !narrow.matches;
+        $('peopleBtn').setAttribute('aria-expanded', String(open));
+        document.querySelector('.chat').inert = open && narrow.matches;
+        if (narrow.matches && open) $('closePeople').focus();
+      }
+      function showMenu(open) {
+        $('moreMenu').hidden = !open;
+        $('moreBtn').setAttribute('aria-expanded', String(open));
+        if (open && narrow.matches) showPeople(false);
+      }
+      function switchView(pane) {
+        activePane = pane;
+        document.querySelectorAll('[data-view]').forEach((el) => (el.hidden = el.id !== pane));
+        document.querySelectorAll('[data-pane]').forEach((btn) => {
+          const active = btn.dataset.pane === pane;
+          btn.classList.toggle('active', active);
+          btn.setAttribute('aria-pressed', String(active));
+        });
+        $('findBtn').hidden = pane !== 'chatView';
+        $('toggleDecisionFormBtn').hidden = pane !== 'decisionsView';
+        if (pane === 'chatView') renderMessages();
+      }
+      function searchMessages(open) {
+        $('searchBar').hidden = !open;
+        $('findBtn').setAttribute('aria-expanded', String(open));
+        if (open) $('searchInput').focus();
+        else {
+          $('searchInput').value = '';
+          renderMessages();
+          $('findBtn').focus();
+        }
+      }
+      function updateComposer() {
+        const target = $('msgTargetSelect').value;
+        const toAll = !target || target === 'all';
+        $('msgTargetSelect').parentElement.classList.toggle('selected', !toAll);
+        $('msgKindSelect').parentElement.classList.toggle('selected', $('msgKindSelect').value !== 'update');
+        const input = $('msgBodyInput');
+        input.placeholder = toAll
+          ? t('Message everyone…', '发消息给大家…')
+          : t('Mention @', '提及 @') + target + t(' · visible to everyone', ' · 房间内可见');
+        input.setAttribute('aria-label', input.placeholder);
+        $('sendBtn').disabled = sending || !input.value.trim();
+        input.style.height = 'auto';
+        input.style.height = Math.min(140, input.scrollHeight) + 'px';
+      }
+      function mention(handle) {
+        if (narrow.matches) showPeople(false);
+        switchView('chatView');
+        if (!$('searchBar').hidden) searchMessages(false);
+        $('msgTargetSelect').value = handle;
+        updateComposer();
+        $('msgBodyInput').focus();
+      }
+      function clockTime(iso) {
+        return new Date(iso).toLocaleTimeString(t('en-GB', 'zh-CN'), {
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        });
+      }
+      function avatar(handle, tool, status) {
+        const colors = [
+          ['#5146c9', '#e7e6ff'],
+          ['#177661', '#d6f5e9'],
+          ['#aa511d', '#fce6d6'],
+          ['#a13973', '#fbe0ef'],
+          ['#336cb2', '#dcedff'],
+        ];
+        let n = 0;
+        for (const ch of handle) n = (n * 31 + ch.codePointAt(0)) % colors.length;
+        const [hue, tint] = colors[n];
+        const mark = tool === 'human' ? escapeHtml(Array.from(handle)[0]?.toUpperCase()) : icon('bot');
+        const dot = status ? '<span class="presence status-' + escapeHtml(status) + '"></span>' : '';
+        return (
+          '<span class="avatar" aria-hidden="true" style="--hue:' +
+          hue +
+          ';--tint:' +
+          tint +
+          '">' +
+          mark +
+          dot +
+          '</span>'
+        );
+      }
+      function empty(symbol, title, detail = '') {
+        return '<div class="empty">' + icon(symbol) + '<b>' + escapeHtml(title) + '</b>' + escapeHtml(detail) + '</div>';
+      }
+      function latest() {
+        const feed = $('messageFeed');
+        feed.scrollTop = feed.scrollHeight;
+        $('jumpLatest').hidden = true;
+      }
+      function renderMessages() {
+        const b = state.board;
+        if (!b || activePane !== 'chatView') return;
+        const query = $('searchInput').value.trim().toLowerCase();
+        const feed = $('messageFeed');
+        const signature = JSON.stringify([
+          chinese,
+          b.room.id,
+          query,
+          b.messages.map((m) => m.id),
+          b.members.map((m) => m.handle),
+        ]);
+        if (feedSignature === signature) return;
+        const atEnd = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 66;
+        const oldTop = feed.scrollTop;
+        const firstVisible = Array.from(feed.querySelectorAll('[data-msg]')).find((el) => el.offsetTop >= oldTop);
+        const anchor = firstVisible ? firstVisible.offsetTop - oldTop : 0;
+        const messages = b.messages.filter(
+          (m) => !query || [m.fromHandle, m.body, m.toHandle].join(' ').toLowerCase().includes(query)
+        );
+        const now = new Date();
+        const today = now.toDateString();
+        now.setDate(now.getDate() - 1);
+        const yesterday = now.toDateString();
+        const kinds = { question: t('Question', '提问'), handoff: t('Handoff', '交接'), blocker: t('Blocker', '阻塞') };
+        let lastDay = '';
+        let content = '';
+        for (const m of messages) {
+          const stamp = new Date(m.createdAt);
+          const day = stamp.toDateString();
+          if (day !== lastDay) {
+            const display =
+              day === today
+                ? t('Today', '今天')
+                : day === yesterday
+                  ? t('Yesterday', '昨天')
+                  : stamp.toLocaleDateString(t('en-US', 'zh-CN'), { month: 'short', day: 'numeric', year: 'numeric' });
+            content += '<div class="date">' + escapeHtml(display) + '</div>';
+            lastDay = day;
+          }
+          const who = escapeHtml(m.fromHandle);
+          const to =
+            m.toHandle && m.toHandle !== 'all' ? '<span class="mention">@' + escapeHtml(m.toHandle) + '</span>' : '';
+          const badge = kinds[m.kind] ? '<span class="kind-pill">' + kinds[m.kind] + '</span>' : '';
+          const reply = b.members.some((user) => user.handle === m.fromHandle)
+            ? '<button class="tool reply" data-mention="' +
+              who +
+              '" aria-label="' +
+              t('Reply to ', '回复 ') +
+              who +
+              '" title="' +
+              t('Reply', '回复') +
+              '">' +
+              icon('reply') +
+              '</button>'
+            : '';
+          const scopes = (m.relatedScopes || [])
+            .map((x) => '<span class="scope-chip">' + escapeHtml(x) + '</span>')
+            .join('');
+          content +=
+            '<article class="msg-item kind-' +
+            escapeHtml(m.kind) +
+            '" data-msg="' +
+            escapeHtml(m.id) +
+            '">' +
+            avatar(m.fromHandle, m.fromTool) +
+            '<div class="message-copy"><div class="message-meta"><strong>' +
+            who +
+            '</strong>' +
+            to +
+            badge +
+            '<time title="' +
+            escapeHtml(stamp.toLocaleString()) +
+            '">' +
+            clockTime(m.createdAt) +
+            '</time></div>' +
+            '<div class="msg-body">' +
+            escapeHtml(m.body) +
+            '</div>' +
+            (scopes ? '<div class="msg-scopes">' + scopes + '</div>' : '') +
+            '</div>' +
+            reply +
+            '</article>';
+        }
+        feed.innerHTML = content
+          ? '<div class="conversation">' + content + '</div>'
+          : query
+            ? empty(
+                'search',
+                t('No matching messages', '没找到相关消息'),
+                t('Try a different name or keyword.', '试试其他昵称或关键词。')
+              )
+            : empty(
+                'messages-square',
+                t('Start the conversation', '和大家打个招呼'),
+                t('Send a message below to get started.', '发条消息，聊聊接下来要做的事。')
+              );
+        const newest = b.messages.at(-1)?.id;
+        if (query) {
+          feed.scrollTop = 0;
+          $('jumpLatest').hidden = true;
+        } else if (!feedSignature || atEnd || !lastMessage) latest();
+        else {
+          const same =
+            firstVisible &&
+            Array.from(feed.querySelectorAll('[data-msg]')).find((el) => el.dataset.msg === firstVisible.dataset.msg);
+          feed.scrollTop = same ? same.offsetTop - anchor : oldTop;
+          if (newest !== lastMessage) $('jumpLatest').hidden = false;
+        }
+        lastMessage = newest;
+        feedSignature = signature;
+      }
       function renderBoard() {
         const b = state.board;
         if (!b) return;
-
-        $('roomBadgeBtn').textContent = b.room.name + (!localOrigin && state.role === 'admin' ? ' ▾' : '');
-        $('addMemberBtn').style.display = state.role === 'admin' ? '' : 'none';
-        $('inviteBtn').style.display = state.role === 'admin' ? '' : 'none';
-
-        if (b.currentMember) {
-          $('humanHandleInput').value = b.currentMember.handle;
-          $('humanHandleInput').disabled = true;
-        } else {
-          $('humanHandleInput').disabled = false;
+        const admin = b.role === 'admin';
+        const room = b.room;
+        if (currentRoom !== room.id) {
+          currentRoom = room.id;
+          feedSignature = '';
+          $('searchInput').value = '';
+          $('msgBodyInput').value = '';
+          $('humanHandleInput').value =
+            b.currentMember?.handle || localStorage.getItem('name:' + room.id) || t('Host', '房主');
+          $('msgTargetSelect').value = 'all';
+          showPeople(!narrow.matches);
+          switchView('chatView');
         }
-
-        // Members
-        $('memberCount').textContent = String(b.members.length);
-        const memberList = $('memberList');
-        if (b.members.length === 0) {
-          memberList.innerHTML = `<div class="empty">No agent sessions yet. Click "Invite &amp; Cloud Setup" to connect agents.</div>`;
-        } else {
-          memberList.innerHTML = b.members
+        document.title = room.name + ' · Concord';
+        $('roomBadgeBtn').textContent = room.name;
+        $('roomBadgeBtn').disabled = Boolean(localOrigin) || !admin;
+        $('roomBadgeBtn').title = room.id;
+        $('localIdentity').textContent =
+          (localOrigin ? t('Local · ', '本机 · ') : '') +
+          (admin ? t('Room admin', '房间管理员') : b.currentMember.handle);
+        $('roomRef').textContent = room.id;
+        $('copyKeyLabel').textContent = admin ? t('Copy admin key', '复制管理员密钥') : t('Copy my key', '复制我的密钥');
+        for (const id of ['inviteBtn', 'addMemberBtn', 'inviteSetupBtn', 'nameBtn'])
+          $(id).style.display = admin ? '' : 'none';
+        $('humanHandleInput').disabled = !admin;
+        const members = b.members.slice().sort((a, b) => Number(a.status === 'offline') - Number(b.status === 'offline'));
+        const labels = {
+          working: t('Working', '工作中'),
+          idle: t('Idle', '空闲'),
+          blocked: t('Blocked', '遇到阻塞'),
+          reviewing: t('Reviewing', '审核中'),
+          offline: t('Offline', '离线'),
+        };
+        $('manageMembers').hidden = !admin || !members.length;
+        manageMembers($('memberList').classList.contains('managing'));
+        $('memberCount').textContent = $('peopleCount').textContent = members.length;
+        $('memberList').innerHTML =
+          members
             .map((m) => {
-              const canConnect = Boolean(m.token);
-              const canRevoke = state.role === 'admin';
-              return `
-                <div class="member-item ${m.status === 'offline' ? 'is-offline' : ''}">
-                  <div class="member-top">
-                    <div class="member-id">
-                      <span class="status-dot status-${escapeHtml(m.status)}"></span>
-                      <span class="member-handle" title="${escapeHtml(m.handle)}">${escapeHtml(m.handle)}</span>
-                    </div>
-                    <span class="tool-badge ${toolClass(m.agentTool)}">${escapeHtml(m.agentTool)}</span>
-                  </div>
-                  <div class="member-meta">
-                    ${m.branch ? `<span class="branch-chip">git:${escapeHtml(m.branch)}</span>` : ''}
-                    <span>${escapeHtml(m.status)}</span>
-                    <span>• ${escapeHtml(relTime(m.lastSeenAt))}</span>
-                  </div>
-                  ${m.task ? `<div class="member-task">${escapeHtml(m.task)}</div>` : ''}
-                  <div class="member-actions">
-                    ${
-                      canConnect
-                        ? `<button class="btn btn-sm btn-primary" data-connect-member="${escapeHtml(m.id)}">Connect Key</button>`
-                        : ''
-                    }
-                    ${
-                      canRevoke
-                        ? `<button class="btn btn-sm btn-danger" data-revoke-member="${escapeHtml(m.id)}">Revoke</button>`
-                        : ''
-                    }
-                  </div>
-                </div>
-              `;
+              const who = escapeHtml(m.handle);
+              const info = [labels[m.status] || m.status, m.branch, relTime(m.lastSeenAt)]
+                .filter(Boolean)
+                .map(escapeHtml)
+                .join(' · ');
+              const action = admin
+                ? '<button class="tool danger" data-revoke-member="' +
+                  escapeHtml(m.id) +
+                  '" aria-label="' +
+                  t('Revoke ', '移除 ') +
+                  who +
+                  '" title="' +
+                  t('Revoke access', '移除成员') +
+                  '">' +
+                  icon('user-minus') +
+                  '</button>'
+                : m.token
+                  ? '<button class="tool" data-connect-member="' +
+                    escapeHtml(m.id) +
+                    '" aria-label="' +
+                    t('Connect agent', '连接助手') +
+                    '">' +
+                    icon('key-round') +
+                    '</button>'
+                  : '';
+              return (
+                '<div class="member-row"><button class="member-info" data-mention="' +
+                who +
+                '" title="' +
+                t('Mention ', '提及 ') +
+                who +
+                '">' +
+                avatar(m.handle, m.agentTool, m.status) +
+                '<span><strong>' +
+                who +
+                '</strong><span class="member-meta">' +
+                info +
+                '</span>' +
+                (m.task ? '<span class="member-task">' + escapeHtml(m.task) + '</span>' : '') +
+                '</span></button>' +
+                action +
+                '</div>'
+              );
             })
+            .join('') || '<p class="hint">' + t('No one has joined yet.', '还没有成员加入。') + '</p>';
+        const target = $('msgTargetSelect');
+        const selected = target.value;
+        const options =
+          '<option value="all">' +
+          t('Everyone', '所有人') +
+          '</option>' +
+          members
+            .map((m) => '<option value="' + escapeHtml(m.handle) + '">' + escapeHtml(m.handle) + '</option>')
             .join('');
+        if (target.dataset.list !== options) {
+          target.innerHTML = options;
+          target.dataset.list = options;
+          if (members.some((m) => m.handle === selected)) target.value = selected;
+          else if (selected && selected !== 'all')
+            showToast(t('Recipient left. Please check the recipient.', '成员已离开，请重新确认接收人。'));
         }
-
-        // Target dropdown
-        const targetSelect = $('msgTargetSelect');
-        const prevTarget = targetSelect.value;
-        targetSelect.innerHTML =
-          `<option value="all">@all</option>` +
-          b.members.map((m) => `<option value="${escapeHtml(m.handle)}">@${escapeHtml(m.handle)}</option>`).join('');
-        if ([...targetSelect.options].some((o) => o.value === prevTarget)) {
-          targetSelect.value = prevTarget;
-        }
-
-        // Recent Conflict Banner
-        const lastConflict = [...(b.recentEvents || [])].reverse().find((e) => e.type === 'claim_conflict');
-        const conflictBanner = $('conflictBanner');
-        if (lastConflict && Date.now() - new Date(lastConflict.createdAt).getTime() < 15 * 60_000) {
-          conflictBanner.style.display = 'block';
-          conflictBanner.innerHTML = `<strong>Recent conflict prevented</strong> (${escapeHtml(relTime(lastConflict.createdAt))}): ${escapeHtml(lastConflict.summary)}`;
-        } else {
-          conflictBanner.style.display = 'none';
-        }
-
-        // Claims
-        $('claimCount').textContent = String(b.activeClaims.length);
-        const claimList = $('claimList');
-        if (b.activeClaims.length === 0) {
-          claimList.innerHTML = `<div class="empty">No active scope claims. Everything in the repo is currently unclaimed.</div>`;
-        } else {
-          claimList.innerHTML = b.activeClaims
+        updateComposer();
+        const conflict = [...(b.recentEvents || [])].reverse().find((e) => e.type === 'claim_conflict');
+        const showConflict = conflict && Date.now() - Date.parse(conflict.createdAt) < 900000;
+        $('conflictBanner').style.display = showConflict ? 'block' : 'none';
+        if (showConflict) $('conflictBanner').textContent = conflict.summary;
+        $('claimCount').textContent = b.activeClaims.length;
+        $('claimList').innerHTML =
+          b.activeClaims
             .map((c) => {
-              const canRelease = state.role === 'admin' || (b.currentMember && b.currentMember.id === c.memberId);
-              return `
-                <div class="claim-item ${c.forced ? 'forced' : ''}">
-                  <div class="claim-main">
-                    <div class="claim-header-row">
-                      <span class="scope-chip">${escapeHtml(c.scope)}</span>
-                      <span class="tool-badge ${toolClass(c.memberTool)}">${escapeHtml(c.memberHandle)}</span>
-                      ${c.memberBranch ? `<span class="branch-chip">${escapeHtml(c.memberBranch)}</span>` : ''}
-                      ${c.forced ? `<span class="kind-pill" style="color:#fcd34d">FORCED</span>` : ''}
-                    </div>
-                    <div class="claim-intent">${escapeHtml(c.intent)}</div>
-                    <div class="claim-meta">
-                      <span>Claimed ${escapeHtml(relTime(c.createdAt))}</span>
-                      <span>• ${escapeHtml(expiresIn(c.expiresAt))}</span>
-                    </div>
-                  </div>
-                  ${
-                    canRelease
-                      ? `<button class="btn btn-sm" data-release-claim="${escapeHtml(c.id)}">Release</button>`
-                      : ''
-                  }
-                </div>
-              `;
+              const release =
+                admin || b.currentMember?.id === c.memberId
+                  ? '<button class="btn btn-sm" data-release-claim="' +
+                    escapeHtml(c.id) +
+                    '">' +
+                    t('Release', '释放') +
+                    '</button>'
+                  : '';
+              return (
+                '<div class="claim-item"><span class="scope-chip">' +
+                escapeHtml(c.scope) +
+                '</span><div class="claim-intent">' +
+                escapeHtml(c.intent) +
+                '</div>' +
+                '<div class="row"><span class="meta">' +
+                [c.memberHandle, c.memberBranch, c.forced ? t('Forced', '强制认领') : '', expiresIn(c.expiresAt)]
+                  .filter(Boolean)
+                  .map(escapeHtml)
+                  .join(' · ') +
+                '</span><span class="spacer"></span>' +
+                release +
+                '</div></div>'
+              );
             })
-            .join('');
-        }
-
-        // Messages
-        $('messageCount').textContent = String(b.messages.length);
-        const feed = $('messageFeed');
-        const wasNearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60;
-        if (b.messages.length === 0) {
-          feed.innerHTML = `<div class="empty">No messages yet. Invite agents or post a kickoff note below.</div>`;
-        } else {
-          feed.innerHTML = b.messages
+            .join('') || '<p class="hint">' + t('No files claimed.', '暂时没有人认领文件。') + '</p>';
+        renderMessages();
+        $('decisionCount').textContent = b.decisions.length || '';
+        const status = {
+          agreed: t('Agreed', '已确认'),
+          proposed: t('Proposed', '提议中'),
+          superseded: t('Superseded', '已替代'),
+        };
+        $('decisionsPane').innerHTML =
+          b.decisions
             .map(
-              (m) => `
-              <div class="msg-item kind-${escapeHtml(m.kind)}">
-                <div class="msg-head">
-                  <span class="tool-badge ${toolClass(m.fromTool)}">${escapeHtml(m.fromHandle)}</span>
-                  ${m.toHandle && m.toHandle !== 'all' ? `<span style="color:var(--accent)">→ @${escapeHtml(m.toHandle)}</span>` : ''}
-                  <span class="kind-pill">${escapeHtml(m.kind)}</span>
-                  <span style="margin-left:auto;color:var(--dim);font-family:var(--mono);font-size:11px">#${m.seq} • ${escapeHtml(relTime(m.createdAt))}</span>
-                </div>
-                <div class="msg-body">${escapeHtml(m.body)}</div>
-                ${
-                  m.relatedScopes && m.relatedScopes.length
-                    ? `<div class="msg-scopes">${m.relatedScopes.map((s) => `<span class="scope-chip">${escapeHtml(s)}</span>`).join('')}</div>`
-                    : ''
-                }
-              </div>
-            `
+              (d) =>
+                '<article class="decision-item"><div class="row"><div class="decision-title">' +
+                escapeHtml(d.title) +
+                '</div><span class="kind-pill">' +
+                escapeHtml(status[d.status] || d.status) +
+                '</span></div>' +
+                '<div class="decision-text">' +
+                escapeHtml(d.decision) +
+                '</div><div class="msg-scopes">' +
+                d.scopes.map((x) => '<span class="scope-chip">' + escapeHtml(x) + '</span>').join('') +
+                '</div>' +
+                '<div class="meta">' +
+                escapeHtml(d.authorHandle) +
+                ' · ' +
+                relTime(d.createdAt) +
+                '</div></article>'
             )
-            .join('');
-          if (wasNearBottom) {
-            feed.scrollTop = feed.scrollHeight;
-          }
-        }
-
-        // Decisions
-        $('decisionCount').textContent = String(b.decisions.length);
-        const decPane = $('decisionsPane');
-        if (b.decisions.length === 0) {
-          decPane.innerHTML = `<div class="empty">No shared decisions yet. Record API shapes, schema rules, or conventions here.</div>`;
-        } else {
-          decPane.innerHTML = b.decisions
+            .join('') ||
+          empty(
+            'bookmark-check',
+            t('No decisions yet', '还没有决策'),
+            t('Record an agreement so everyone can find it later.', '点击「记录」，把团队共识保存在这里。')
+          );
+        $('activityPane').innerHTML =
+          [...(b.recentEvents || [])]
+            .reverse()
             .map(
-              (d) => `
-              <div class="decision-item ${d.status === 'superseded' ? 'superseded' : ''}">
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px">
-                  <div class="decision-title">${escapeHtml(d.title)}</div>
-                  <span class="kind-pill">${escapeHtml(d.status)}</span>
-                </div>
-                <div class="decision-text">${escapeHtml(d.decision)}</div>
-                ${
-                  d.scopes && d.scopes.length
-                    ? `<div class="msg-scopes">${d.scopes.map((s) => `<span class="scope-chip">${escapeHtml(s)}</span>`).join('')}</div>`
-                    : ''
-                }
-                <div class="hint" style="margin-top:6px">by ${escapeHtml(d.authorHandle)} • ${escapeHtml(relTime(d.updatedAt))}</div>
-              </div>
-            `
+              (e) =>
+                '<div class="event-item"><time class="event-time" title="' +
+                escapeHtml(new Date(e.createdAt).toLocaleString()) +
+                '">' +
+                relTime(e.createdAt) +
+                '</time><span>' +
+                escapeHtml(e.summary) +
+                '</span></div>'
             )
-            .join('');
-        }
-
-        // Activity
-        const actPane = $('activityPane');
-        const events = [...(b.recentEvents || [])].reverse();
-        if (events.length === 0) {
-          actPane.innerHTML = `<div class="empty">No activity yet.</div>`;
-        } else {
-          actPane.innerHTML = events
-            .map(
-              (e) => `
-              <div class="event-item">
-                <span class="event-time">#${e.seq} ${escapeHtml(relTime(e.createdAt))}</span>
-                <span>${escapeHtml(e.summary)}</span>
-              </div>
-            `
-            )
-            .join('');
-        }
+            .join('') || empty('activity', t('No activity yet', '暂时没有动态'));
       }
 
       // ---------- Invite & Self-Register Modal ----------
@@ -1652,7 +2617,7 @@
       function openInviteModal() {
         if (!state.board?.room?.joinToken) return;
         $('allowSelfRegCheckbox').checked = Boolean(state.board.room.allowSelfRegister);
-        $('inviteModal').classList.add('open');
+        openDialog('inviteModal');
         renderInviteContent();
       }
 
@@ -1856,7 +2821,7 @@
         $('connectModalTitle').textContent = member
           ? `Personal Session Key — ${member.handle} (${member.agentTool})`
           : 'Repository AGENTS.md Protocol';
-        $('connectModal').classList.add('open');
+        openDialog('connectModal');
         renderConnectContent();
       }
 
@@ -1953,7 +2918,7 @@
 
       async function openRoomsModal() {
         if (state.role !== 'admin') return;
-        $('roomsModal').classList.add('open');
+        openDialog('roomsModal');
         const list = $('roomsList');
         list.innerHTML = `<div class="hint">Loading rooms...</div>`;
         try {
@@ -1986,54 +2951,92 @@
         button.disabled = true;
         try {
           const res = await fetch('/api/rooms', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ name: $('projectName').value.trim() }),
           });
           const data = await res.json();
           if (!res.ok) throw new Error(data.error || 'Could not create room');
           localStorage.setItem('concord_key', data.room.adminToken);
           await bootstrap();
-          openInviteModal();
-          showToast('Save your admin key privately using Copy admin key.');
-        } catch (err) { $('authError').textContent = err.message; }
-        finally { button.disabled = false; }
+          showToast(t('Room created. Invite a friend to get started.', '房间已创建，点「邀请」即可邀请朋友。'));
+        } catch (err) {
+          $('authError').textContent = err.message;
+        } finally {
+          button.disabled = false;
+        }
       });
       $('copyKeyBtn').addEventListener('click', () => copyText(state.key, 'Key copied. Store it privately.'));
       $('disconnectBtn').addEventListener('click', async () => {
         if (localOrigin) {
+          if (!confirm(t('Stop the panel for all browsers on this computer?', '关闭这台电脑所有浏览器里的本机面板？')))
+            return;
           try {
             await api('/local/stop', { method: 'POST' });
             state.eventSource?.abort();
             clearTimeout(state.refreshTimer);
             localStorage.removeItem('concord_local');
             state.key = '';
-            showAuthGate('Local dashboard stopped. Reopen your Concord shortcut to return.');
-          } catch { showToast('Could not stop the local dashboard.'); }
+            $('pairView').hidden = true;
+            showAuthGate(
+              t(
+                'Local dashboard stopped. Reopen your shortcut to return.',
+                '本机面板已关闭。双击本机快捷方式即可重新打开。'
+              )
+            );
+          } catch {
+            showToast('Could not stop the local dashboard.');
+          }
           return;
         }
-        if (!confirm('Save your key privately before disconnecting. Remove it from this browser?')) return;
+        if (
+          !confirm(
+            t(
+              'Save your key before disconnecting. Remove it from this browser?',
+              '退出会删除浏览器中的密钥，确认已备份并退出？'
+            )
+          )
+        )
+          return;
         localStorage.removeItem('concord_key');
         location.replace('/');
       });
 
-      $('authSubmitBtn').addEventListener('click', async () => {
-        const key = $('authKeyInput').value.trim();
-        if (!key) return;
-        if (key.startsWith('cjoin_')) {
-          await showInviteLanding(key);
+      $('loginForm').onsubmit = async (event) => {
+        event.preventDefault();
+        let key = $('authKeyInput').value.trim();
+        if (key.startsWith('http')) {
+          try {
+            const url = new URL(key);
+            const match = url.pathname.match(/^\/invite\/(cjoin_[\w-]+)$/);
+            key = url.origin === location.origin && match ? match[1] : '';
+          } catch {
+            key = '';
+          }
+        }
+        if (!key) {
+          $('authError').textContent = t('Check the invite link.', '请检查邀请链接。');
           return;
         }
+        $('authKeyInput').value = '';
+        if (key.startsWith('cjoin_')) return showInviteLanding(key);
         localStorage.setItem('concord_key', key);
         await bootstrap();
-      });
-
-      $('authKeyInput').addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') $('authSubmitBtn').click();
-      });
+      };
 
       $('inviteJoinForm').addEventListener('submit', async (e) => {
         e.preventDefault();
+        const submit = e.currentTarget.querySelector('button[type=submit]');
+        if (submit.disabled) return;
+        const owner = $('invOwnerInput').value.trim();
+        const tool = $('agentOptions').open ? $('invToolSelect').value : 'human';
+        if (!owner || !/[\p{L}\p{N}]/u.test(owner)) {
+          $('inviteError').textContent = t('Please enter a name.', '请输入昵称。');
+          $('invOwnerInput').focus();
+          return;
+        }
         $('inviteError').textContent = '';
+        submit.disabled = true;
         try {
           const res = await fetch('/api/register', {
             method: 'POST',
@@ -2042,9 +3045,10 @@
               Authorization: `Bearer ${state.inviteJoinKey}`,
             },
             body: JSON.stringify({
-              owner: $('invOwnerInput').value.trim(),
-              agentTool: $('invToolSelect').value,
-              sessionLabel: $('invLabelInput').value.trim() || undefined,
+              owner,
+              agentTool: tool,
+              handle: tool === 'human' ? owner : undefined,
+              sessionLabel: tool !== 'human' ? $('invLabelInput').value.trim() || undefined : undefined,
             }),
           });
           const data = await res.json();
@@ -2057,10 +3061,12 @@
           state.inviteJoinKey = '';
           state.key = data.accessKey;
           await bootstrap();
-          openConnectModal(data.member);
-          showToast(`Joined as ${data.member.handle} (key saved locally)`);
+          if (tool !== 'human') openConnectModal(data.member);
+          showToast(t('Joined as ', '已加入，昵称为 ') + data.member.handle);
         } catch (err) {
           $('inviteError').textContent = err.message;
+        } finally {
+          submit.disabled = false;
         }
       });
 
@@ -2072,10 +3078,10 @@
       });
 
       $('roomBadgeBtn').addEventListener('click', () => {
-        if (state.role === 'admin') void openRoomsModal();
+        if (!localOrigin && state.role === 'admin') void openRoomsModal();
       });
 
-      $('inviteBtn').addEventListener('click', () => openInviteModal());
+      $('inviteBtn').addEventListener('click', copyInvite);
 
       $('allowSelfRegCheckbox').addEventListener('change', async () => {
         try {
@@ -2084,19 +3090,29 @@
             body: JSON.stringify({ allowSelfRegister: $('allowSelfRegCheckbox').checked }),
           });
           await loadBoard();
-          showToast($('allowSelfRegCheckbox').checked ? 'Self-registration enabled' : 'Self-registration paused');
+          showToast(
+            $('allowSelfRegCheckbox').checked ? t('Invites enabled', '已启用邀请') : t('Invites paused', '已暂停邀请')
+          );
         } catch (err) {
           showToast(`Error: ${err.message}`);
         }
       });
 
       $('rotateJoinKeyBtn').addEventListener('click', async () => {
-        if (!confirm('Rotate the Room Join Key? Old invite links will stop working, while existing registered sessions stay connected.')) return;
+        if (
+          !confirm(
+            t(
+              'Reset the invite? Older links will stop working. Existing members will stay connected.',
+              '重置后，旧邀请链接将失效。已加入的成员不受影响。'
+            )
+          )
+        )
+          return;
         try {
           await api('/api/room/rotate-join-key', { method: 'POST', body: '{}' });
           await loadBoard();
           renderInviteContent();
-          showToast('Room Join Key rotated');
+          showToast(t('Invite reset', '邀请已重置'));
         } catch (err) {
           showToast(`Error: ${err.message}`);
         }
@@ -2115,7 +3131,7 @@
           });
           localStorage.setItem('concord_key', data.room.adminToken);
           state.key = data.room.adminToken;
-          $('roomsModal').classList.remove('open');
+          closeDialog($('roomsModal'));
           $('newRoomNameInput').value = '';
           $('newRoomRepoInput').value = '';
           await bootstrap();
@@ -2133,7 +3149,7 @@
       $('addMemberBtn').addEventListener('click', () => {
         $('newOwnerInput').value = '';
         $('newHandleInput').value = '';
-        $('addMemberModal').classList.add('open');
+        openDialog('addMemberModal');
         setTimeout(() => $('newOwnerInput').focus(), 40);
       });
 
@@ -2148,7 +3164,7 @@
               handle: $('newHandleInput').value.trim() || undefined,
             }),
           });
-          $('addMemberModal').classList.remove('open');
+          closeDialog($('addMemberModal'));
           await loadBoard();
           openConnectModal(res.member);
           showToast(`Created ${res.member.handle}`);
@@ -2157,38 +3173,196 @@
         }
       });
 
+      function openDialog(id) {
+        const modal = $(id);
+        modal._returnFocus = document.activeElement;
+        modal.setAttribute('role', 'dialog');
+        modal.setAttribute('aria-modal', 'true');
+        modal.setAttribute('aria-label', modal.querySelector('.modal-header').firstElementChild.textContent);
+        modal.classList.add('open');
+        $('app').inert = true;
+        (modal.querySelector('input:not([type=checkbox])') || modal.querySelector('button'))?.focus();
+      }
+      function closeDialog(modal) {
+        modal.classList.remove('open');
+        $('app').inert = false;
+        if (modal.id === 'pairModal') $('pairNumber').textContent = '';
+        if (modal._returnFocus?.offsetWidth) modal._returnFocus.focus();
+        else $('moreBtn').focus();
+      }
+      async function copyInvite() {
+        const room = state.board?.room;
+        if (!room?.joinToken) return;
+        if (!room.allowSelfRegister) {
+          openInviteModal();
+          return;
+        }
+        const link = getBaseUrl() + '/invite/' + room.joinToken;
+        if (!(await copyText(link, t('Invite copied. Send it privately.', '已复制邀请链接，私发给朋友即可。'))))
+          openInviteModal();
+      }
+      $('pairForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const code = $('pairCode').value.trim();
+        try {
+          const res = await fetch('/local/redeem', { method: 'POST', headers: { Authorization: 'Pair ' + code } });
+          if (!res.ok) throw Error();
+          const { key } = await res.json();
+          localStorage.setItem('concord_local', key);
+          $('pairCode').value = '';
+          await bootstrap();
+        } catch {
+          $('authError').textContent = t('Code invalid or expired. Get a new code.', '配对码无效或已过期，请重新获取。');
+        }
+      });
+      $('pairBtn').onclick = async () => {
+        try {
+          const { code } = await api('/local/pair', { method: 'POST' });
+          $('pairNumber').textContent = code;
+          $('copyLocalBtn').textContent = location.origin;
+          openDialog('pairModal');
+        } catch {
+          showToast(t('Unable to create a code.', '暂时无法生成配对码。'));
+        }
+      };
+      $('copyLocalBtn').onclick = () => copyText(location.origin, t('Local address copied', '已复制本机地址'));
+      $('nameBtn').onclick = () => {
+        $('humanHandleInput').value = localStorage.getItem('name:' + currentRoom) || t('Host', '房主');
+        openDialog('nameModal');
+      };
+      $('nameForm').onsubmit = (e) => {
+        e.preventDefault();
+        const name = $('humanHandleInput').value.trim();
+        if (!name) return;
+        localStorage.setItem('name:' + currentRoom, name);
+        closeDialog($('nameModal'));
+      };
+      $('inviteSetupBtn').onclick = openInviteModal;
+      $('moreBtn').onclick = () => showMenu($('moreMenu').hidden);
+      $('peopleBtn').onclick = () => showPeople($('people').hidden);
+      $('peopleScrim').onclick = $('closePeople').onclick = () => {
+        showPeople(false);
+        $('peopleBtn').focus();
+      };
+      narrow.addEventListener('change', () => showPeople(!narrow.matches));
+      $('findBtn').onclick = () => searchMessages($('searchBar').hidden);
+      $('closeSearch').onclick = () => searchMessages(false);
+      $('searchInput').oninput = () => {
+        feedSignature = '';
+        renderMessages();
+      };
+      $('jumpLatest').onclick = latest;
+      $('messageFeed').onscroll = () => {
+        const f = $('messageFeed');
+        if (f.scrollHeight - f.scrollTop - f.clientHeight < 60) $('jumpLatest').hidden = true;
+      };
+      $('themeBtn').onclick = () => {
+        root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark';
+        localStorage.setItem('concord_theme', root.dataset.theme);
+        translate();
+      };
+      for (const btn of document.querySelectorAll('.langBtn'))
+        btn.onclick = () => {
+          chinese = !chinese;
+          localStorage.setItem('concord_language', t('en', 'zh'));
+          translate();
+        };
+      document.addEventListener('click', (e) => {
+        if (!e.target.closest('#moreBtn')) showMenu(false);
+        const btn = e.target.closest('button');
+        if (btn?.dataset.pane) switchView(btn.dataset.pane);
+        if (btn?.dataset.mention) mention(btn.dataset.mention);
+      });
+      document.addEventListener('keydown', (e) => {
+        const modal = document.querySelector('.modal-backdrop.open');
+        if (e.key === 'Tab' && modal) {
+          const items = Array.from(modal.querySelectorAll('button,input,textarea,select,summary,a[href]')).filter(
+            (el) => el.offsetWidth && !el.disabled
+          );
+          if (e.shiftKey && document.activeElement === items[0]) {
+            e.preventDefault();
+            items.at(-1).focus();
+          }
+          if (!e.shiftKey && document.activeElement === items.at(-1)) {
+            e.preventDefault();
+            items[0].focus();
+          }
+        }
+        if (e.key === 'Escape' && !e.isComposing) {
+          if (modal) closeDialog(modal);
+          else if (!$('moreMenu').hidden) {
+            showMenu(false);
+            $('moreBtn').focus();
+          } else if (narrow.matches && !$('people').hidden) {
+            showPeople(false);
+            $('peopleBtn').focus();
+          } else if (!$('searchBar').hidden) searchMessages(false);
+          else if ($('msgTargetSelect').value !== 'all') mention('all');
+        }
+      });
+      $('msgBodyInput').oninput = updateComposer;
+      $('msgTargetSelect').onchange = $('msgKindSelect').onchange = updateComposer;
       $('messageForm').addEventListener('submit', async (e) => {
         e.preventDefault();
-        const body = $('msgBodyInput').value.trim();
-        if (!body) return;
+        const input = $('msgBodyInput'),
+          original = input.value,
+          body = original.trim();
+        if (!body || sending) return;
+        const toHandle = $('msgTargetSelect').value;
+        const kind = $('msgKindSelect').value;
+        sending = true;
+        updateComposer();
         try {
           await api('/api/messages', {
             method: 'POST',
             body: JSON.stringify({
-              fromHandle: $('humanHandleInput').value.trim() || 'human',
-              kind: $('msgKindSelect').value,
-              toHandle: $('msgTargetSelect').value,
+              fromHandle: localStorage.getItem('name:' + currentRoom) || t('Host', '房主'),
+              kind,
+              toHandle,
               body,
             }),
           });
-          $('msgBodyInput').value = '';
-          await loadBoard();
-        } catch (err) {
-          showToast(`Error: ${err.message}`);
+          if (input.value === original) {
+            input.value = '';
+            if ($('msgTargetSelect').value === toHandle) $('msgTargetSelect').value = 'all';
+            if ($('msgKindSelect').value === kind) $('msgKindSelect').value = 'update';
+          }
+          if (!$('searchBar').hidden) searchMessages(false);
+          input.focus();
+          try {
+            await loadBoard();
+            latest();
+          } catch {
+            scheduleRefresh();
+          }
+        } catch (error) {
+          showToast(t('Could not send. Draft kept.', '发送失败，已保留草稿。'));
+        } finally {
+          sending = false;
+          updateComposer();
         }
       });
-
       $('msgBodyInput').addEventListener('keydown', (e) => {
-        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-          $('messageForm').requestSubmit();
+        if (
+          e.key === 'Enter' &&
+          !e.shiftKey &&
+          !e.isComposing &&
+          e.keyCode !== 229 &&
+          (!matchMedia('(pointer:coarse)').matches || e.ctrlKey || e.metaKey)
+        ) {
+          e.preventDefault();
+          if (!e.repeat) $('messageForm').requestSubmit();
         }
       });
 
       $('toggleDecisionFormBtn').addEventListener('click', () => {
         const f = $('decisionForm');
         f.style.display = f.style.display === 'none' ? 'flex' : 'none';
+        f.classList.toggle('is-editing', f.style.display === 'flex');
+        if (f.style.display === 'flex') $('decTitleInput').focus();
       });
       $('cancelDecisionBtn').addEventListener('click', () => {
+        $('decisionForm').classList.remove('is-editing');
         $('decisionForm').style.display = 'none';
       });
 
@@ -2205,15 +3379,16 @@
               title: $('decTitleInput').value.trim(),
               decision: $('decBodyInput').value.trim(),
               scopes,
-              authorHandle: $('humanHandleInput').value.trim() || 'human',
+              authorHandle: localStorage.getItem('name:' + currentRoom) || t('Host', '房主'),
             }),
           });
           $('decTitleInput').value = '';
           $('decScopesInput').value = '';
           $('decBodyInput').value = '';
+          $('decisionForm').classList.remove('is-editing');
           $('decisionForm').style.display = 'none';
           await loadBoard();
-          showToast('Decision recorded');
+          showToast(t('Decision recorded', '已记录决策'));
         } catch (err) {
           showToast(`Error: ${err.message}`);
         }
@@ -2224,7 +3399,7 @@
         if (!target) return;
 
         if (target.dataset.closeModal) {
-          $(target.dataset.closeModal).classList.remove('open');
+          closeDialog($(target.dataset.closeModal));
           return;
         }
         if (target.dataset.copyTarget) {
@@ -2245,15 +3420,6 @@
           renderInviteContent();
           return;
         }
-        if (target.dataset.rightTab) {
-          state.activeRightTab = target.dataset.rightTab;
-          document.querySelectorAll('[data-right-tab]').forEach((b) => {
-            b.classList.toggle('active', b.dataset.rightTab === state.activeRightTab);
-          });
-          $('decisionsPane').style.display = state.activeRightTab === 'decisions' ? '' : 'none';
-          $('activityPane').style.display = state.activeRightTab === 'activity' ? '' : 'none';
-          return;
-        }
         if (target.dataset.connectMember) {
           const m = state.board?.members?.find((x) => x.id === target.dataset.connectMember);
           if (m) openConnectModal(m);
@@ -2262,24 +3428,30 @@
         if (target.dataset.revokeMember) {
           const m = state.board?.members?.find((x) => x.id === target.dataset.revokeMember);
           if (!m) return;
-          if (!confirm(`Revoke ${m.handle} and release all its active claims?`)) return;
+          if (
+            !confirm(
+              t('Remove ' + m.handle + ' and release their claims?', '移除 ' + m.handle + ' 并释放该成员的所有认领？')
+            )
+          )
+            return;
           try {
             await api(`/api/members/${encodeURIComponent(m.id)}`, { method: 'DELETE' });
             await loadBoard();
-            showToast(`Revoked ${m.handle}`);
+            showToast(t('Removed ', '已移除 ') + m.handle);
           } catch (err) {
             showToast(`Error: ${err.message}`);
           }
           return;
         }
         if (target.dataset.releaseClaim) {
+          if (!confirm(t('Release this file claim?', '确认释放这项文件认领？'))) return;
           try {
             await api(`/api/claims/${encodeURIComponent(target.dataset.releaseClaim)}/release`, {
               method: 'POST',
               body: '{}',
             });
             await loadBoard();
-            showToast('Claim released');
+            showToast(t('Claim released', '已释放认领'));
           } catch (err) {
             showToast(`Error: ${err.message}`);
           }
@@ -2288,10 +3460,14 @@
 
       document.querySelectorAll('.modal-backdrop').forEach((bd) => {
         bd.addEventListener('click', (e) => {
-          if (e.target === bd) bd.classList.remove('open');
+          if (e.target === bd) closeDialog(bd);
         });
       });
 
+      window.addEventListener('hashchange', () => {
+        if (localOrigin && location.hash.startsWith('#local=')) bootstrap();
+      });
+      translate();
       bootstrap();
     </script>
   </body>
