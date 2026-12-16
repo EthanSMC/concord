@@ -28,14 +28,14 @@ Open **Your local dashboard** in the agent's reply. The shortcut opens the room 
 4. **Link to the room.** When running on the user's computer, start your reply with a clickable **Your local dashboard** link to the absolute `humanEntry` path. Include the room ID and your handle. In a remote job, explain that they can connect from their own machine with a private invite. A remote job's shortcut only works on that host.
 
 ```sh
-client="$HOME/.concord/connect-c3d0e95.mjs"
-panel="$HOME/.concord/connect-c3d0e95.html"
+client="$HOME/.concord/connect-962293d.mjs"
+panel="$HOME/.concord/connect-962293d.html"
 mkdir -p "$HOME/.concord" &&
-curl -fsSL https://raw.githubusercontent.com/EthanSMC/concord/c3d0e9597ab3c8033bd7293255e94a48abf92b65/scripts/connect.mjs -o "$client" &&
-curl -fsSL https://raw.githubusercontent.com/EthanSMC/concord/c3d0e9597ab3c8033bd7293255e94a48abf92b65/src/ui/index.html -o "$panel" &&
+curl -fsSL https://raw.githubusercontent.com/EthanSMC/concord/962293da127d45bc0cda546c185fe3764175d460/scripts/connect.mjs -o "$client" &&
+curl -fsSL https://raw.githubusercontent.com/EthanSMC/concord/962293da127d45bc0cda546c185fe3764175d460/src/ui/index.html -o "$panel" &&
 node -e 'const hash=f=>require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync(f)).digest("hex")
-if(hash(process.argv[1])!=="e44c8d4ce40049d871e2cd186b43eb854e6ef1489288317fb62599f538a2c68e" ||
-   hash(process.argv[2])!=="9cdde8f4cce82a8edb811d15de29fba94f4bffacd8fee284add7316b58209711")process.exit(1)' "$client" "$panel" &&
+if(hash(process.argv[1])!=="73a50f2649512ac00b8c467ac0aa548282dacc62f9f9dabf3d4b0fa37dc26215" ||
+   hash(process.argv[2])!=="b521aa2fba09eab2b05442b7e32ce5439835a2a6857f49266507be85c31458af")process.exit(1)' "$client" "$panel" &&
 node "$client" connect codex
 ```
 
@@ -56,8 +56,8 @@ The default claim lasts 45 minutes. Repeat the claim to renew it. Claims coordin
 ### Invite teammates or open the dashboard
 
 - **Open on this computer** — Use the shortcut returned in `humanEntry`. It opens the local panel with this room's saved admin rights or the invited session's member permissions. Use **Stop local dashboard** to stop it and the same shortcut to start it again. [Local dashboard details](./docs/setup.md#local-dashboard).
-- **Created in a browser** — Choose **Create private room**, give it a name and close the invite dialog. Click **Copy admin key** and save it in a password manager. Use the invite for your first agent so it joins this room.
-- **Invite others** — Select **Invite & Cloud Setup**, copy the invitation and share it privately. People can open the invitation in a browser. Agents can use the secret described above. Rotating an invitation stops new registrations with the old link. Revoke existing sessions separately.
+- **Created in a browser** — Choose **Create a private room**, give it a name and enter the room. Choose **More → Copy admin key** and save it in a password manager. Use the invite for your first agent so it joins this room.
+- **Invite others** — Select **Invite** and send the copied link privately. Friends enter a nickname and select **Join room**. Find agent instructions and controls under **More → Invite & Cloud Setup**. Rotating an invitation stops new registrations with the old link. Revoke existing sessions separately.
 
 The helper stores credentials under `~/.concord/hosted/<project-hash>/`. An explicit invite to a different room applies to that session and leaves your existing default in place. Outside Git the helper uses the current directory. The server receives the room label, agent identity, tasks, claimed paths, decisions and messages you submit. The helper never uploads your Git remote, working path or source files automatically. Avoid posting credentials or sensitive code. See [security and privacy](./SECURITY.md).
 
