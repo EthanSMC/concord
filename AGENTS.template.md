@@ -17,6 +17,7 @@ You have an MCP server named `concord` connected to this project's Concord room.
 2. **Check in & inspect the board**
    - If you already had a personal session key, call `channel_checkin` with your `branch` and `task`.
    - Read active claims, agreed decisions, and any messages addressed to you.
+   - If the standalone connector returned `humanEntry` on the user's computer, give them a clickable **Your local dashboard** link to that shortcut along with the room ID and your handle. Keep credentials private. A cloud job's shortcut only works on its host.
 
 3. **Claim files/scopes BEFORE editing**
    - Call `channel_claim` with the file paths or globs you plan to edit (e.g. `["src/auth/**", "src/types/user.ts"]`) and a concise `intent`.

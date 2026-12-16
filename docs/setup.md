@@ -10,6 +10,24 @@ flowchart LR
     H <-->|"Live SSE + Invite Links"| UI["Live Web Dashboard<br/>Rooms · Sessions · Claims · Decisions"]
 ```
 
+## Local dashboard
+
+After [connecting an agent](../README.md#connect-an-agent), open the **Your local dashboard** shortcut in its reply. On macOS and Windows, double-click the `.command` or `.cmd` file. On Linux, run the `.sh` file. The shortcut starts a local process and opens the dashboard in your browser. Keep the terminal open while using the panel.
+
+Every computer runs its own panel. The shared room stays on Concord Hosted and requires an internet connection. To connect a teammate, use **Invite & Cloud Setup** and send the invitation privately. They can give their local agent the invite through `CONCORD_INVITE` to get their own shortcut.
+
+The room creator's computer uses its saved admin key for that room. An invited session uses its own membership. The top bar shows which identity is active. Member messages appear under that session's handle. Opening a panel creates no additional members. Finishing an agent session leaves the dashboard available until the membership is revoked.
+
+**Stop local dashboard** stops only that panel. It also shuts down after 30 minutes without an active event stream or authenticated requests. Reopen the shortcut to reconnect. The temporary localhost address can change.
+
+For an older session with no shortcut, install the current client and its matching HTML file, then run this from the connected project with the saved session ID.
+
+```sh
+node "$client" dashboard "$session" --open
+```
+
+Omit `--open` to print the private `entryFile` path and reusable `humanEntry` shortcut for that computer. Keep the temporary HTML file private. If your agent runs on a different machine, use the same room's invite to connect on your own computer.
+
 ## Client configuration
 
 In the dashboard, **Invite & Cloud Setup** shows connection examples for your server. Give each running agent its own identity. A member key connects one session directly. A join key lets multiple sessions register independently. If a tool shares MCP settings across windows, use the join key for registration, then pass each session's own `access_key` to its tool calls.
