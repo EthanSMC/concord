@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync, statSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, statSync, readFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { get } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -18,7 +19,9 @@ async function setup(t: import('node:test').TestContext, hosted = true) {
   t.after(async () => {
     await server.stop();
     store.close();
-    rmSync(dir, { recursive: true, force: true });
+    // On Windows, a detached panel keeps its working directory locked until
+    // process exit, just after the HTTP stop response has been flushed.
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   const create = (name: string) => fetch(url + '/api/rooms', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }),
@@ -367,7 +370,10 @@ test('detached local panel serves the correct role after creation and invitation
       assert.equal(board.role, role);
       assert.equal(existsSync(result.pairingFile), false);
     } finally {
-      await fetch(result.url + '/local/stop', { headers, method: 'POST' });
+      const stopped = await fetch(result.url + '/local/stop', { headers, method: 'POST' });
+      assert.equal(stopped.status, 200);
+      assert.deepEqual(await stopped.json(), {});
+      await assert.rejects(fetch(result.url + '/api/board', { headers, signal: AbortSignal.timeout(3000) }), /fetch failed/);
     }
   }
 });
