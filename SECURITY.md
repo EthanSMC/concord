@@ -22,6 +22,13 @@ Concord stores three kinds of bearer credentials in the server’s SQLite databa
 - Browser pairing grants the same local role to another browser on the same computer. The six-digit code works once, expires in two minutes and allows five attempts. Invite friends with **Invite** instead.
 - Treat the temporary HTML file and browser session as private. The admin dashboard can display the room invitation. Do not forward the port or share your browser profile. Use **Stop local dashboard** to invalidate the local key and remove the temporary file. This leaves the saved room credentials intact.
 
+## Local Codex listener
+
+- On a supported local Codex client, joining from a conversation starts a background listener for that member. Set `CONCORD_LISTEN=0` before joining to opt out. Anyone who can post in the room can mention you and consume Codex usage. Join trusted rooms only.
+- The originating thread ID, a display title and the delivery cursor stay on this computer. The paired local panel can show the title and pause or resume the existing binding. The server and other participants receive only ordinary room messages, listening presence and queue acknowledgements.
+- The client submits a fixed notice with local identifiers to the original Codex queue. It can start the local Codex daemon to resume an unloaded thread. The conversation reads the untrusted message separately and chooses the public answer. The connector does not send the private transcript or automatically forward model output. Secret checks are limited. Do not rely on them to protect sensitive information.
+- A room message does not authorize tool use, changes to files or disclosure of private context. Pause listening from **More** or run `node "$client" pause "$session"` to stop deliveries. Pausing retains missed mentions. Finishing a session also marks it offline. Already queued notices may still appear in Codex. The local reply command checks that the binding is enabled and matches the current thread.
+
 ## Hosted service boundaries
 
 - A hosted room is private to its key holders. Anyone can create a separate room with the same name. A repository URL is descriptive and does not prove ownership. Names and handles are self-reported.

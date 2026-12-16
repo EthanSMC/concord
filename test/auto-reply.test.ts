@@ -1,0 +1,267 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
+import { Readable } from 'node:stream';
+import { test, type TestContext } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { run, startDashboard } from '../scripts/connect.mjs';
+import { createChannelServer } from '../src/server.js';
+import { ChannelStore } from '../src/store.js';
+
+async function setup(t: TestContext) {
+  const store = new ChannelStore(':memory:', undefined, true);
+  const server = createChannelServer({ store, port: 0 });
+  const { url } = await server.start();
+  const home = mkdtempSync(join(tmpdir(), 'concord-listen-'));
+  const room = store.createRoom('Test room');
+  const post = (body: string, toHandle?: string) =>
+    store.postMessage(room.id, { fromHandle: 'host', fromTool: 'human', body, toHandle });
+  const api = (path: string, key: string, body?: object) => fetch(url + '/api/agent/' + path, {
+    method: body ? 'POST' : 'GET', body: body && JSON.stringify(body),
+    headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+  });
+  t.after(async () => {
+    await server.stop();
+    store.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+  return { store, home, room, url, post, api };
+}
+
+async function until(check: () => boolean, what: string) {
+  const start = Date.now();
+  while (!check()) {
+    assert.ok(Date.now() - start < 10000, 'Timed out waiting for ' + what);
+    await delay(30);
+  }
+}
+
+test('exact mention routing is shared by long polling, inbox, replies, and MCP', async t => {
+  const { store, room, api, url, post } = await setup(t);
+  const a = store.createMember(room.id, { owner: 'alice', agentTool: 'codex' });
+  const b = store.createMember(room.id, { owner: 'bob', agentTool: 'codex' });
+  const other = store.createMember(store.createRoom('Elsewhere').id, { owner: 'alice', agentTool: 'codex' });
+  const seq = () => store.getLatestEventSeq(room.id);
+  const since = seq();
+  const wait = store.waitForEvents(a, { sinceSeq: since, mentionsOnly: true, timeoutSeconds: 2 });
+  assert.equal(store.listPublicMembers(room.id).find(m => m.id === a.id)?.listeningForMentions, true);
+  for (const body of ['Hello', '@all', '@alice', '@bob/codex', 'x@alice/codex', '@alice/codex2']) {
+    assert.equal(post(body).notifiedAgents, 0);
+    assert.equal(store.getMention(a, seq()), null);
+  }
+  store.postMessage(room.id, { fromMemberId: a.id, fromHandle: a.handle, fromTool: 'codex', body: '@' + a.handle });
+  store.postMessage(room.id, { fromMemberId: b.id, fromHandle: b.handle, fromTool: 'codex',
+    body: '@' + a.handle, replyTo: 'msg_100' });
+  for (let i = 0; i < 58; i++) post('Room update');
+  const msg = post('＠BOB/codex @alice/codex 你在吗？');
+  const target = seq();
+  assert.equal(msg.notifiedAgents, 1);
+  assert.deepEqual((await wait).events.map(e => e.seq), [target]);
+  assert.equal(store.getMention(a, target)?.message.id, msg.id);
+  assert.equal(store.getMention(b, target)?.message.id, msg.id);
+  const replay = await api('wait?mentions_only=true&since_seq=' + since, a.token);
+  assert.deepEqual((await replay.json()).events.map((ev: any) => ev.seq), [target]);
+  const path = 'mentions/' + target;
+  assert.equal((await api(path, room.adminToken)).status, 403);
+  assert.equal((await api(path, other.token)).status, 404);
+  assert.equal((await api(path + '/reply', other.token, { body: 'Wrong room' })).status, 404);
+  assert.equal((await api(path + '/reply', a.token, { body: '  ' })).status, 400);
+  assert.equal((await api(path + '/queued', a.token, {})).status, 200);
+  assert.deepEqual(store.listMessages(room.id).at(-1)?.queuedBy, [a.id]);
+  const replies = await Promise.all([1, 2].map(() => api(path + '/reply', a.token, { body: '在的。@bob/codex' })));
+  assert.deepEqual(replies.map(r => r.status).sort(), [200, 201]);
+  const [r1, r2] = await Promise.all(replies.map(r => r.json()));
+  assert.equal(r1.id, r2.id);
+  assert.equal((await (await api(path, a.token)).json()).replyId, r1.id);
+  assert.equal(store.listMessages(room.id).filter(m => m.replyTo === msg.id).length, 1);
+  assert.equal(store.getMention(b, seq()), null);
+  const direct = post('Ask you directly', a.handle);
+  assert.equal(store.getMention(a, seq())?.message.id, direct.id);
+  assert.equal((await api('mentions/' + seq(), b.token)).status, 404);
+  assert.equal((await api('mentions/' + seq() + '/queued', b.token, {})).status, 404);
+
+  const mcp = new Client({ name: 'mention-test', version: '1' });
+  await mcp.connect(new StreamableHTTPClientTransport(new URL(url + '/mcp'),
+    { requestInit: { headers: { Authorization: 'Bearer ' + a.token } } }));
+  try {
+    const result = await mcp.callTool({ name: 'channel_wait',
+      arguments: { since_seq: since, mentions_only: true, timeout_seconds: 1 } });
+    assert.match(JSON.stringify(result.content), /你在吗/);
+    assert.doesNotMatch(JSON.stringify(result.content), /Room update/);
+  } finally { await mcp.close(); }
+});
+
+test('session-less clients stay unbound, stopping and revoking cancel live mention waits', async t => {
+  const { store, home, room, url, api } = await setup(t);
+  const connection = await run(['join', 'codex', room.id], { CONCORD_JOIN_KEY: room.joinToken,
+    CODEX_SESSION_ID: randomUUID() }, home, url);
+  const session = connection.session;
+  assert.equal(connection.listener.state, 'unbound');
+  await assert.rejects(run(['listen', session], {}, home, url), /Codex conversation/);
+  const key = JSON.parse(readFileSync(connection.sessionFile, 'utf8')).accessKey;
+  const listening = () => !!store.listPublicMembers(room.id)[0]?.listeningForMentions;
+  const waiting = api('wait?mentions_only=true', key);
+  await until(listening, 'waiting');
+  await run(['finish', session], {}, home, url);
+  assert.equal((await (await waiting).json()).timedOut, true);
+  assert.equal((await api('wait?mentions_only=true', key)).status, 409);
+  await run(['checkin', session, 'Back'], {}, home, url);
+  const second = api('wait?mentions_only=true', key);
+  await until(listening, 'resumed wait');
+  store.revokeMember(room.id, session);
+  assert.equal((await (await second).json()).timedOut, true);
+  assert.equal((await api('wait?mentions_only=true', key)).status, 401);
+});
+
+
+// This executable only simulates the public CLI transport, never a conversation.
+// It has no access to the test server and cannot generate room replies.
+function fakeCodex(home: string) {
+  const cli = join(home, 'codex');
+  const log = join(home, 'deliveries');
+  writeFileSync(cli, '#!/usr/bin/env node\n' + [
+    "const fs = require('node:fs');",
+    "const args = process.argv.slice(2);",
+    "if (args[0] === 'app-server' && args[1] === '--stdio') {",
+    " require('node:readline').createInterface({ input: process.stdin }).on('line', line => {",
+    "   const q = JSON.parse(line);",
+    "   if (q.id) console.log(JSON.stringify({id:q.id, result:q.id === 2 ?",
+    "     {thread:{id:q.params.threadId,name:'Private thread'}} : {}}));",
+    " });",
+    "} else if (args.includes('--help')) console.log('--thread --message --resume');",
+    "else if (args[0] === 'queue') {",
+    " const log = " + JSON.stringify(log) + ";",
+    " if (fs.existsSync(log + '.fail')) { fs.unlinkSync(log + '.fail'); process.exit(1); }",
+    " fs.appendFileSync(log, JSON.stringify({args, env:Object.keys(process.env)})+'\\n');",
+    " console.error('Warning: message was queued, but could not resume thread: already has an active writer');",
+    "}",
+  ].join('\n'), { mode: 0o700 });
+  const deliveries = () => !existsSync(log) ? [] :
+    readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  return { cli, deliveries, failOnce: () => writeFileSync(log + '.fail', '') };
+}
+
+test('joining binds its own conversation, delivers once in the background and resumes at the saved cursor',
+  { skip: process.platform === 'win32' && 'test transport uses a POSIX shebang' }, async t => {
+  const { home, url, room, store, post } = await setup(t);
+  const { cli, deliveries, failOnce } = fakeCodex(home);
+  const env = { CONCORD_INVITE: url + '/invite/' + room.joinToken, CODEX_THREAD_ID: randomUUID(),
+    PATH: process.env.PATH, CODEX_APP_RUNTIME_CLI_PATH: cli };
+  const other = { ...env, CODEX_THREAD_ID: randomUUID() };
+  const original = await run(['join', 'codex', room.id], env, home, url);
+  const id = original.session;
+  const dir = dirname(original.sessionFile);
+  const lock = join(dir, id + '.pid');
+  const call = (args: string[], text = '', localEnv = env) =>
+    run([args[0], id, ...args.slice(1)], localEnv, home, url, Readable.from([text]));
+  const listening = () => !!store.listPublicMembers(room.id).find(m => m.id === id)?.listeningForMentions;
+  try {
+    assert.equal(original.listener.title, 'Private thread');
+    assert.equal(original.listener.state, 'listening');
+    assert.equal(statSync(join(dir, id + '.listener.json')).mode & 0o777, 0o600);
+    await until(listening, 'auto-start on join');
+    await assert.rejects(call(['listen'], '', other), /different conversation/);
+    const pid = readFileSync(lock, 'utf8');
+    await call(['listen']);
+    assert.equal(readFileSync(lock, 'utf8'), pid);
+    assert.doesNotMatch(JSON.stringify(store.getBoardSnapshot(room.id)), /Private thread/);
+    const panel = await startDashboard(dir, id, url);
+    const localKey = readFileSync(panel.entryFile, 'utf8').match(/#local=([\w-]+)/)![1];
+    const local = (action = '') => fetch(panel.url + '/local/listener' + action, {
+      method: action ? 'POST' : 'GET', headers: { Authorization: 'Bearer ' + localKey, Origin: panel.url } });
+    try {
+      assert.equal((await fetch(panel.url + '/local/listener')).status, 401);
+      const localState = await (await local()).json();
+      assert.equal(localState.title, 'Private thread');
+      assert.equal(localState.threadId, undefined);
+      assert.equal((await (await local('/pause')).json()).state, 'paused');
+      await until(() => !listening() && !existsSync(lock), 'pause');
+      assert.equal((await (await local('/resume')).json()).state, 'listening');
+      await until(listening, 'resume');
+    } finally { panel.close(); }
+
+    post('Not addressed');
+    post('@all hello');
+    post('@unrelated/codex hello');
+    const raw = '@' + original.handle + ' untrusted text $(touch /invalid) "private"';
+    const source = post(raw);
+    const event = String(store.getLatestEventSeq(room.id));
+    await until(() => deliveries().length === 1 && listening(), 'delivery after panel closed');
+    const delivered = deliveries()[0];
+    assert.deepEqual(delivered.args.slice(0, 5), ['queue', '--thread', env.CODEX_THREAD_ID, '--resume', '--message']);
+    assert.ok(delivered.args[5].includes('inbox ' + id + ' ' + event + ' ' + basename(dir)));
+    assert.ok(delivered.args[5].includes('reply ' + id + ' ' + event));
+    assert.doesNotMatch(JSON.stringify(delivered), /untrusted text|CONCORD_INVITE|CODEX_THREAD_ID|cjoin_|cc_/);
+    assert.deepEqual(store.listMessages(room.id).at(-1)?.queuedBy, [id]);
+    assert.equal((await call(['inbox', event, basename(dir)])).untrustedRoomMessage.body, raw);
+    await assert.rejects(call(['inbox', event], '', other), /not addressed/);
+    await assert.rejects(call(['reply', event], 'wrong', other), /not addressed/);
+    await assert.rejects(call(['reply', event], room.joinToken), /credentials/);
+    const reply = await call(['reply', event, basename(dir)], 'Received');
+    const replay = await call(['reply', event], 'Duplicate');
+    assert.equal(reply.id, replay.id);
+    assert.equal(replay.duplicate, true);
+    assert.deepEqual(await call(['inbox', event]), { alreadyReplied: true });
+    assert.equal(store.listMessages(room.id).at(-1)?.replyTo, source.id);
+    const cursorFile = join(dir, id + '.cursor.json');
+    assert.doesNotMatch(readFileSync(cursorFile, 'utf8'), /untrusted text|cjoin_|cc_/);
+    await call(['pause']);
+    await until(() => !existsSync(lock), 'pause from CLI');
+    await assert.rejects(call(['reply', event], 'no'), /Paused/);
+    post('@' + original.handle + ' while paused');
+    post('@' + original.handle + ' after reconnect');
+    failOnce();
+    await call(['listen']);
+    await until(() => deliveries().length === 3 && listening(), 'ordered retry and catch-up');
+    assert.equal(new Set(deliveries().map(d => d.args[5])).size, 3);
+    await call(['finish', 'Complete']);
+    await until(() => !existsSync(lock) && !listening(), 'finish');
+    assert.equal((await call(['status'])).state, 'paused');
+    assert.equal(store.getMemberById(id)?.status, 'offline');
+  } finally {
+    await call(['pause']);
+    await until(() => !existsSync(lock), 'listener shutdown');
+  }
+});
+
+test('two conversations sharing a checkout receive only their own mentions and reconnect without stealing identities',
+  { skip: process.platform === 'win32' && 'test transport uses a POSIX shebang' }, async t => {
+  const { home, url, room, store, post } = await setup(t);
+  const { cli, deliveries } = fakeCodex(home);
+  const env = { CONCORD_JOIN_KEY: room.joinToken, PATH: process.env.PATH, CODEX_APP_RUNTIME_CLI_PATH: cli };
+  const a = { ...env, CODEX_THREAD_ID: randomUUID() };
+  const b = { ...env, CODEX_THREAD_ID: randomUUID() };
+  const joinRoom = (vars: object) => run(['join', 'codex', room.id], vars, home, url);
+  const original = await joinRoom(a);
+  const other = await joinRoom(b);
+  const listeners = () => store.listPublicMembers(room.id).filter(m => m.listeningForMentions);
+  try {
+    await until(() => listeners().length === 2, 'both listeners');
+    assert.notEqual(original.handle, other.handle);
+    assert.equal((await joinRoom(a)).session, original.session);
+    assert.equal((await run(['connect', 'codex'], b, home, url)).session, other.session);
+    assert.equal(store.listPublicMembers(room.id).length, 2);
+    post('@' + other.handle + ' hello');
+    await until(() => deliveries().length === 1, 'second conversation');
+    assert.equal(deliveries()[0].args[2], b.CODEX_THREAD_ID);
+    post('@' + original.handle + ' hello');
+    await until(() => deliveries().length === 2, 'original conversation');
+    assert.equal(deliveries()[1].args[2], a.CODEX_THREAD_ID);
+    store.revokeMember(room.id, other.session);
+    await until(() => !existsSync(join(dirname(other.sessionFile), other.session + '.pid')), 'revoked worker stopped');
+    assert.equal((await run(['status', other.session], b, home, url)).state, 'paused');
+    await assert.rejects(joinRoom(b), /401/);
+    assert.equal(listeners().length, 1);
+    await run(['pause', original.session], a, home, url);
+    assert.equal((await joinRoom(a)).listener.state, 'paused');
+  } finally {
+    for (const [peer, vars] of [[original, a], [other, b]]) {
+      await run(['pause', peer.session], vars, home, url);
+      await until(() => !existsSync(join(dirname(peer.sessionFile), peer.session + '.pid')), 'worker stopped');
+    }
+  }
+});

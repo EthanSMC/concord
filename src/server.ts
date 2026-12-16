@@ -523,6 +523,38 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           return;
         }
 
+        // Address the original event by sequence, even after it scrolls off the board.
+        const mention = pathname.match(/^\/api\/agent\/mentions\/([1-9]\d*)(\/reply|\/queued)?$/);
+        if (mention && req.method === (mention[2] ? 'POST' : 'GET')) {
+          if (auth.role !== 'member') {
+            sendJson(res, 403, { error: 'An agent session is required.' });
+            return;
+          }
+          const seq = Number(mention[1]);
+          if (!Number.isSafeInteger(seq)) {
+            sendJson(res, 400, { error: 'Invalid event sequence.' });
+            return;
+          }
+          if (!mention[2]) {
+            const item = store.getMention(auth.member, seq);
+            sendJson(res, item ? 200 : 404, item ?? { error: 'Mention not found.' });
+            return;
+          }
+          if (mention[2] === '/queued') {
+            const queued = store.markMentionQueued(auth.member, seq);
+            sendJson(res, queued ? 200 : 404, { queued });
+            return;
+          }
+          const body = (await readJsonBody(req)) as { body?: string } | undefined;
+          if (typeof body?.body !== 'string' || !body.body.trim() || body.body.length > 8000) {
+            sendJson(res, 400, { error: 'A reply of 1–8000 characters is required.' });
+            return;
+          }
+          const reply = store.replyToMention(auth.member, seq, body.body);
+          sendJson(res, !reply ? 404 : reply.duplicate ? 200 : 201, reply ?? { error: 'Mention not found.' });
+          return;
+        }
+
         if (req.method === 'GET' && pathname === '/api/agent/wait') {
           if (auth.role !== 'member') {
             sendJson(res, 403, { error: 'Agent session access key (cc_...) required' });
@@ -531,6 +563,11 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           const sinceSeqRaw = reqUrl.searchParams.get('since_seq');
           const timeoutRaw = reqUrl.searchParams.get('timeout_seconds');
           const onlyForMe = reqUrl.searchParams.get('only_for_me') === 'true';
+          const mentionsOnly = reqUrl.searchParams.get('mentions_only') === 'true';
+          if (mentionsOnly && auth.member.status === 'offline') {
+            sendJson(res, 409, { error: 'This session has finished. Check in before listening.' });
+            return;
+          }
           if ((sinceSeqRaw !== null && (!/^\d+$/.test(sinceSeqRaw) || !Number.isSafeInteger(Number(sinceSeqRaw)))) ||
               (timeoutRaw !== null && !/^\d+$/.test(timeoutRaw))) {
             sendJson(res, 400, { error: 'Expected non-negative integer cursor and timeout' });
@@ -542,9 +579,10 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             sinceSeq: sinceSeqRaw !== null ? Number.parseInt(sinceSeqRaw, 10) : undefined,
             timeoutSeconds: timeoutRaw !== null ? Number.parseInt(timeoutRaw, 10) : 25,
             onlyForMe,
+            mentionsOnly,
             signal: controller.signal,
           });
-          if (!res.destroyed) sendJson(res, 200, resWait);
+          if (!res.destroyed) sendJson(res, 200, mentionsOnly ? { ...resWait, mentionsOnly } : resWait);
           return;
         }
 
@@ -593,9 +631,14 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           activeSseResponses.add(res);
 
           // Presence is ephemeral. Do not advance the event cursor or wake other agents.
-          const stopPresence = store.onListening(auth.room.id, (memberId, listening) => {
+          const stopPresence = store.onListening(auth.room.id, (memberId, listening, listeningForMentions) => {
             if (!res.writableEnded) {
-              res.write('data: ' + JSON.stringify({ type: 'listening', memberId, listening }) + '\n\n');
+              res.write('data: ' + JSON.stringify({ type: 'listening', memberId, listening, listeningForMentions }) + '\n\n');
+            }
+          });
+          const stopQueued = store.onQueued(auth.room.id, (messageId, memberId) => {
+            if (!res.writableEnded) {
+              res.write('data: ' + JSON.stringify({ type: 'queued', messageId, memberId }) + '\n\n');
             }
           });
           const unsubscribe = store.events.subscribe(auth.room.id, (ev) => {
@@ -618,6 +661,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           res.on('close', () => {
             unsubscribe();
             stopPresence();
+            stopQueued();
             clearInterval(heartbeat);
             activeIntervals.delete(heartbeat);
             activeSseResponses.delete(res);

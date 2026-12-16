@@ -526,10 +526,12 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
           .boolean()
           .optional()
           .describe('If true, only wake up on broadcasts/events targeting your handle or claim conflicts'),
+        mentions_only: z.boolean().optional()
+          .describe('Wait only for messages explicitly addressed to this session. Skip self, broadcasts and replies.'),
         access_key: accessKeyField,
       },
     },
-    async ({ since_seq, timeout_seconds, only_for_me, access_key }, { signal }) => {
+    async ({ since_seq, timeout_seconds, only_for_me, mentions_only, access_key }, { signal }) => {
       const resolved = resolveMember(access_key);
       if (!resolved.ok) {
         return { isError: true, content: [{ type: 'text', text: resolved.error }] };
@@ -540,6 +542,7 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         sinceSeq: since_seq,
         timeoutSeconds: timeout_seconds,
         onlyForMe: only_for_me,
+        mentionsOnly: mentions_only,
         signal,
       });
 

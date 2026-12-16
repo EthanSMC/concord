@@ -472,6 +472,19 @@
       .menu-info small {
         color: var(--muted);
       }
+      .thread-name, .reply-source {
+        display: block;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        font-size: 12px;
+        margin-top: 5px;
+        color: var(--muted);
+      }
+      .reply-source {
+        padding-left: 8px;
+        border-left: 2px solid var(--border);
+      }
       .workspace {
         flex: 1;
         min-height: 0;
@@ -1686,7 +1699,12 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             <div class="menu-info">
               <strong id="localIdentity"></strong>
               <small id="roomRef"></small>
+              <span class="thread-name" id="threadName" hidden></span>
             </div>
+            <button class="tool" id="listenerBtn" hidden>
+              <svg aria-hidden="true"><use href="#i-link-2"></use></svg>
+              <span id="listenerLabel"></span>
+            </button>
             <button class="tool" id="nameBtn">
               <svg aria-hidden="true"><use href="#i-pencil"></use></svg>
               <span data-zh="更改昵称">Display name</span>
@@ -2349,10 +2367,19 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             for (const line of lines) {
               if (!line.startsWith('data: ')) continue;
               const event = JSON.parse(line.slice(6));
+              if (event.type === 'queued') {
+                const message = state.board?.messages.find((m) => m.id === event.messageId);
+                if (message) {
+                  message.queuedBy = [...new Set([...(message.queuedBy || []), event.memberId])];
+                  renderMessages();
+                } else scheduleRefresh();
+                continue;
+              }
               if (event.type === 'listening') {
                 const member = state.board?.members.find((m) => m.id === event.memberId);
                 if (member) {
                   member.listening = event.listening;
+                  member.listeningForMentions = event.listeningForMentions;
                   renderBoard();
                 }
                 continue;
@@ -2436,7 +2463,32 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         $('moreMenu').hidden = !open;
         $('moreBtn').setAttribute('aria-expanded', String(open));
         if (open && narrow.matches) showPeople(false);
+        if (open && localOrigin) void localListener();
       }
+      async function localListener(action) {
+        const button = $('listenerBtn');
+        button.disabled = true;
+        try {
+          const info = await api('/local/listener' + (action ? '/' + action : ''), action ? { method: 'POST' } : {});
+          if (info.state === 'unbound') return;
+          const member = state.board?.members.find((m) => m.id === info.memberId);
+          if (!member) return;
+          const name = $('threadName');
+          const on = info.enabled && !['stopped', 'unsupported'].includes(info.state);
+          name.textContent = '@' + member.handle + ' → ' + (info.title || 'Codex');
+          name.title = name.textContent;
+          name.hidden = button.hidden = false;
+          button.dataset.action = on ? 'pause' : 'resume';
+          $('listenerLabel').textContent = on ? t('Pause conversation listener', '暂停对话监听')
+            : t('Resume conversation listener', '恢复对话监听');
+          if (info.state === 'offline') showToast(t('Check in from the original conversation first', '请先从原对话重新上线'));
+          else if (info.state === 'unsupported') showToast(t('Update Codex to receive mentions', '请更新 Codex 以接收提及'));
+          else if (info.state === 'retrying') showToast(t('Reconnecting to the conversation', '正在重连对话'));
+          else if (action) showToast(on ? t('Listening for mentions', '已恢复监听') : t('Listener paused', '已暂停监听'));
+        } catch { if (action) showToast(t('Could not change the listener', '未能更改监听状态')); }
+        finally { button.disabled = false; }
+      }
+      $('listenerBtn').onclick = () => localListener($('listenerBtn').dataset.action);
       function switchView(pane) {
         activePane = pane;
         document.querySelectorAll('[data-view]').forEach((el) => (el.hidden = el.id !== pane));
@@ -2503,7 +2555,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       }
       function availability(m) {
         if (m.agentTool === 'human') return t('Person', '成员');
-        if (connectedListener(m)) return t('Listening', '监听中');
+        if (connectedListener(m)) return m.listeningForMentions ? t('Listening for @', '正在监听 @') : t('Listening', '监听中');
         if ($('livePill').classList.contains('offline')) return t('Reconnecting', '重连中');
         return m.status === 'offline' ? t('Offline', '离线') : t('Not listening', '未监听');
       }
@@ -2578,16 +2630,19 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         const targeted = recipients.length && !recipients.includes('all');
         const agents = members.filter((m) => m.agentTool !== 'human' && (!targeted || recipients.includes(m.handle)));
         const listening = agents.filter(connectedListener).length;
+        const mentions = agents.filter((m) => connectedListener(m) && m.listeningForMentions).length;
         const status = $('composerStatus');
         status.classList.toggle('listening', listening > 0 && listening === agents.length);
         status.textContent = sending ? t('Sending…', '发送中…')
           : $('livePill').classList.contains('offline') ? t('Connecting…', '连接中…')
           : !agents.length ? t('Visible to the room', '房间内可见')
+          : mentions && targeted ? t('Goes to the linked conversation', '将发到关联对话')
+          : mentions === agents.length ? t('Use @ for a reply', '用 @ 让助手回复')
           : listening ? t(listening === 1 ? '1 agent listening' : listening + ' agents listening', listening + ' 个助手在监听')
           : targeted && agents.every((m) => m.status === 'offline') ? t('Agent offline', '助手已离线')
           : t('No agent listening', '暂无助手监听');
-        status.title = t('Everyone in the room can read this. A mention does not start an agent.',
-          '消息在房间内可见。@ 可以提醒正在监听的助手，无法唤醒已离线的助手。');
+        status.title = t('Visible to the room. @ a listening assistant to reach the conversation that joined.',
+          '房间内所有人可见。@ 正在监听的助手，消息会交给加入房间的那条对话。');
         input.style.height = 'auto';
         input.style.height = Math.min(140, input.scrollHeight) + 'px';
       }
@@ -2633,6 +2688,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       }
       let inboxId = '', readThrough = 0, notifiedThrough = 0, lastDispatch = null;
       function sentLabel(message) {
+        if (state.board.messages.some((item) => item.replyTo === message.id)) return t('Replied', '已回复');
+        if (message.queuedBy?.length) return t('Queued in conversation', '已在对话中排队');
         if (message.id !== lastDispatch?.id) return t('Sent', '已发送');
         if (lastDispatch.pending) return t('Sent · Agents can catch up later', '已发送 · 助手可稍后查看');
         if (!lastDispatch.notifiedAgents) return t('Sent', '已发送');
@@ -2780,7 +2837,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           b.room.id,
           query,
           lastDispatch?.id,
-          b.messages.map((m) => m.id),
+          b.messages.map((m) => [m.id, m.queuedBy?.length]),
           b.members.map((m) => m.handle),
         ]);
         if (feedSignature === signature) return;
@@ -2813,6 +2870,9 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             lastDay = day;
           }
           const who = escapeHtml(m.fromHandle);
+          const source = m.replyTo && b.messages.find((item) => item.id === m.replyTo);
+          const quoted = source ? '<div class="reply-source">' + t('Reply to ', '回复 ') +
+            escapeHtml(source.fromHandle + ' · ' + source.body.slice(0, 100)) + '</div>' : '';
           const mentions = parseMentions(m.body, b.members);
           const to = m.toHandle && m.toHandle !== 'all' && !mentions.some((item) => item.handle === m.toHandle)
             ? '<span class="mention">@' + escapeHtml(m.toHandle) + '</span>' : '';
@@ -2852,6 +2912,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             '</time>' +
             (m === lastOwn ? '<span class="sent">' + sentLabel(m) + '</span>' : '') +
             '</div>' +
+            quoted +
             '<div class="msg-body">' +
             messageHtml(m.body, mentions) +
             '</div>' +

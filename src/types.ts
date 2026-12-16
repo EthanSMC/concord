@@ -39,7 +39,7 @@ export interface Member {
   revokedAt: string | null;
 }
 
-export type PublicMember = Omit<Member, 'token'> & { listening?: boolean };
+export type PublicMember = Omit<Member, 'token'> & { listening?: boolean; listeningForMentions?: boolean };
 
 export interface Claim {
   id: string;
@@ -74,6 +74,7 @@ export interface Message {
   kind: MessageKind;
   body: string;
   replyTo: string | null;
+  queuedBy?: string[];
   relatedScopes: string[];
   createdAt: string;
 }

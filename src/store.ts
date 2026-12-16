@@ -72,20 +72,35 @@ export class ChannelStore {
   public readonly events: ChannelEventBus;
   // Volatile presence only. A check-in or open dashboard is not an agent waiting for work.
   private readonly waiting = new Map<string, number>();
+  private readonly mentionWaits = new Map<string, number>();
   private readonly notified = new WeakMap<ChannelEvent, Set<string>>();
   private readonly presence = new EventEmitter().setMaxListeners(250);
+  private readonly queued = new Map<string, Set<string>>();
 
-  onListening(roomId: string, listener: (memberId: string, listening: boolean) => void) {
+  onQueued(roomId: string, listener: (messageId: string, memberId: string) => void) {
+    const key = 'queued:' + roomId;
+    this.presence.on(key, listener);
+    return () => this.presence.off(key, listener);
+  }
+
+  onListening(roomId: string, listener: (memberId: string, listening: boolean, listeningForMentions: boolean) => void) {
     this.presence.on(roomId, listener);
     return () => this.presence.off(roomId, listener);
   }
 
-  private changeWaits(member: Member, delta: 1 | -1) {
+  private changeWaits(member: Member, delta: 1 | -1, mentionsOnly: boolean) {
+    const before = this.mentionWaits.has(member.id);
+    if (mentionsOnly) {
+      const n = (this.mentionWaits.get(member.id) ?? 0) + delta;
+      if (n) this.mentionWaits.set(member.id, n);
+      else this.mentionWaits.delete(member.id);
+    }
     const count = (this.waiting.get(member.id) ?? 0) + delta;
     if (count) this.waiting.set(member.id, count);
     else this.waiting.delete(member.id);
-    if (count === 0 || (count === 1 && delta === 1)) {
-      this.presence.emit(member.roomId, member.id, count > 0);
+    const after = this.mentionWaits.has(member.id);
+    if (count === 0 || (count === 1 && delta === 1) || before !== after) {
+      this.presence.emit(member.roomId, member.id, count > 0, after);
     }
   }
 
@@ -508,7 +523,7 @@ export class ChannelStore {
 
   listPublicMembers(roomId: string): PublicMember[] {
     return this.listMembersWithTokens(roomId).map(({ token: _token, ...pub }) => ({
-      ...pub, listening: this.waiting.has(pub.id),
+      ...pub, listening: this.waiting.has(pub.id), listeningForMentions: this.mentionWaits.has(pub.id),
     }));
   }
 
@@ -809,6 +824,56 @@ export class ChannelStore {
 
   // ---------- Messages ----------
 
+  // Use the addressees captured at send time, including secondary mentions.
+  // A reply, a broadcast and a message from this same member never start a turn.
+  private addressedMessage(member: Member, ev: ChannelEvent): Message | null {
+    if (ev.roomId !== member.roomId || ev.type !== 'message') return null;
+    const msg = ev.payload.message as Message | undefined;
+    if (!msg || msg.fromMemberId === member.id || msg.replyTo) return null;
+    const mentions = Array.isArray(ev.payload.mentions) ? ev.payload.mentions : [];
+    return ev.targetHandle === member.handle || mentions.includes(member.handle) ? msg : null;
+  }
+
+  getMention(member: Member, eventSeq: number) {
+    const [event] = this.listEventsSince(member.roomId, eventSeq - 1, 1);
+    if (event?.seq !== eventSeq) return null;
+    const message = this.addressedMessage(member, event);
+    if (!message) return null;
+    const reply = this.db.prepare(
+      'SELECT id FROM messages WHERE room_id = ? AND from_member_id = ? AND reply_to = ? LIMIT 1'
+    ).get(member.roomId, member.id, message.id);
+    return { message, replyId: reply ? String(reply.id) : null };
+  }
+
+  // A receipt acknowledges a handoff to the local queue, never a read or reply.
+  // Like listening presence it is bounded, transient and does not wake waiters.
+  markMentionQueued(member: Member, eventSeq: number) {
+    const source = this.getMention(member, eventSeq);
+    if (!source) return false;
+    const id = source.message.id;
+    const members = this.queued.get(id) ?? new Set<string>();
+    if (!source.replyId && !members.has(member.id)) {
+      members.add(member.id);
+      this.queued.set(id, members);
+      if (this.queued.size > 1000) this.queued.delete(this.queued.keys().next().value!);
+      this.presence.emit('queued:' + member.roomId, id, member.id);
+    }
+    return true;
+  }
+
+  // Lookup and insert stay synchronous so retries do not send a second answer.
+  replyToMention(member: Member, eventSeq: number, body: string) {
+    const source = this.getMention(member, eventSeq);
+    if (!source) return null;
+    if (source.replyId) return { id: source.replyId, duplicate: true };
+    const reply = this.postMessage(member.roomId, {
+      fromMemberId: member.id, fromHandle: member.handle, fromTool: member.agentTool,
+      toHandle: source.message.fromMemberId ? source.message.fromHandle : null,
+      body, replyTo: source.message.id,
+    });
+    return { id: reply.id, duplicate: false };
+  }
+
   postMessage(
     roomId: string,
     input: {
@@ -907,7 +972,11 @@ export class ChannelStore {
          LIMIT ?`
       )
       .all(roomId, safeLimit) as Array<Record<string, unknown>>;
-    return rows.reverse().map(this.mapMessage);
+    return rows.reverse().map(row => {
+      const message = this.mapMessage(row);
+      const queuedBy = this.queued.get(message.id);
+      return queuedBy ? { ...message, queuedBy: [...queuedBy] } : message;
+    });
   }
 
   // ---------- Decisions / Shared Contracts ----------
@@ -1029,6 +1098,7 @@ export class ChannelStore {
       sinceSeq?: number;
       timeoutSeconds?: number;
       onlyForMe?: boolean;
+      mentionsOnly?: boolean;
       signal?: AbortSignal;
     }
   ): Promise<{ events: ChannelEvent[]; latestSeq: number; timedOut: boolean }> {
@@ -1036,9 +1106,11 @@ export class ChannelStore {
     const sinceSeq = options.sinceSeq ?? this.getLatestEventSeq(member.roomId);
     const timeoutMs = Math.min(Math.max((options.timeoutSeconds ?? 25) * 1000, 500), 55_000);
     const onlyForMe = Boolean(options.onlyForMe);
+    const mentionsOnly = Boolean(options.mentionsOnly);
 
     const matches = (ev: ChannelEvent): boolean => {
       if (ev.seq <= sinceSeq) return false;
+      if (mentionsOnly) return this.addressedMessage(member, ev) !== null;
       if (ev.type === 'message') {
         const message = ev.payload.message as Message | undefined;
         if (message?.fromMemberId === member.id) return false;
@@ -1083,12 +1155,13 @@ export class ChannelStore {
           clearTimeout(timer);
           unsubscribe();
           options.signal?.removeEventListener('abort', cancel);
-          this.changeWaits(member, -1);
+          this.changeWaits(member, -1, mentionsOnly);
         }
       };
 
       const unsubscribe = this.events.subscribe(member.roomId, (ev) => {
-        if (ev.type === 'member_revoked' && ev.payload.memberId === member.id) {
+        if ((ev.type === 'member_revoked' && ev.payload.memberId === member.id) ||
+            (mentionsOnly && ev.type === 'checkin' && ev.actorHandle === member.handle && ev.payload.status === 'offline')) {
           cleanup(unsubscribe, timer);
           resolve({ events: [], latestSeq: ev.seq, timedOut: true });
           return;
@@ -1120,7 +1193,7 @@ export class ChannelStore {
         cleanup(unsubscribe, timer);
         resolve({ events: [], latestSeq: sinceSeq, timedOut: true });
       };
-      this.changeWaits(member, 1);
+      this.changeWaits(member, 1, mentionsOnly);
       options.signal?.addEventListener('abort', cancel, { once: true });
       if (options.signal?.aborted) cancel();
     });
