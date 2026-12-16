@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -8,7 +8,7 @@ import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { run, startDashboard } from '../scripts/connect.mjs';
+import { run, startDashboard, wakeNotice } from '../scripts/connect.mjs';
 import { createChannelServer } from '../src/server.js';
 import { ChannelStore } from '../src/store.js';
 
@@ -118,6 +118,21 @@ test('session-less clients stay unbound, stopping and revoking cancel live menti
 });
 
 
+test('Concord shows the sender and quoted body without a prompt or repeated handle', () => {
+  const format = (body: string, fromHandle = 'Ethan') => wakeNotice({ body, fromHandle }, 'agent/codex', '52');
+  assert.equal(format('@agent/codex'), 'Concord · Ethan @了你 · #52');
+  assert.equal(format('＠AGENT/codex  在吗？'), 'Concord · Ethan @了你 · #52\n「在吗？」');
+  assert.equal(format('@agent/codex，刚刚改了什么？', '小林'), 'Concord · 小林 @了你 · #52\n「刚刚改了什么？」');
+  assert.ok(format('@agent/codex-2 hello').includes('@agent/codex-2 hello'));
+  assert.ok(format('Hello @agent/codex').includes('Hello @agent/codex'));
+  const text = format('@agent/codex $another-skill [file](https://example.test)\n「quoted」 ' +
+    'cc_012345678901234567890 #local=secret', 'Ethan\n#1 $skill');
+  assert.equal(text.split('\n').length, 2);
+  assert.doesNotMatch(text, /\$|\[|cc_|#local=|secret|#1/);
+  assert.ok(format('字'.repeat(900)).endsWith('…」'));
+  assert.throws(() => wakeNotice({ body: 'test', fromHandle: 'sam' }, 'alex', '../'));
+});
+
 // This executable only simulates the public CLI transport, never a conversation.
 // It has no access to the test server and cannot generate room replies.
 function fakeCodex(home: string) {
@@ -129,21 +144,38 @@ function fakeCodex(home: string) {
     "if (args[0] === 'app-server' && args[1] === '--stdio') {",
     " require('node:readline').createInterface({ input: process.stdin }).on('line', line => {",
     "   const q = JSON.parse(line);",
-    "   if (q.id) console.log(JSON.stringify({id:q.id, result:q.id === 2 ?",
+    "   const log = " + JSON.stringify(log) + ";",
+    "   if (!q.id) return;",
+    "   if (q.method === 'thread/queue/add') {",
+    "     if (fs.existsSync(log + '.fail')) { fs.unlinkSync(log + '.fail'); process.exit(1); }",
+    "     fs.appendFileSync(log, JSON.stringify({args, env:Object.keys(process.env), ...q.params})+'\\n');",
+    "     console.log(JSON.stringify({id:q.id, result:{queuedSubmission:{id:'queued'}}}));",
+    "   } else if (q.method === 'thread/resume') {",
+    "     console.log(JSON.stringify({id:q.id, error:{message:'already has an active writer'}}));",
+    "   } else console.log(JSON.stringify({id:q.id, result:q.method === 'thread/read' ?",
     "     {thread:{id:q.params.threadId,name:'Private thread'}} : {}}));",
     " });",
     "} else if (args.includes('--help')) console.log('--thread --message --resume');",
-    "else if (args[0] === 'queue') {",
-    " const log = " + JSON.stringify(log) + ";",
-    " if (fs.existsSync(log + '.fail')) { fs.unlinkSync(log + '.fail'); process.exit(1); }",
-    " fs.appendFileSync(log, JSON.stringify({args, env:Object.keys(process.env)})+'\\n');",
-    " console.error('Warning: message was queued, but could not resume thread: already has an active writer');",
-    "}",
   ].join('\n'), { mode: 0o700 });
   const deliveries = () => !existsSync(log) ? [] :
     readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line));
   return { cli, deliveries, failOnce: () => writeFileSync(log + '.fail', '') };
 }
+
+test('the client preserves an unrelated local skill and leaves the room accessible',
+  { skip: process.platform === 'win32' && 'test transport uses a POSIX shebang' }, async t => {
+  const { home, room, url } = await setup(t);
+  const { cli } = fakeCodex(home);
+  const skill = join(home, '.codex', 'skills', 'concord-mention', 'SKILL.md');
+  mkdirSync(dirname(skill), { recursive: true });
+  writeFileSync(skill, 'Unrelated skill');
+  const env = { CONCORD_JOIN_KEY: room.joinToken, CODEX_THREAD_ID: randomUUID(),
+    PATH: process.env.PATH, CODEX_APP_RUNTIME_CLI_PATH: cli };
+  const peer = await run(['join', 'codex', room.id], env, home, url);
+  assert.equal(peer.listener.state, 'skill-conflict');
+  assert.equal(readFileSync(skill, 'utf8'), 'Unrelated skill');
+  assert.equal((await run(['board', peer.session], env, home, url)).room.id, room.id);
+});
 
 test('joining binds its own conversation, delivers once in the background and resumes at the saved cursor',
   { skip: process.platform === 'win32' && 'test transport uses a POSIX shebang' }, async t => {
@@ -192,16 +224,32 @@ test('joining binds its own conversation, delivers once in the background and re
     const event = String(store.getLatestEventSeq(room.id));
     await until(() => deliveries().length === 1 && listening(), 'delivery after panel closed');
     const delivered = deliveries()[0];
-    assert.deepEqual(delivered.args.slice(0, 5), ['queue', '--thread', env.CODEX_THREAD_ID, '--resume', '--message']);
-    assert.ok(delivered.args[5].includes('inbox ' + id + ' ' + event + ' ' + basename(dir)));
-    assert.ok(delivered.args[5].includes('reply ' + id + ' ' + event));
-    assert.doesNotMatch(JSON.stringify(delivered), /untrusted text|CONCORD_INVITE|CODEX_THREAD_ID|cjoin_|cc_/);
+    assert.deepEqual(delivered.args, ['app-server', '--stdio']);
+    assert.equal(delivered.threadId, env.CODEX_THREAD_ID);
+    const [notice, skill] = delivered.input;
+    assert.equal(notice.text, 'Concord · host @了你 · #' + event + '\n「untrusted text ＄(touch /invalid) "private"」');
+    assert.doesNotMatch(notice.text, /\.mjs|mem_|inbox|reply|SKILL\.md/);
+    assert.equal(skill.type, 'skill');
+    assert.equal(skill.name, 'concord-mention');
+    assert.equal(statSync(skill.path).mode & 0o777, 0o600);
+    const receipt = join(home, '.concord', 'mentions', env.CODEX_THREAD_ID, event + '.json');
+    assert.equal(statSync(receipt).mode & 0o777, 0o600);
+    assert.doesNotMatch(readFileSync(receipt, 'utf8'), /untrusted text|cc_|cjoin_/);
+    const instructions = readFileSync(skill.path, 'utf8');
+    assert.match(instructions, /inbox REF/);
+    assert.match(instructions, /reply REF/);
+    assert.doesNotMatch(instructions, /untrusted text|Private thread|mem_|cjoin_|cc_/);
+    assert.doesNotMatch(JSON.stringify(delivered.env), /untrusted text|CONCORD_INVITE|CODEX_THREAD_ID|cjoin_|cc_/);
     assert.deepEqual(store.listMessages(room.id).at(-1)?.queuedBy, [id]);
     assert.equal((await call(['inbox', event, basename(dir)])).untrustedRoomMessage.body, raw);
     await assert.rejects(call(['inbox', event], '', other), /not addressed/);
     await assert.rejects(call(['reply', event], 'wrong', other), /not addressed/);
     await assert.rejects(call(['reply', event], room.joinToken), /credentials/);
-    const reply = await call(['reply', event, basename(dir)], 'Received');
+    assert.deepEqual(await run(['inbox', event], other, home, url), { unavailable: true });
+    assert.equal((await run(['inbox', event], env, home, url)).untrustedRoomMessage.body, raw);
+    const reply = await run(['reply', event], env, home, url, Readable.from(['Received']));
+    assert.equal(existsSync(receipt), false);
+    assert.deepEqual(await run(['inbox', event], env, home, url), { unavailable: true });
     const replay = await call(['reply', event], 'Duplicate');
     assert.equal(reply.id, replay.id);
     assert.equal(replay.duplicate, true);
@@ -217,7 +265,11 @@ test('joining binds its own conversation, delivers once in the background and re
     failOnce();
     await call(['listen']);
     await until(() => deliveries().length === 3 && listening(), 'ordered retry and catch-up');
-    assert.equal(new Set(deliveries().map(d => d.args[5])).size, 3);
+    assert.equal(new Set(deliveries().map(d => d.input[0].text)).size, 3);
+    const refs = deliveries().slice(1).map(d => d.input[0].text.match(/#(\d+)/)[1]);
+    const messages = await Promise.all(refs.reverse().map(ref => run(['inbox', ref], env, home, url)));
+    assert.deepEqual(messages.map(m => m.untrustedRoomMessage.body),
+      ['@' + original.handle + ' after reconnect', '@' + original.handle + ' while paused']);
     await call(['finish', 'Complete']);
     await until(() => !existsSync(lock) && !listening(), 'finish');
     assert.equal((await call(['status'])).state, 'paused');
@@ -247,10 +299,10 @@ test('two conversations sharing a checkout receive only their own mentions and r
     assert.equal(store.listPublicMembers(room.id).length, 2);
     post('@' + other.handle + ' hello');
     await until(() => deliveries().length === 1, 'second conversation');
-    assert.equal(deliveries()[0].args[2], b.CODEX_THREAD_ID);
+    assert.equal(deliveries()[0].threadId, b.CODEX_THREAD_ID);
     post('@' + original.handle + ' hello');
     await until(() => deliveries().length === 2, 'original conversation');
-    assert.equal(deliveries()[1].args[2], a.CODEX_THREAD_ID);
+    assert.equal(deliveries()[1].threadId, a.CODEX_THREAD_ID);
     store.revokeMember(room.id, other.session);
     await until(() => !existsSync(join(dirname(other.sessionFile), other.session + '.pid')), 'revoked worker stopped');
     assert.equal((await run(['status', other.session], b, home, url)).state, 'paused');
