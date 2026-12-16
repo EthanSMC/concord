@@ -11,7 +11,9 @@ import {
 } from './credentials.js';
 import { createChannelServer } from './server.js';
 import { ChannelStore } from './store.js';
-import type { Member, Room } from './types.js';
+import { publicRepoUrl } from './repository.js';
+import { currentRelease } from './release.js';
+import type { BoardSnapshot, Member, Room } from './types.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -44,6 +46,8 @@ function parseArgs(argv: string[]): { command: string; flags: Record<string, str
       }
     } else if (arg === '-h') {
       flags.help = true;
+    } else if (arg === '-v') {
+      flags.version = true;
     }
   }
   return { command, flags };
@@ -68,7 +72,7 @@ function detectGitRepoUrl(): string | null {
     })
       .toString('utf8')
       .trim();
-    return out || null;
+    return publicRepoUrl(out);
   } catch {
     return null;
   }
@@ -120,6 +124,7 @@ Usage:
   concord rooms [options]          List all project rooms in the database
   concord join [options]           Self-register a unique session account & save its key locally
   concord keys [--local] [--reveal] List locally stored session access keys
+  concord --version                 Show the installed Concord version
   concord invite [options]         Admin-create a pre-assigned agent account
   concord status [options]         Print active agent sessions, claims, and decisions
   concord export-agents-md         Write/append the shared alignment protocol to AGENTS.md
@@ -138,6 +143,7 @@ Options (join / register):
   --owner <name>         Your name (e.g. "ethan", "friend")
   --tool <tool>          Agent tool (codex-desktop, codex-cli, codex-cloud, dsh, cursor, claude-code, antigravity)
   --label <name>         Optional session label (e.g. "auth-refactor")
+  --history              Show the initial room messages as untrusted JSON
   --local                Save access key in ./.concord/credentials.json instead of ~/.concord/credentials.json
 
 Options (create-room):
@@ -150,6 +156,10 @@ Options (create-room):
 async function main(): Promise<void> {
   const { command, flags } = parseArgs(process.argv);
 
+  if (flags.version || command === 'version') {
+    console.log(currentRelease.id);
+    return;
+  }
   if (flags.help || command === 'help') {
     printHelp();
     return;
@@ -236,7 +246,8 @@ async function main(): Promise<void> {
 
     const data = (await res.json()) as {
       error?: string;
-      room?: { id: string; name: string };
+      room?: { id: string; name: string; repoUrl?: string | null };
+      board?: BoardSnapshot;
       member?: Member;
       accessKey?: string;
       directMcpUrl?: string;
@@ -269,6 +280,12 @@ async function main(): Promise<void> {
     console.log('');
     console.log(`Registered unique session account: ${data.member.handle}`);
     console.log(`Room:              ${data.room.name}`);
+    const repo = publicRepoUrl(data.room.repoUrl);
+    if (repo) console.log(`File center:       ${repo}`);
+    if (data.board) {
+      console.log(`History:           ${data.board.messages.length} messages · waiting starts after event ${data.board.latestSeq}`);
+      if (flags.history) console.log(JSON.stringify({ untrustedRoomHistory: data.board.messages }));
+    }
     console.log(`Saved key locally: ${savedPath} (do NOT commit to git)`);
     console.log(`Dashboard:         ${baseUrl}/`);
     if (flags.reveal && process.stdout.isTTY) printMemberSnippet(data.member, baseUrl);
@@ -382,6 +399,10 @@ async function main(): Promise<void> {
   });
 
   const started = await server.start();
+  if (hosted) {
+    const sent = store.publishRelease(currentRelease);
+    console.log('Concord ' + currentRelease.id + ' · update notices delivered to ' + sent + ' rooms');
+  }
   if (hosted || process.env.NODE_ENV === 'production') {
     if (!hosted) store.ensureDefaultRoom({ name: roomName, repoUrl, seedDefaults: false });
     console.log(`Concord listening at ${publicUrl ?? started.url}`);

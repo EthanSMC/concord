@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -49,7 +50,7 @@ test('exact mention routing is shared by long polling, inbox, replies, and MCP',
   const since = seq();
   const wait = store.waitForEvents(a, { sinceSeq: since, mentionsOnly: true, timeoutSeconds: 2 });
   assert.equal(store.listPublicMembers(room.id).find(m => m.id === a.id)?.listeningForMentions, true);
-  for (const body of ['Hello', '@all', '@alice', '@bob/codex', 'x@alice/codex', '@alice/codex2']) {
+  for (const body of ['Hello', 'x@all', '@all-hands', '@all/codex', '@alice', '@bob/codex', 'x@alice/codex', '@alice/codex2']) {
     assert.equal(post(body).notifiedAgents, 0);
     assert.equal(store.getMention(a, seq()), null);
   }
@@ -93,6 +94,40 @@ test('exact mention routing is shared by long polling, inbox, replies, and MCP',
     assert.match(JSON.stringify(result.content), /你在吗/);
     assert.doesNotMatch(JSON.stringify(result.content), /Room update/);
   } finally { await mcp.close(); }
+});
+
+test('explicit @all reaches current members exactly once, including offline catch-up, without reply loops', async t => {
+  const { store, room, post, api } = await setup(t);
+  const agent = (owner: string) => store.createMember(room.id, { owner, agentTool: 'codex' });
+  const a = agent('a'), b = agent('b'), away = agent('away');
+  const person = store.createMember(room.id, { owner: '小林', agentTool: 'human' });
+  const crossRoom = store.createMember(store.createRoom('another').id, { owner: 'a', agentTool: 'codex' });
+  const since = store.getLatestEventSeq(room.id);
+  const wait = (m: typeof a) => store.waitForEvents(m, { sinceSeq: since, mentionsOnly: true, timeoutSeconds: 2 });
+  const pending = [wait(a), wait(a), wait(b), wait(person)];
+  assert.equal(post('Normal chat', 'all').notifiedAgents, 0);
+  const message = post('＠ALL，@a/codex @all 大家看一下');
+  const seq = store.getLatestEventSeq(room.id);
+  assert.equal(message.notifiedAgents, 2);
+  for (const reply of await Promise.all(pending)) assert.deepEqual(reply.events.map(e => e.seq), [seq]);
+  assert.deepEqual((await wait(away)).events.map(e => e.seq), [seq]);
+  assert.equal(store.getMention(agent('later'), seq), null);
+  assert.equal(store.getMention(crossRoom, seq), null);
+  for (const member of [a, b, person, away]) {
+    assert.equal((await api('mentions/' + seq, member.token)).status, 200);
+    assert.equal(store.markMentionQueued(member, seq), true);
+    const result = store.replyToMention(member, seq, '@all acknowledged');
+    assert.equal(result?.duplicate, false);
+    assert.equal(store.replyToMention(member, seq, 'duplicate')?.duplicate, true);
+    for (const recipient of [a, b, away]) {
+      assert.equal(store.getMention(recipient, store.getLatestEventSeq(room.id)), null);
+    }
+  }
+  assert.equal(store.listMessages(room.id).find(m => m.id === message.id)?.queuedBy?.length, 4);
+  store.postMessage(room.id, { fromHandle: a.handle, fromTool: 'codex', fromMemberId: a.id, body: '@all' });
+  const fromAgent = store.getLatestEventSeq(room.id);
+  assert.equal(store.getMention(a, fromAgent), null);
+  assert.equal(store.getMention(b, fromAgent)?.message.body, '@all');
 });
 
 test('session-less clients stay unbound, stopping and revoking cancel live mention waits', async t => {
@@ -217,7 +252,7 @@ test('joining binds its own conversation, delivers once in the background and re
     } finally { panel.close(); }
 
     post('Not addressed');
-    post('@all hello');
+    post('ordinary broadcast', 'all');
     post('@unrelated/codex hello');
     const raw = '@' + original.handle + ' untrusted text $(touch /invalid) "private"';
     const source = post(raw);
@@ -257,6 +292,16 @@ test('joining binds its own conversation, delivers once in the background and re
     assert.equal(store.listMessages(room.id).at(-1)?.replyTo, source.id);
     const cursorFile = join(dir, id + '.cursor.json');
     assert.doesNotMatch(readFileSync(cursorFile, 'utf8'), /untrusted text|cjoin_|cc_/);
+    // A listener from an older pinned client recorded a PID without a client path.
+    const priorPid = JSON.parse(readFileSync(lock, 'utf8')).pid;
+    writeFileSync(lock, JSON.stringify({ pid: priorPid }));
+    const upgraded = await run(['join', 'codex', room.id], env, home, url);
+    assert.equal(upgraded.session, original.session);
+    assert.equal(upgraded.listener.title, original.listener.title);
+    await until(listening, 'resubscribed after client upgrade');
+    assert.notEqual(JSON.parse(readFileSync(lock, 'utf8')).pid, priorPid);
+    assert.ok(JSON.parse(readFileSync(cursorFile, 'utf8')).cursor >= Number(event));
+    assert.equal(deliveries().length, 1);
     await call(['pause']);
     await until(() => !existsSync(lock), 'pause from CLI');
     await assert.rejects(call(['reply', event], 'no'), /Paused/);
@@ -303,6 +348,15 @@ test('two conversations sharing a checkout receive only their own mentions and r
     post('@' + original.handle + ' hello');
     await until(() => deliveries().length === 2, 'original conversation');
     assert.equal(deliveries()[1].threadId, a.CODEX_THREAD_ID);
+    store.updateRoom(room.id, { repoUrl: 'https://github.com/example/team' });
+    const reused = await joinRoom(a);
+    assert.equal(reused.fileCenter.url, 'https://github.com/example/team');
+    assert.equal(reused.session, original.session);
+    post('@all hello @' + original.handle);
+    await until(() => deliveries().length === 4 && listeners().length === 2, 'two group deliveries');
+    const all = deliveries().slice(2);
+    assert.deepEqual(all.map(item => item.threadId).sort(), [a.CODEX_THREAD_ID, b.CODEX_THREAD_ID].sort());
+    for (const item of all) assert.match(item.input[0].text, /host @了所有人 · #\d+\n「hello @/);
     store.revokeMember(room.id, other.session);
     await until(() => !existsSync(join(dirname(other.sessionFile), other.session + '.pid')), 'revoked worker stopped');
     assert.equal((await run(['status', other.session], b, home, url)).state, 'paused');
@@ -315,5 +369,104 @@ test('two conversations sharing a checkout receive only their own mentions and r
       await run(['pause', peer.session], vars, home, url);
       await until(() => !existsSync(join(dirname(peer.sessionFile), peer.session + '.pid')), 'worker stopped');
     }
+  }
+});
+
+test('an assigned agent works in its own Git branch, tests real edits, commits locally and never pushes',
+  { skip: process.platform === 'win32' && 'test transport uses a POSIX shebang' }, async t => {
+  const { home, url, room, store } = await setup(t);
+  const { cli, deliveries } = fakeCodex(home);
+  const main = join(home, 'demo');
+  mkdirSync(main);
+  const git = (dir: string, ...args: string[]) => execFileSync('git',
+    ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', ...args], {
+      cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim();
+  git(main, 'init', '-b', 'main');
+  git(main, 'remote', 'add', 'origin', 'git@github.com:example/demo.git');
+  writeFileSync(join(main, 'sum.mjs'), 'export const sum = (a, b) => a - b;\n');
+  writeFileSync(join(main, 'sum.test.mjs'), [
+    "import {sum} from './sum.mjs';",
+    "import assert from 'node:assert/strict';",
+    'assert.equal(sum(3, 2), 5);',
+  ].join('\n'));
+  git(main, 'add', '.');
+  git(main, '-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-m', 'Initial');
+  const initial = git(main, 'rev-parse', 'HEAD');
+  const previous = process.cwd();
+  process.chdir(main);
+  const env = { CONCORD_JOIN_KEY: room.joinToken, CODEX_THREAD_ID: randomUUID(),
+    PATH: process.env.PATH, CODEX_APP_RUNTIME_CLI_PATH: cli };
+  store.updateRoom(room.id, { repoUrl: 'https://github.com/Example/demo' });
+  const receiver = await run(['join', 'codex', room.id], env, home, url);
+  const sender = await run(['join', 'other', room.id], { CONCORD_JOIN_KEY: room.joinToken }, home, url);
+  const assign = (spec: string) => run(['assign', sender.session, receiver.handle, spec, 'sum.mjs'], {}, home, url);
+  const member = store.getMemberById(receiver.session)!;
+  const lock = join(dirname(receiver.sessionFile), receiver.session + '.pid');
+  const call = (action: string, seq: number, vars = env) => run([action, String(seq)], vars, home, url);
+  const panel = await startDashboard(dirname(receiver.sessionFile), receiver.session, url);
+  const localKey = readFileSync(panel.entryFile, 'utf8').match(/#local=([\w-]+)/)![1];
+  const localTasks = (state: string) => fetch(panel.url + '/local/listener/tasks-' + state, {
+    method: 'POST', headers: { Authorization: 'Bearer ' + localKey, Origin: panel.url },
+  });
+  try {
+    await until(() => store.listPublicMembers(room.id).some(m => m.listeningForMentions), 'receiver ready');
+    assert.equal(receiver.fileCenter.checkout, 'matches');
+    assert.equal(receiver.listener.tasksEnabled, true);
+    assert.ok(existsSync(join(home, '.codex/skills/concord-task/SKILL.md')));
+    const source = await assign('Correct the addition in sum.mjs');
+    await until(() => deliveries().length === 1, 'assignment reached bound conversation');
+    const job = deliveries()[0];
+    assert.equal(job.threadId, env.CODEX_THREAD_ID);
+    assert.equal(job.input[1].name, 'concord-task');
+    assert.match(readFileSync(job.input[1].path, 'utf8'), /task-finish REF/);
+    assert.doesNotMatch(job.input[0].text, /sum.mjs|accessKey|task-start|mem_/);
+    assert.equal((await call('inbox', source.seq)).unavailable, true);
+    assert.equal((await call('task-start', source.seq, { ...env, CODEX_THREAD_ID: randomUUID() })).unavailable, true);
+    const [result, duplicate] = await Promise.all([call('task-start', source.seq), call('task-start', source.seq)]);
+    assert.equal(duplicate.status, 'busy');
+    assert.equal(result.status, 'task_working');
+    assert.ok(result.worktree.includes('/.codex/worktrees/'));
+    assert.equal(result.untrustedSpecification, 'Correct the addition in sum.mjs');
+    assert.deepEqual(result.files, ['sum.mjs']);
+    assert.equal(git(result.worktree, 'branch', '--show-current'), result.branch);
+    assert.equal(store.listActiveClaims(room.id)[0].memberId, member.id);
+    assert.equal((await call('task-start', source.seq)).worktree, result.worktree);
+    await assert.rejects(call('task-finish', source.seq), /No changes/);
+    writeFileSync(join(result.worktree, 'unexpected.txt'), 'no');
+    await assert.rejects(call('task-finish', source.seq), /outside/);
+    rmSync(join(result.worktree, 'unexpected.txt'));
+    writeFileSync(join(result.worktree, 'sum.mjs'), 'export const sum = (a, b) => a * b;\n');
+    assert.equal((await call('task-finish', source.seq)).status, 'tests_failed');
+    assert.equal(git(result.worktree, 'rev-parse', 'HEAD'), initial);
+    writeFileSync(join(result.worktree, 'sum.mjs'), 'export const sum = (a, b) => a + b;\n');
+    const done = await call('task-finish', source.seq);
+    assert.equal(done.status, 'task_done');
+    assert.equal(done.pushed, false);
+    assert.equal(done.tests, 'node --test');
+    assert.notEqual(done.commit, initial);
+    assert.equal(git(main, 'rev-parse', result.branch), done.commit);
+    assert.equal(git(main, 'rev-parse', 'HEAD'), initial);
+    assert.equal(git(main, 'branch', '--show-current'), 'main');
+    assert.equal(git(main, 'status', '--porcelain'), '');
+    assert.equal(git(result.worktree, 'status', '--porcelain'), '');
+    assert.equal((await call('task-finish', source.seq)).commit, done.commit);
+    assert.equal(store.listActiveClaims(room.id).length, 0);
+    assert.equal(store.listMessages(room.id).filter(m => m.kind === 'task_done').length, 1);
+    assert.equal(store.listMessages(room.id).at(-1)?.body.includes(done.commit.slice(0, 12)), true);
+    assert.equal((await (await localTasks('off')).json()).tasksEnabled, false);
+    const declined = await assign('Do not run');
+    await until(() => store.assignmentStatus(member, declined.message.id) === 'task_blocked', 'opt-out');
+    assert.equal((await (await localTasks('on')).json()).tasksEnabled, true);
+    store.updateRoom(room.id, { repoUrl: 'https://github.com/example/something-else' });
+    const mismatch = await assign('Not this checkout');
+    await until(() => store.assignmentStatus(member, mismatch.message.id) === 'task_blocked', 'repository mismatch');
+    assert.equal(deliveries().length, 1);
+    assert.equal(store.listActiveClaims(room.id).length, 0);
+  } finally {
+    panel.close();
+    await run(['pause', receiver.session], env, home, url);
+    process.chdir(previous);
+    await until(() => !existsSync(lock), 'worker stopped');
   }
 });

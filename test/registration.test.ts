@@ -47,7 +47,8 @@ describe('Self-registration, per-session key isolation, cloud REST & multi-proje
 
   it('gives each self-registering session a unique account & strictly enforces per-session keys', async () => {
     store = new ChannelStore(':memory:');
-    const { room } = store.ensureDefaultRoom({ name: 'alpha-repo', seedDefaults: false });
+    const repo = 'https://github.com/team/alpha-repo';
+    const { room } = store.ensureDefaultRoom({ name: 'alpha-repo', repoUrl: repo, seedDefaults: false });
     server = createChannelServer({ store, port: 0 });
     const { url } = await server.start();
 
@@ -74,6 +75,8 @@ describe('Self-registration, per-session key isolation, cloud REST & multi-proje
     assert.equal(reg1.isError, undefined);
     const text1 = (reg1.content as Array<{ type: string; text: string }>)[0].text;
     const key1 = extractAccessKey(text1);
+    assert.ok(text1.includes('Project repository: ' + repo));
+    assert.ok(text1.includes(repo + '/pulls'));
     assert.match(text1, /handle: ethan\/codex-desktop\b/);
 
     // Session 2 registers with same owner & tool -> MUST get a distinct unique account & key!
@@ -120,6 +123,20 @@ describe('Self-registration, per-session key isolation, cloud REST & multi-proje
 
     // Direct session connection (/mcp/t/<key1>) CANNOT spoof Session 2 by passing key2
     const directSession1 = await connectMcp(`${url}/mcp/t/${key1}`);
+    store.updateRoom(room.id, { repoUrl: 'git@github.com:team/new-repo.git' });
+    for (const name of ['channel_board', 'channel_checkin']) {
+      const board = await directSession1.callTool({ name, arguments: name === 'channel_checkin' ? { task: 'Review' } : {} });
+      assert.equal(board.isError, undefined);
+      const summary = (board.content as Array<{ text: string }>)[0].text;
+      assert.ok(summary.includes('Project repository: https://github.com/team/new-repo'));
+      assert.ok(!summary.includes(repo));
+    }
+    const resource = await directSession1.readResource({ uri: 'concord://board' });
+    assert.equal(JSON.parse(resource.contents[0].text as string).room.repoUrl, 'https://github.com/team/new-repo');
+    store.updateRoom(room.id, { repoUrl: 'https://secret@github.com/team/new-repo' });
+    const unsafe = await directSession1.callTool({ name: 'channel_board', arguments: {} });
+    assert.match(JSON.stringify(unsafe), /Project repository: not linked/);
+    assert.doesNotMatch(JSON.stringify(unsafe), /secret@github/);
     const spoofAttempt = await directSession1.callTool({
       name: 'channel_post',
       arguments: {
@@ -164,6 +181,35 @@ describe('Self-registration, per-session key isolation, cloud REST & multi-proje
     assert.equal(updatedS1.status, 'offline');
   });
 
+  it('serves history on MCP registration and paginates without replaying earlier mentions', async () => {
+    store = new ChannelStore(':memory:');
+    const room = store.createRoom('onboarding');
+    for (let i = 1; i <= 64; i++) {
+      store.postMessage(room.id, { fromHandle: 'host', fromTool: 'human', body: '@all history-' + i + '.' });
+    }
+    server = createChannelServer({ store, port: 0 });
+    const { url } = await server.start();
+    const client = await connectMcp(url + '/mcp/join/' + room.joinToken);
+    const register = await client.callTool({ name: 'channel_register', arguments: { owner: 'alex', agent_tool: 'codex' } });
+    const summary = (register.content as Array<{ text: string }>)[0].text;
+    assert.match(summary, /Recent Messages \(60\)/);
+    assert.match(summary, /history-64\./);
+    assert.doesNotMatch(summary, /history-1\./);
+    const before = Number(summary.match(/channel_board\(before_message_seq=(\d+)\)/)?.[1]);
+    const key = extractAccessKey(summary);
+    const older = await client.callTool({ name: 'channel_board', arguments: { before_message_seq: before, access_key: key } });
+    const history = (older.content as Array<{ text: string }>)[0].text;
+    assert.match(history, /Recent Messages \(4\)/);
+    assert.match(history, /history-1\./);
+    assert.doesNotMatch(history, /history-5\./);
+    const since = Number(summary.match(/Start waiting after event (\d+)/)?.[1]);
+    store.postMessage(room.id, { fromHandle: 'host', fromTool: 'human', body: '@all new ping' });
+    const fresh = await client.callTool({ name: 'channel_wait',
+      arguments: { since_seq: since, mentions_only: true, timeout_seconds: 1, access_key: key } });
+    assert.match(JSON.stringify(fresh.content), /new ping/);
+    assert.doesNotMatch(JSON.stringify(fresh.content), /history-/);
+  });
+
   it('supports Cloud Agent REST fallback and multi-project room isolation', async () => {
     store = new ChannelStore(':memory:');
     const { room: roomA } = store.ensureDefaultRoom({
@@ -196,6 +242,7 @@ describe('Self-registration, per-session key isolation, cloud REST & multi-proje
     assert.equal(invitePreview.status, 200);
     const inviteData = (await invitePreview.json()) as { room: { name: string; repoUrl: string } };
     assert.equal(inviteData.room.name, 'project-a');
+    assert.equal(inviteData.room.repoUrl, roomA.repoUrl);
 
     // Cloud Agent 1 registers into Room A via REST
     const regCloud1 = await fetch(`${url}/api/register`, {

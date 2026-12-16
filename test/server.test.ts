@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { ChannelStore } from '../src/store.js';
+import { currentRelease } from '../src/release.js';
 import { createChannelServer, type ChannelServerHandle } from '../src/server.js';
 
 describe('End-to-end Streamable HTTP MCP (Codex <-> DSH) & Dashboard API', () => {
@@ -58,10 +59,12 @@ describe('End-to-end Streamable HTTP MCP (Codex <-> DSH) & Dashboard API', () =>
       Authorization: `Bearer ${dshMember.token}`,
     });
 
-    // Verify both agents see all 8 coordination tools (including channel_register)
+    // Verify the coordination tools exposed to agents.
     const codexTools = await codex.listTools();
+    assert.equal(codex.getServerVersion()?.version, currentRelease.id);
     const toolNames = codexTools.tools.map((t) => t.name).sort();
     assert.deepEqual(toolNames, [
+      'channel_assign',
       'channel_board',
       'channel_checkin',
       'channel_claim',

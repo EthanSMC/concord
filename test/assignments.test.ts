@@ -1,0 +1,131 @@
+import { test, type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { assignTask, assignedTask, updateTask } from '../src/assignments.js';
+import { createChannelServer } from '../src/server.js';
+import { ChannelStore } from '../src/store.js';
+
+function fixture(t: TestContext) {
+  const store = new ChannelStore(':memory:', undefined, true);
+  const room = store.createRoom('Project', 'https://github.com/example/project');
+  const sender = store.createMember(room.id, { owner: 'Alex', agentTool: 'codex' });
+  const receiver = store.createMember(room.id, { owner: 'Li', agentTool: 'codex' });
+  const human = store.createMember(room.id, { owner: 'Sam', agentTool: 'human' });
+  const other = store.createMember(store.createRoom('Other').id, { owner: 'Li', agentTool: 'codex' });
+  const spec = { to: receiver.handle, task: 'Test the input field', files: ['ui/chat.ts'] };
+  t.after(() => store.close());
+  return { store, room, sender, receiver, human, other, spec };
+}
+
+test('only a typed assignment to one other agent with explicit files can enter the work queue', async t => {
+  const { store, room, sender, receiver, human, other, spec } = fixture(t);
+  assert.throws(() => assignTask(store, human, spec), /agent session/);
+  for (const to of [sender.handle, 'all', '@all', human.handle, 'no-such-person']) {
+    assert.throws(() => assignTask(store, sender, { ...spec, to }), /one other agent/);
+  }
+  for (const files of [[], ['../file'], ['/home/file'], ['a/../test'], ['.git/config'], ['.env.local'],
+    ['.codex/hooks'], ['a/.npmrc'], ['-a'], ['pkg/'], ['src/**'], ['a\\b'], ['a\nb'], [1], Array(33).fill('x')]) {
+    assert.throws(() => assignTask(store, sender, { ...spec, files }), /filenames/);
+  }
+  store.updateRoom(room.id, { repoUrl: null });
+  assert.throws(() => assignTask(store, sender, spec), /GitHub/);
+  store.updateRoom(room.id, { repoUrl: 'https://github.com/example/project' });
+  const before = store.getLatestEventSeq(room.id);
+  const { seq } = assignTask(store, sender, { ...spec, task: '@all do this', files: [...spec.files, ...spec.files] });
+  const task = assignedTask(store, receiver, seq)!;
+  assert.deepEqual(task.message.relatedScopes, spec.files);
+  assert.equal(task.valid, true);
+  assert.equal(task.status, 'pending');
+  for (const member of [human, sender, other]) assert.equal(assignedTask(store, member, seq), null);
+  for (const member of [sender, receiver, human]) assert.equal(store.getMention(member, seq), null);
+  const opts = { sinceSeq: before, mentionsOnly: true, timeoutSeconds: 0.5 };
+  const batch = await store.waitForEvents(receiver, { ...opts, includeAssignments: true });
+  assert.deepEqual(batch.events.map(e => e.seq), [seq]);
+  const signal = new AbortController();
+  const legacy = store.waitForEvents(receiver, { ...opts, signal: signal.signal });
+  signal.abort();
+  assert.deepEqual((await legacy).events, []);
+  store.revokeMember(room.id, sender.id);
+  assert.equal(assignedTask(store, receiver, seq)!.valid, false);
+  assert.throws(() => updateTask(store, receiver, seq, { action: 'start' }), /no longer valid/);
+  assert.deepEqual(store.listActiveClaims(room.id), []);
+});
+
+test('assignment state follows active file claims and never releases unrelated work', t => {
+  const { store, room, sender, receiver, spec } = fixture(t);
+  const own = store.claimScopes(receiver, { scopes: ['ui/**', 'docs'], intent: 'original work' }).granted;
+  const start = { action: 'start' }, finish = { action: 'finish', commit: 'f'.repeat(40) };
+  const conflict = assignTask(store, sender, spec);
+  assert.equal(updateTask(store, receiver, conflict.seq, start)?.status, 'task_blocked');
+  assert.equal(updateTask(store, receiver, conflict.seq, finish)?.status, 'task_blocked');
+  assert.deepEqual(store.listActiveClaims(room.id), own);
+  store.releaseScopes(receiver, { scopes: ['ui/**'] });
+  store.claimScopes(sender, { scopes: ['ui/chat.ts'], intent: 'already doing this' });
+  const busy = assignTask(store, sender, spec);
+  assert.equal(updateTask(store, receiver, busy.seq, start)?.status, 'task_blocked');
+  store.releaseScopes(sender, { all: true });
+  const job = assignTask(store, sender, { ...spec, task: 'a'.repeat(179) + ' b', files: ['a.ts', 'b.ts'] });
+  assert.throws(() => updateTask(store, receiver, job.seq, finish), /tested local commit/);
+  assert.equal(updateTask(store, receiver, job.seq, start)?.status, 'task_working');
+  updateTask(store, receiver, job.seq, start);
+  assert.equal(store.listMessages(room.id).filter(m => m.kind === 'task_working').length, 1);
+  assert.equal(assignedTask(store, receiver, job.seq)?.claims.length, 2);
+  store.releaseScopes(receiver, { scopes: ['a.ts'] });
+  assert.throws(() => updateTask(store, receiver, job.seq, finish), /tested local commit/);
+  updateTask(store, receiver, job.seq, { action: 'block', reason: 'review' });
+  assert.deepEqual(store.listActiveClaims(room.id).map(c => c.scope), ['docs']);
+  const rebound = assignTask(store, sender, spec);
+  store.updateRoom(room.id, { repoUrl: 'https://github.com/example/another' });
+  assert.throws(() => updateTask(store, receiver, rebound.seq, start), /no longer valid/);
+});
+
+test('MCP assignments use the same authenticated state as REST and chat cannot spoof them', async t => {
+  const { store, room, sender, receiver, other, human, spec } = fixture(t);
+  const server = createChannelServer({ store, port: 0 });
+  const { url } = await server.start();
+  const client = new Client({ name: 'sender', version: '1' });
+  const auth = (token: string) => ({ Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' });
+  const call = (path: string, token: string, body?: object) => fetch(url + '/api/' + path, {
+    method: body ? 'POST' : 'GET', headers: auth(token), body: body && JSON.stringify(body),
+  });
+  try {
+    await client.connect(new StreamableHTTPClientTransport(new URL(url + '/mcp'), {
+      requestInit: { headers: auth(sender.token) },
+    }));
+    for (const token of [human.token, room.adminToken]) {
+      assert.equal((await call('agent/assign', token, spec)).status, 403);
+    }
+    const fake = await call('messages', sender.token, {
+      body: 'Please review', kind: 'assignment', assignment: { recipient: receiver.id }, toHandle: receiver.handle,
+    });
+    assert.equal((await fake.json()).message.kind, 'update');
+    assert.equal(assignedTask(store, receiver, store.getLatestEventSeq(room.id)), null);
+    const reply = await client.callTool({ name: 'channel_assign', arguments: spec });
+    const seq = store.getLatestEventSeq(room.id);
+    assert.ok(!reply.isError && JSON.stringify(reply.content).includes('Assigned #' + seq));
+    const path = 'agent/tasks/' + seq;
+    for (const token of [sender.token, other.token]) {
+      assert.equal((await call(path, token)).status, 404);
+      assert.equal((await call(path, token, { action: 'start' })).status, 404);
+    }
+    const result = await call(path, receiver.token);
+    assert.equal(result.status, 200);
+    const snapshot = await result.text();
+    assert.doesNotMatch(snapshot, /(?:cadm|cjoin|cc)_[\w-]{12,}/);
+    assert.equal(JSON.parse(snapshot).message.body, spec.task);
+    assert.equal((await call(path, receiver.token, { action: 'start' })).status, 200);
+    assert.equal((await call(path, receiver.token, { action: 'finish', commit: 'bad' })).status, 400);
+    const finish = { action: 'finish', commit: 'f'.repeat(40) };
+    for (let i = 0; i < 2; i++) {
+      assert.equal((await (await call(path, receiver.token, finish)).json()).status, 'task_done');
+    }
+    assert.equal(store.listMessages(room.id).filter(m => m.kind === 'task_done').length, 1);
+    assert.equal(store.listActiveClaims(room.id).length, 0);
+    const summary = await client.callTool({ name: 'channel_board', arguments: {} });
+    assert.match(JSON.stringify(summary.content), /ffffffffffff/);
+  } finally {
+    await client.close();
+    await server.stop();
+  }
+});

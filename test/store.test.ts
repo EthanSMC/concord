@@ -1,5 +1,8 @@
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { ChannelStore } from '../src/store.js';
 
 describe('ChannelStore coordination engine', () => {
@@ -7,6 +10,49 @@ describe('ChannelStore coordination engine', () => {
 
   afterEach(() => {
     store?.close();
+  });
+
+  it('keeps release delivery idempotent across actual database restarts', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'concord-update-'));
+    const file = join(dir, 'room.db');
+    const release = { id: 'restart', notes: ['One notice'] };
+    const first = new ChannelStore(file, undefined, true);
+    const room = first.createRoom('First');
+    try {
+      assert.equal(first.publishRelease(release), 1);
+    } finally { first.close(); }
+    const second = new ChannelStore(file, undefined, true);
+    try {
+      assert.equal(second.publishRelease(release), 0);
+      assert.equal(second.listMessages(room.id).length, 1);
+    } finally {
+      second.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('delivers one update per existing room per release without creating mention work', () => {
+    store = new ChannelStore(':memory:');
+    const a = store.createRoom('first');
+    const b = store.createRoom('second');
+    store.updateRoom(b.id, { allowSelfRegister: false });
+    const agent = store.createMember(a.id, { owner: 'dev', agentTool: 'codex' });
+    const release = { id: '1', notes: ['Changes for @all and @dev/codex'] };
+    assert.equal(store.publishRelease(release), 2);
+    const c = store.createRoom('later');
+    assert.equal(store.publishRelease(release), 0);
+    assert.equal(store.listMessages(c.id).length, 0);
+    for (const room of [a, b]) {
+      const messages = store.listMessages(room.id);
+      assert.equal(messages.length, 1);
+      assert.equal(messages[0].kind, 'system');
+      assert.equal(messages[0].fromTool, 'concord');
+      assert.match(messages[0].body, /Changes for @all/);
+    }
+    assert.equal(store.getMention(agent, store.getLatestEventSeq(a.id)), null);
+    assert.equal(store.publishRelease({ id: '2', notes: ['More changes'] }), 3);
+    assert.equal(store.listMessages(b.id).length, 2);
+    assert.equal(store.listMessages(c.id).length, 1);
   });
 
   it('bootstraps default room with codex and dsh members', () => {

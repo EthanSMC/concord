@@ -5,6 +5,9 @@ import { fileURLToPath } from 'node:url';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { hostedLimiter, InputError } from './hosted.js';
 import { inviteGuide, inviteHtml, inviteText } from './invite.js';
+import { publicRepoUrl } from './repository.js';
+import { assignTask, assignedTask, updateTask } from './assignments.js';
+import { currentRelease } from './release.js';
 import { createConcordMcpServer, type McpAuthContext } from './mcp.js';
 import type { ChannelStore } from './store.js';
 import type { DecisionStatus, Member, MessageKind, PresenceStatus, Room } from './types.js';
@@ -48,6 +51,10 @@ function sendJson(res: ServerResponse, status: number, data: unknown): void {
     'Content-Length': Buffer.byteLength(payload),
   });
   res.end(payload);
+}
+
+function invalidRepository(value: unknown): boolean {
+  return value != null && (typeof value !== 'string' || value.length > 512 || (!!value.trim() && !publicRepoUrl(value)));
 }
 
 async function readJsonBody(req: IncomingMessage, maxBytes = 32 * 1024): Promise<unknown> {
@@ -276,7 +283,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
       }
       // Health check
       if (req.method === 'GET' && pathname === '/health') {
-        sendJson(res, 200, { ok: true, service: 'concord' });
+        sendJson(res, 200, { ok: true, service: 'concord', version: currentRelease.id });
         return;
       }
 
@@ -344,7 +351,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           room: {
             id: room.id,
             name: room.name,
-            repoUrl: room.repoUrl,
+            repoUrl: publicRepoUrl(room.repoUrl),
             allowSelfRegister: room.allowSelfRegister,
           },
           activeSessionsCount: members.filter((m) => m.status !== 'offline').length,
@@ -399,12 +406,12 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             task: body.task,
           });
           const baseUrl = deriveBaseUrl(req, defaultPublicUrl);
-          const board = store.getBoardSnapshot(room.id, { messageLimit: 15, decisionLimit: 10 });
+          const board = store.joinSnapshot(room.id);
           sendJson(res, 201, {
             room: {
               id: room.id,
               name: room.name,
-              repoUrl: room.repoUrl,
+              repoUrl: publicRepoUrl(room.repoUrl),
             },
             member,
             accessKey: member.token,
@@ -427,12 +434,11 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           return;
         }
         const body = (await readJsonBody(req)) as { name?: string; repoUrl?: string | null } | undefined;
-        if (typeof body?.name !== 'string' || !body.name.trim() || body.name.length > 100 ||
-            (body.repoUrl != null && (typeof body.repoUrl !== 'string' || body.repoUrl.length > 512))) {
+        if (typeof body?.name !== 'string' || !body.name.trim() || body.name.length > 100 || invalidRepository(body.repoUrl)) {
           sendJson(res, 400, { error: 'Provide a room name (1–100 characters) and optional repository URL.' });
           return;
         }
-        sendJson(res, 201, { room: store.createRoom(body.name, body.repoUrl ?? null) });
+        sendJson(res, 201, { room: store.createRoom(body.name, publicRepoUrl(body.repoUrl)) });
         return;
       }
 
@@ -445,6 +451,33 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         }
 
         // ---------- Cloud / Headless Agent REST Endpoints (strictly member's own access key) ----------
+
+        if (req.method === 'POST' && pathname === '/api/agent/assign') {
+          if (auth.role !== 'member' || auth.member.agentTool === 'human') {
+            sendJson(res, 403, { error: 'An agent session is required.' });
+            return;
+          }
+          const body = (await readJsonBody(req)) as Parameters<typeof assignTask>[2] | undefined;
+          sendJson(res, 201, assignTask(store, auth.member, body ?? {}));
+          return;
+        }
+
+        const taskRoute = pathname.match(/^\/api\/agent\/tasks\/([1-9]\d*)$/);
+        if (taskRoute && (req.method === 'GET' || req.method === 'POST')) {
+          if (auth.role !== 'member' || auth.member.agentTool === 'human') {
+            sendJson(res, 403, { error: 'An agent session is required.' });
+            return;
+          }
+          const seq = Number(taskRoute[1]);
+          if (!Number.isSafeInteger(seq)) {
+            sendJson(res, 400, { error: 'Invalid task reference.' });
+            return;
+          }
+          const result = req.method === 'GET' ? assignedTask(store, auth.member, seq)
+            : updateTask(store, auth.member, seq, (await readJsonBody(req) ?? {}) as Parameters<typeof updateTask>[3]);
+          sendJson(res, result ? 200 : 404, result ?? { error: 'Task not found.' });
+          return;
+        }
 
         if (req.method === 'POST' && pathname === '/api/agent/checkin') {
           if (auth.role !== 'member') {
@@ -580,6 +613,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             timeoutSeconds: timeoutRaw !== null ? Number.parseInt(timeoutRaw, 10) : 25,
             onlyForMe,
             mentionsOnly,
+            includeAssignments: reqUrl.searchParams.get('include_assignments') === 'true',
             signal: controller.signal,
           });
           if (!res.destroyed) sendJson(res, 200, mentionsOnly ? { ...resWait, mentionsOnly } : resWait);
@@ -598,13 +632,20 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           return;
         }
 
+        // Older chat is private to members and admins, just like the board.
+        if (req.method === 'GET' && pathname === '/api/messages') {
+          const raw = reqUrl.searchParams.get('before');
+          if (raw !== null && (!/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(Number(raw)))) {
+            sendJson(res, 400, { error: 'Expected a positive message sequence.' });
+            return;
+          }
+          sendJson(res, 200, store.messagePage(auth.room.id, 60, raw ? Number(raw) : undefined));
+          return;
+        }
+
         // GET /api/board
         if (req.method === 'GET' && pathname === '/api/board') {
-          const snap = store.getBoardSnapshot(auth.room.id, {
-            messageLimit: 60,
-            decisionLimit: 30,
-            eventLimit: 40,
-          })!;
+          const snap = store.joinSnapshot(auth.room.id);
 
           sendJson(res, 200, {
             role: auth.role,
@@ -626,6 +667,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             'Cache-Control': 'no-cache, no-transform',
             Connection: 'keep-alive',
             'X-Accel-Buffering': 'no',
+            'X-Concord-Seq': String(store.getLatestEventSeq(auth.room.id)),
           });
           res.write(`: connected\n\n`);
           activeSseResponses.add(res);
@@ -688,14 +730,14 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             | { name?: string; repoUrl?: string | null; allowSelfRegister?: boolean }
             | undefined;
           if ((body?.name !== undefined && (typeof body.name !== 'string' || body.name.length > 100)) ||
-              (body?.repoUrl != null && (typeof body.repoUrl !== 'string' || body.repoUrl.length > 512)) ||
+              invalidRepository(body?.repoUrl) ||
               (body?.allowSelfRegister !== undefined && typeof body.allowSelfRegister !== 'boolean')) {
             sendJson(res, 400, { error: 'Invalid room settings' });
             return;
           }
           const updated = store.updateRoom(auth.room.id, {
             name: body?.name,
-            repoUrl: body?.repoUrl,
+            repoUrl: body?.repoUrl === undefined ? undefined : publicRepoUrl(body.repoUrl),
             allowSelfRegister: body?.allowSelfRegister,
           });
           sendJson(res, 200, { room: updated });

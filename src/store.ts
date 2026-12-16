@@ -5,6 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { ChannelEventBus } from './events.js';
+import { publicRepoUrl } from './repository.js';
+import { currentRelease } from './release.js';
 import { describeOverlap, normalizeScope, scopesOverlap } from './scope.js';
 import type {
   BoardSnapshot,
@@ -215,6 +217,11 @@ export class ChannelStore {
 
       CREATE INDEX IF NOT EXISTS idx_events_room_seq
         ON events (room_id, seq);
+
+      CREATE TABLE IF NOT EXISTS published_releases (
+        id TEXT PRIMARY KEY,
+        published_at TEXT NOT NULL
+      );
     `);
 
     // Migrate older SQLite databases created before join_token / allow_self_register
@@ -354,6 +361,9 @@ export class ChannelStore {
     this.db
       .prepare(`UPDATE rooms SET name = ?, repo_url = ?, allow_self_register = ? WHERE id = ?`)
       .run(nextName, nextRepo, nextAllow ? 1 : 0, roomId);
+    if (nextRepo !== current.repoUrl) {
+      this.recordEvent(roomId, 'room_updated', 'admin', null, 'Updated the project repository', {});
+    }
     return { ...current, name: nextName, repoUrl: nextRepo, allowSelfRegister: nextAllow };
   }
 
@@ -824,14 +834,51 @@ export class ChannelStore {
 
   // ---------- Messages ----------
 
+  // Run once the hosted service binds its port. Persist the marker and all
+  // deliveries atomically, including a release with no existing rooms.
+  publishRelease(release: { id: string; notes: string[] }): number {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const applied = this.db.prepare('INSERT OR IGNORE INTO published_releases (id, published_at) VALUES (?, ?)')
+        .run(release.id, nowIso());
+      let sent = 0;
+      if (applied.changes) {
+        const body = ['Concord 更新 · ' + release.id, ...release.notes.map(line => '• ' + line)].join('\n');
+        for (const room of this.db.prepare('SELECT id FROM rooms').all()) {
+          this.postMessage(String(room.id), {
+            fromHandle: 'Concord', fromTool: 'concord', kind: 'system', toHandle: 'all', body,
+          });
+          sent++;
+        }
+      }
+      this.db.exec('COMMIT');
+      return sent;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  assignmentStatus(member: Member, sourceId: string) {
+    const row = this.db.prepare(
+      "SELECT kind FROM messages WHERE room_id = ? AND from_member_id = ? AND reply_to = ? " +
+      "AND kind IN ('task_working', 'task_blocked', 'task_done') ORDER BY seq DESC LIMIT 1"
+    ).get(member.roomId, member.id, sourceId);
+    return row ? String(row.kind) : 'pending';
+  }
+
   // Use the addressees captured at send time, including secondary mentions.
-  // A reply, a broadcast and a message from this same member never start a turn.
+  // Replies, ordinary broadcasts and self-mentions never start a turn.
   private addressedMessage(member: Member, ev: ChannelEvent): Message | null {
     if (ev.roomId !== member.roomId || ev.type !== 'message') return null;
     const msg = ev.payload.message as Message | undefined;
-    if (!msg || msg.fromMemberId === member.id || msg.replyTo) return null;
+    if (!msg || msg.kind === 'assignment' || msg.fromMemberId === member.id || msg.replyTo) return null;
+    // "all" is also the default destination of ordinary chat. Only an explicit
+    // @all snapshots the room membership. Late joiners cannot replay old pings.
+    const everyone = ev.payload.mentionAllMemberIds;
+    if (Array.isArray(everyone)) return everyone.includes(member.id) ? msg : null;
     const mentions = Array.isArray(ev.payload.mentions) ? ev.payload.mentions : [];
-    return ev.targetHandle === member.handle || mentions.includes(member.handle) ? msg : null;
+    return member.handle !== 'all' && (ev.targetHandle === member.handle || mentions.includes(member.handle)) ? msg : null;
   }
 
   getMention(member: Member, eventSeq: number) {
@@ -885,6 +932,7 @@ export class ChannelStore {
       body: string;
       replyTo?: string | null;
       relatedScopes?: string[];
+      assignment?: { recipient: string; repoUrl: string };
     }
   ): Message & { notifiedAgents: number } {
     if (input.fromMemberId) {
@@ -896,11 +944,16 @@ export class ChannelStore {
     // Keep the first addressee in the legacy field, route all exact mentions in
     // the event payload. Do not match email addresses or partial handles.
     const mentions = new Set<string>();
-    if (/[@＠]/.test(body)) {
-      const known = new Set(this.listPublicMembers(roomId).map(m => m.handle));
+    let mentionAllMemberIds: string[] | undefined;
+    if (!input.assignment && kind !== 'system' && /[@＠]/.test(body)) {
+      const members = this.listPublicMembers(roomId);
+      const known = new Set(members.map(m => m.handle));
       for (const match of body.matchAll(/(?:^|[^a-zA-Z0-9._%+/@＠-])[@＠]([\p{L}\p{M}\p{N}._/-]+)/gu)) {
         const name = match[1].normalize('NFC').toLowerCase().replace(/\.+$/, '');
         if (name === 'all' || known.has(name)) mentions.add(name);
+      }
+      if (mentions.has('all') && !input.replyTo) {
+        mentionAllMemberIds = members.filter(m => m.id !== input.fromMemberId).map(m => m.id);
       }
     }
     const explicit = input.toHandle?.trim();
@@ -953,7 +1006,8 @@ export class ChannelStore {
       input.fromHandle,
       toHandle,
       `[${kind}] ${input.fromHandle}${targetLabel}: ${snippet}`,
-      { message: msg, mentions: [...mentions] }
+      { message: msg, mentions: [...mentions], ...(mentionAllMemberIds && { mentionAllMemberIds }),
+        ...(input.assignment && { assignment: input.assignment }) }
     );
 
     // The event bus dispatches synchronously. Count the live waits this message
@@ -962,21 +1016,30 @@ export class ChannelStore {
   }
 
   listMessages(roomId: string, limit = 30): Message[] {
+    return this.messagePage(roomId, limit).messages;
+  }
+
+  // Read by immutable message sequence. Other rooms and concurrent new posts
+  // cannot shift the boundary between pages.
+  messagePage(roomId: string, limit = 60, before = Number.MAX_SAFE_INTEGER) {
     const safeLimit = Math.min(Math.max(limit, 1), 200);
     const rows = this.db
       .prepare(
         `SELECT seq, id, room_id, from_member_id, from_handle, from_tool, to_handle, kind, body, reply_to, related_scopes_json, created_at
          FROM messages
-         WHERE room_id = ?
+         WHERE room_id = ? AND seq < ?
          ORDER BY seq DESC
          LIMIT ?`
       )
-      .all(roomId, safeLimit) as Array<Record<string, unknown>>;
-    return rows.reverse().map(row => {
+      .all(roomId, before, safeLimit + 1) as Array<Record<string, unknown>>;
+    const more = rows.length > safeLimit;
+    if (more) rows.pop();
+    const messages = rows.reverse().map(row => {
       const message = this.mapMessage(row);
       const queuedBy = this.queued.get(message.id);
       return queuedBy ? { ...message, queuedBy: [...queuedBy] } : message;
     });
+    return { messages, historyBefore: more ? messages[0].seq : null };
   }
 
   // ---------- Decisions / Shared Contracts ----------
@@ -1099,6 +1162,7 @@ export class ChannelStore {
       timeoutSeconds?: number;
       onlyForMe?: boolean;
       mentionsOnly?: boolean;
+      includeAssignments?: boolean;
       signal?: AbortSignal;
     }
   ): Promise<{ events: ChannelEvent[]; latestSeq: number; timedOut: boolean }> {
@@ -1110,7 +1174,11 @@ export class ChannelStore {
 
     const matches = (ev: ChannelEvent): boolean => {
       if (ev.seq <= sinceSeq) return false;
-      if (mentionsOnly) return this.addressedMessage(member, ev) !== null;
+      if (mentionsOnly) {
+        const request = ev.payload.assignment as { recipient?: string } | undefined;
+        if (options.includeAssignments && ev.type === 'message' && request?.recipient === member.id) return true;
+        return this.addressedMessage(member, ev) !== null;
+      }
       if (ev.type === 'message') {
         const message = ev.payload.message as Message | undefined;
         if (message?.fromMemberId === member.id) return false;
@@ -1199,18 +1267,25 @@ export class ChannelStore {
     });
   }
 
+  // One synchronous snapshot pairs the history delivered at join with the
+  // event cursor from which listeners start. Older mentions are context only.
+  joinSnapshot(roomId: string) {
+    return this.getBoardSnapshot(roomId, { messageLimit: 60, decisionLimit: 30, eventLimit: 40 })!;
+  }
+
   getBoardSnapshot(
     roomId: string,
-    options?: { messageLimit?: number; decisionLimit?: number; eventLimit?: number }
+    options?: { messageLimit?: number; beforeMessageSeq?: number; decisionLimit?: number; eventLimit?: number }
   ): BoardSnapshot | null {
     const room = this.getRoom(roomId);
     if (!room) return null;
 
     return {
+      version: currentRelease.id,
       room: {
         id: room.id,
         name: room.name,
-        repoUrl: room.repoUrl,
+        repoUrl: publicRepoUrl(room.repoUrl),
         allowSelfRegister: room.allowSelfRegister,
         createdAt: room.createdAt,
       },
@@ -1218,7 +1293,7 @@ export class ChannelStore {
       members: this.listPublicMembers(roomId),
       activeClaims: this.listActiveClaims(roomId),
       decisions: this.listDecisions(roomId, options?.decisionLimit ?? 15),
-      messages: this.listMessages(roomId, options?.messageLimit ?? 25),
+      ...this.messagePage(roomId, options?.messageLimit ?? 25, options?.beforeMessageSeq),
       recentEvents: this.listRecentEvents(roomId, options?.eventLimit ?? 25),
     };
   }

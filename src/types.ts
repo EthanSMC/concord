@@ -1,10 +1,12 @@
 export type PresenceStatus = 'working' | 'blocked' | 'reviewing' | 'idle' | 'offline';
 
-export type MessageKind = 'update' | 'question' | 'handoff' | 'blocker' | 'system';
+export type MessageKind = 'update' | 'question' | 'handoff' | 'blocker' | 'system'
+  | 'assignment' | 'task_working' | 'task_done' | 'task_blocked';
 
 export type DecisionStatus = 'proposed' | 'agreed' | 'superseded';
 
 export type ChannelEventType =
+  | 'room_updated'
   | 'checkin'
   | 'claim'
   | 'claim_conflict'
@@ -104,6 +106,7 @@ export interface ChannelEvent {
 }
 
 export interface BoardSnapshot {
+  version: string;
   room: {
     id: string;
     name: string;
@@ -116,5 +119,7 @@ export interface BoardSnapshot {
   activeClaims: Claim[];
   decisions: Decision[];
   messages: Message[];
+  /** Exclusive message sequence for the next older page, independent of the event cursor. */
+  historyBefore: number | null;
   recentEvents: ChannelEvent[];
 }

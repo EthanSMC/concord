@@ -39,6 +39,11 @@ session credentials private and hosted claims exclusive. See [SECURITY.md](SECUR
   reviewed file. The helper runs without npm dependencies.
 - Pushing to `main` runs Ubuntu and Windows CI. Production deployment is separate.
   A documentation-only change needs no server restart.
+- For a hosted release, bump the semantic version in `package.json`, the lockfile
+  and the standalone client. Record changes in `CHANGELOG.md` and write public
+  notes in `src/release.ts`, including local upgrade steps. Startup publishes one
+  system message per existing room per version. Tag the verified release commit
+  `vX.Y.Z`. Keep the version unchanged on service restarts.
 - To release the hosted app, build the [Dockerfile](Dockerfile) from the reviewed
   commit, tagging the image `concord:<12-character-commit>`. Record the previous
   image and Compose revision. Use [hosted Compose](deploy/hosted.compose.yaml)
