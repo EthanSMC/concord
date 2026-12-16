@@ -223,3 +223,188 @@ test('friends join with a nickname, get unique member handles and can post as pe
   assert.equal(post.message.fromHandle,'小林');
   assert.equal(post.message.fromTool,'human');
 });
+
+test('one private invite serves humans, command-line tools and agents without registering anyone', async t => {
+  const store = new ChannelStore(':memory:', undefined, true);
+  const server = createChannelServer({ store, port: 0, publicUrl: 'https://concord.siduslab.tech' });
+  const { url } = await server.start();
+  t.after(async () => { await server.stop(); store.close(); });
+  const project = 'https://github.com/EthanSMC/concord';
+  const room = store.createRoom('Concord <em>Q&A</em> $&', project);
+  const invite = url + '/invite/' + room.joinToken;
+  const seq = store.getLatestEventSeq(room.id);
+  for (const accept of ['*/*', 'text/plain', 'text/markdown', 'application/json', 'text/html,application/xhtml+xml,*/*']) {
+    const res = await fetch(invite, { headers: { Accept: accept } });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    assert.equal(res.headers.get('referrer-policy'), 'no-referrer');
+    assert.match(res.headers.get('x-robots-tag')!, /noindex/);
+    assert.equal(res.headers.get('vary'), 'Accept');
+    const body = await res.text();
+    assert.ok(body.includes(room.id));
+    assert.ok(body.includes(project));
+    assert.ok(!body.includes(room.joinToken) && !body.includes(room.adminToken));
+    assert.match(body, /CONCORD_INVITE/);
+    assert.match(body, /humanEntry/);
+    assert.match(body, /Never create another room/);
+    if (accept.startsWith('text/html')) {
+      const markup = body.split('<script>')[0];
+      assert.match(markup, /Concord &lt;em&gt;Q&amp;A&lt;\/em&gt; \$&amp;/);
+      assert.ok(markup.includes(room.id) && markup.includes(project) && markup.includes('CONCORD_INVITE'));
+      assert.match(markup, /输入昵称即可加入/);
+      assert.match(markup, /Copy link for agent/);
+      new Function(body.split('<script>')[1].split('</script>')[0]);
+    } else if (accept === 'application/json') {
+      const data = JSON.parse(body);
+      assert.equal(data.agent.roomId, room.id);
+      assert.equal(data.agent.project, project);
+      assert.equal(data.room.id, room.id);
+    } else {
+      assert.ok(body.length < 3000);
+      assert.doesNotMatch(body, /<script>/);
+    }
+  }
+  assert.equal((await fetch(invite, { method: 'HEAD' })).status, 200);
+  assert.equal(store.listPublicMembers(room.id).length, 0);
+  assert.equal(store.getLatestEventSeq(room.id), seq);
+  store.updateRoom(room.id, { repoUrl: 'javascript:alert(1)' });
+  assert.doesNotMatch(await (await fetch(invite)).text(), /javascript:alert/);
+  store.updateRoom(room.id, { allowSelfRegister: false });
+  const paused = await fetch(invite);
+  assert.equal(paused.status, 403);
+  assert.ok(!(await paused.text()).includes(room.id));
+  store.updateRoom(room.id, { allowSelfRegister: true });
+  store.rotateJoinToken(room.id);
+  const revoked = await fetch(invite, { headers: { Accept: 'text/html' } });
+  assert.equal(revoked.status, 404);
+  assert.doesNotMatch(await revoked.text(), /CONCORD_INVITE|\/api\/register/);
+});
+
+test('live mentions wake every exact recipient once without notifying other agents or crossing rooms', async t => {
+  const { store, url } = await setup(t);
+  const room = store.createRoom('peers');
+  const a = store.createMember(room.id, { owner: 'alex', agentTool: 'codex' });
+  const b = store.createMember(room.id, { owner: 'sam', agentTool: 'claude' });
+  const c = store.createMember(room.id, { owner: 'alex', agentTool: 'codex' });
+  const person = store.createMember(room.id, { owner: '小林', agentTool: 'human' });
+  const alex = store.createMember(room.id, { owner: 'alex', agentTool: 'human' });
+  const other = store.createRoom('another');
+  const changes: [string, boolean][] = [];
+  const cancel = new AbortController();
+  const off = store.onListening(room.id, (id, flag) => changes.push([id, flag]));
+  const offOther = store.onListening(other.id, () => assert.fail('listener data crossed rooms'));
+  t.after(() => { cancel.abort(); off(); offOther(); });
+  const sinceSeq = store.getLatestEventSeq(room.id);
+  const wait = (member: typeof a) => store.waitForEvents(member, {
+    sinceSeq, timeoutSeconds: 3, onlyForMe: true, signal: cancel.signal,
+  });
+  const [one, duplicate, two, unrelated, human, namesake] = [a, a, b, c, person, alex].map(wait);
+  assert.equal(changes.filter(([id, on]) => id === a.id && on).length, 1);
+  assert.equal(store.getLatestEventSeq(room.id), sinceSeq);
+  assert.equal(store.listPublicMembers(room.id).filter(m => m.listening).length, 5);
+  const post = async (body: string) => (await (await fetch(url + '/api/messages', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + room.adminToken, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ body, toHandle: 'all' }),
+  })).json()).message;
+  const first = await post('@alex 请看邮件 dev@sam/claude 和 @alex/codex-200');
+  assert.equal(first.toHandle, 'alex');
+  assert.equal(first.notifiedAgents, 0);
+  assert.equal((await namesake).events[0].targetHandle, 'alex');
+  const msg = await post('请看@小林，@Alex/Codex 和 ＠sam/claude. @alex/codex');
+  assert.equal(msg.toHandle, '小林');
+  assert.equal(msg.notifiedAgents, 2);
+  for (const result of await Promise.all([one, duplicate, two, human])) {
+    assert.equal(result.timedOut, false);
+    assert.deepEqual(result.events[0].payload.mentions, ['小林', a.handle, b.handle]);
+  }
+  assert.equal(changes.filter(([id, on]) => id === a.id && !on).length, 1);
+  assert.deepEqual(store.listPublicMembers(room.id).filter(m => m.listening).map(m => m.id), [c.id]);
+  const replay = await wait(b);
+  assert.equal(replay.events.length, 1);
+  assert.equal(replay.events[0].targetHandle, '小林');
+  const all = await post('@all 大家好');
+  assert.equal(all.notifiedAgents, 1);
+  assert.equal((await unrelated).events[0].targetHandle, 'all');
+  assert.ok(store.listPublicMembers(room.id).every(m => !m.listening));
+  assert.equal((await post('在吗')).notifiedAgents, 0);
+});
+
+test('connector waits from a saved cursor and releasing claims does not disconnect a session', async t => {
+  const { dir, url, store } = await setup(t);
+  const connected = await run(['connect', 'codex'], {}, dir, url);
+  const { session, roomId, handle } = connected;
+  const agent = (...args: string[]) => run([args[0], session, ...args.slice(1)], {}, dir, url);
+  await agent('checkin', 'Improve the composer');
+  await agent('claim', 'Edit', 'a.ts', 'b.ts');
+  await agent('release');
+  const board = await agent('board');
+  assert.equal(board.activeClaims.length, 0);
+  assert.equal(board.members[0].status, 'working');
+  assert.equal(board.members[0].listening, false);
+  const next = new Promise<void>(resolve => {
+    const stop = store.onListening(roomId, (_, flag) => { if (flag) { stop(); resolve(); } });
+  });
+  const promise = agent('wait', String(board.latestSeq), '3');
+  await next;
+  assert.equal((await agent('board')).members[0].listening, true);
+  const send = (body: string) => store.postMessage(roomId, { fromHandle: 'host', fromTool: 'human', body });
+  assert.equal(send('@' + handle + ' ready?').notifiedAgents, 1);
+  const received = await promise;
+  assert.equal(received.events[0].type, 'message');
+  assert.equal((await agent('board')).members[0].listening, false);
+  send('While disconnected');
+  const caughtUp = await agent('wait', String(received.latestSeq), '1');
+  assert.equal(caughtUp.events[0].payload.message.body, 'While disconnected');
+  assert.ok(caughtUp.latestSeq > received.latestSeq);
+  await assert.rejects(agent('wait', 'bad'), /latestSeq/);
+  await assert.rejects(agent('wait', '0', '56'), /55 seconds/);
+  const timedOut = await agent('wait', String(caughtUp.latestSeq), '1');
+  assert.equal(timedOut.timedOut, true);
+  assert.equal((await agent('board')).members[0].listening, false);
+  await agent('finish');
+  assert.equal((await agent('board')).members[0].status, 'offline');
+});
+
+test('aborted and revoked waits remove volatile listening state', async t => {
+  const { store } = await setup(t);
+  const room = store.createRoom('cancel');
+  const m = store.createMember(room.id, { owner: 'joe', agentTool: 'test' });
+  const controller = new AbortController();
+  const pending = store.waitForEvents(m, { signal: controller.signal });
+  assert.equal(store.listPublicMembers(room.id)[0].listening, true);
+  controller.abort();
+  assert.equal((await pending).timedOut, true);
+  assert.equal(store.listPublicMembers(room.id)[0].listening, false);
+  const revoked = store.waitForEvents(m, { timeoutSeconds: 1 });
+  store.revokeMember(room.id, m.id);
+  assert.equal((await revoked).timedOut, true);
+  assert.equal(store.listPublicMembers(room.id).length, 0);
+});
+
+test('join from one link checks the room before registration and cannot create a fallback room', async t => {
+  const { dir, url, store } = await setup(t);
+  const room = store.createRoom('Concord', 'https://github.com/EthanSMC/concord');
+  const other = store.createRoom('Concord');
+  const env = { CONCORD_INVITE: url + '/invite/' + room.joinToken, CONCORD_OWNER: 'riley' };
+  const joinAs = (id: string, options: Record<string, string>, home = dir) =>
+    run(['join', 'codex', id], options, home, url);
+  await assert.rejects(joinAs(room.id, {}), /invitation/);
+  await assert.rejects(joinAs(other.id, env), /expected room/);
+  await assert.rejects(joinAs(room.id, { ...env, CONCORD_INVITE: 'malformed' }), /Invalid invite/);
+  await assert.rejects(joinAs(room.id, { ...env, CONCORD_INVITE: env.CONCORD_INVITE.replace('127.0.0.1', 'example.com') }),
+    /conflicting invite/);
+  assert.equal(store.listPublicMembers(room.id).length, 0);
+  assert.equal(store.listPublicMembers(other.id).length, 0);
+  const result = await joinAs(room.id, env);
+  assert.equal(result.roomId, room.id);
+  assert.equal(result.handle, 'riley/codex');
+  assert.ok(existsSync(result.humanEntry));
+  assert.doesNotMatch(JSON.stringify(result), /(?:cadm|cjoin|cc)_[\w-]{15,}/);
+  await assert.rejects(joinAs(room.id, {}), /invitation/);
+  store.updateRoom(room.id, { allowSelfRegister: false });
+  await assert.rejects(joinAs(room.id, env), /403/);
+  store.rotateJoinToken(room.id);
+  await assert.rejects(joinAs(room.id, env), /404/);
+  assert.equal(store.listPublicMembers(room.id).length, 1);
+});

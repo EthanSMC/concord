@@ -1,5 +1,6 @@
 import { InputError } from './hosted.js';
 import crypto from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -69,6 +70,24 @@ export interface ReleaseResult {
 export class ChannelStore {
   private db: DatabaseSync;
   public readonly events: ChannelEventBus;
+  // Volatile presence only. A check-in or open dashboard is not an agent waiting for work.
+  private readonly waiting = new Map<string, number>();
+  private readonly notified = new WeakMap<ChannelEvent, Set<string>>();
+  private readonly presence = new EventEmitter().setMaxListeners(250);
+
+  onListening(roomId: string, listener: (memberId: string, listening: boolean) => void) {
+    this.presence.on(roomId, listener);
+    return () => this.presence.off(roomId, listener);
+  }
+
+  private changeWaits(member: Member, delta: 1 | -1) {
+    const count = (this.waiting.get(member.id) ?? 0) + delta;
+    if (count) this.waiting.set(member.id, count);
+    else this.waiting.delete(member.id);
+    if (count === 0 || (count === 1 && delta === 1)) {
+      this.presence.emit(member.roomId, member.id, count > 0);
+    }
+  }
 
   constructor(dbPath: string, eventBus?: ChannelEventBus, readonly hosted = false) {
     if (dbPath !== ':memory:') {
@@ -488,7 +507,9 @@ export class ChannelStore {
   }
 
   listPublicMembers(roomId: string): PublicMember[] {
-    return this.listMembersWithTokens(roomId).map(({ token: _token, ...pub }) => pub);
+    return this.listMembersWithTokens(roomId).map(({ token: _token, ...pub }) => ({
+      ...pub, listening: this.waiting.has(pub.id),
+    }));
   }
 
   revokeMember(roomId: string, memberId: string): boolean {
@@ -800,14 +821,26 @@ export class ChannelStore {
       replyTo?: string | null;
       relatedScopes?: string[];
     }
-  ): Message {
+  ): Message & { notifiedAgents: number } {
     if (input.fromMemberId) {
       this.touchMember(input.fromMemberId);
     }
     const id = randomId('msg', 6);
     const kind: MessageKind = input.kind ?? 'update';
-    const toHandle = input.toHandle?.trim() || null;
     const body = input.body.trim();
+    // Keep the first addressee in the legacy field, route all exact mentions in
+    // the event payload. Do not match email addresses or partial handles.
+    const mentions = new Set<string>();
+    if (/[@＠]/.test(body)) {
+      const known = new Set(this.listPublicMembers(roomId).map(m => m.handle));
+      for (const match of body.matchAll(/(?:^|[^a-zA-Z0-9._%+/@＠-])[@＠]([\p{L}\p{M}\p{N}._/-]+)/gu)) {
+        const name = match[1].normalize('NFC').toLowerCase().replace(/\.+$/, '');
+        if (name === 'all' || known.has(name)) mentions.add(name);
+      }
+    }
+    const explicit = input.toHandle?.trim();
+    const toHandle = mentions.has('all') ? 'all'
+      : explicit && explicit !== 'all' ? explicit : (mentions.values().next().value ?? explicit) || null;
     const replyTo = input.replyTo?.trim() || null;
     const relatedScopes = (input.relatedScopes ?? []).map((s) => normalizeScope(s));
     const createdAt = nowIso();
@@ -849,16 +882,18 @@ export class ChannelStore {
 
     const targetLabel = toHandle && toHandle !== 'all' ? ` -> @${toHandle}` : '';
     const snippet = body.length > 110 ? `${body.slice(0, 107)}...` : body;
-    this.recordEvent(
+    const event = this.recordEvent(
       roomId,
       'message',
       input.fromHandle,
       toHandle,
       `[${kind}] ${input.fromHandle}${targetLabel}: ${snippet}`,
-      { message: msg }
+      { message: msg, mentions: [...mentions] }
     );
 
-    return msg;
+    // The event bus dispatches synchronously. Count the live waits this message
+    // actually resolved once per agent. This is not a read receipt.
+    return { ...msg, notifiedAgents: this.notified.get(event)?.size ?? 0 };
   }
 
   listMessages(roomId: string, limit = 30): Message[] {
@@ -994,6 +1029,7 @@ export class ChannelStore {
       sinceSeq?: number;
       timeoutSeconds?: number;
       onlyForMe?: boolean;
+      signal?: AbortSignal;
     }
   ): Promise<{ events: ChannelEvent[]; latestSeq: number; timedOut: boolean }> {
     this.touchMember(member.id);
@@ -1003,11 +1039,17 @@ export class ChannelStore {
 
     const matches = (ev: ChannelEvent): boolean => {
       if (ev.seq <= sinceSeq) return false;
-      if (ev.actorHandle === member.handle) return false;
+      if (ev.type === 'message') {
+        const message = ev.payload.message as Message | undefined;
+        if (message?.fromMemberId === member.id) return false;
+      } else if (ev.actorHandle === member.handle) return false;
       if (onlyForMe) {
+        const mentions = ev.type === 'message' && Array.isArray(ev.payload.mentions) ? ev.payload.mentions : [];
         return (
           ev.targetHandle === member.handle ||
-          ev.targetHandle === member.owner ||
+          (ev.targetHandle === member.owner && !mentions.includes(ev.targetHandle)) ||
+          mentions.includes(member.handle) ||
+          (ev.type === 'message' && !ev.targetHandle) ||
           ev.targetHandle === 'all' ||
           ev.type === 'claim_conflict'
         );
@@ -1040,6 +1082,8 @@ export class ChannelStore {
           finished = true;
           clearTimeout(timer);
           unsubscribe();
+          options.signal?.removeEventListener('abort', cancel);
+          this.changeWaits(member, -1);
         }
       };
 
@@ -1050,6 +1094,11 @@ export class ChannelStore {
           return;
         }
         if (matches(ev)) {
+          if (ev.type === 'message' && member.agentTool !== 'human') {
+            const reached = this.notified.get(ev) ?? new Set<string>();
+            reached.add(member.id);
+            this.notified.set(ev, reached);
+          }
           cleanup(unsubscribe, timer);
           resolve({
             events: [ev],
@@ -1067,6 +1116,13 @@ export class ChannelStore {
           timedOut: true,
         });
       }, timeoutMs);
+      const cancel = () => {
+        cleanup(unsubscribe, timer);
+        resolve({ events: [], latestSeq: sinceSeq, timedOut: true });
+      };
+      this.changeWaits(member, 1);
+      options.signal?.addEventListener('abort', cancel, { once: true });
+      if (options.signal?.aborted) cancel();
     });
   }
 

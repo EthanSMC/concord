@@ -39,7 +39,7 @@ export interface Member {
   revokedAt: string | null;
 }
 
-export type PublicMember = Omit<Member, 'token'>;
+export type PublicMember = Omit<Member, 'token'> & { listening?: boolean };
 
 export interface Claim {
   id: string;

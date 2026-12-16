@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { hostedLimiter, InputError } from './hosted.js';
+import { inviteGuide, inviteHtml, inviteText } from './invite.js';
 import { createConcordMcpServer, type McpAuthContext } from './mcp.js';
 import type { ChannelStore } from './store.js';
 import type { DecisionStatus, Member, MessageKind, PresenceStatus, Room } from './types.js';
@@ -298,33 +299,48 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         return;
       }
 
-      // Web Dashboard HTML (also serves /invite/<joinKey> cleanly)
-      if (req.method === 'GET' && (pathname === '/' || pathname === '/index.html' || pathname.startsWith('/invite/'))) {
-        const html = fs.readFileSync(uiHtmlPath, 'utf8').replace('data-hosted="false"', `data-hosted="${store.hosted}"`);
+      const dashboard = () => fs.readFileSync(uiHtmlPath, 'utf8')
+        .replace('data-hosted="false"', 'data-hosted="' + store.hosted + '"');
+      if (req.method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
         res.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',
           'Cache-Control': 'no-store',
         });
-        res.end(html);
+        res.end(dashboard());
         return;
       }
 
-      // Public Invite Preview: GET /api/invite/:joinKey
-      const inviteInfoMatch = pathname.match(/^\/api\/invite\/([^/]+)$/);
-      if (req.method === 'GET' && inviteInfoMatch) {
-        const joinKey = decodeURIComponent(inviteInfoMatch[1]);
-        const room = store.getRoomByJoinToken(joinKey);
-        if (!room) {
-          sendJson(res, 404, { error: 'Invalid or rotated invite key' });
+      // A link preview is read-only, even when a crawler follows the invitation.
+      const invite = pathname.match(/^\/(api\/)?invite\/([^/]*)$/);
+      if ((req.method === 'GET' || req.method === 'HEAD') && invite) {
+        res.setHeader('Vary', 'Accept');
+        res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+        const room = /^cjoin_[\w-]+$/.test(invite[2]) ? store.getRoomByJoinToken(invite[2]) : null;
+        const media = (req.headers.accept || '').split(',').map(v => v.split(';')[0].trim().toLowerCase());
+        // Browsers explicitly ask for HTML. Generic HTTP tools usually send
+        // */* and benefit from a short guide instead of the complete UI bundle.
+        const format = invite[1] ? 'application/json' :
+          media.find(v => ['text/html', 'text/markdown', 'text/plain', 'application/json'].includes(v)) || 'text/plain';
+        if (!room || !room.allowSelfRegister) {
+          const error = room ? 'Room registration is paused' : 'Invalid or rotated invite key';
+          const status = room ? 403 : 404;
+          if (format === 'application/json') sendJson(res, status, { error });
+          else {
+            res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' });
+            res.end((room ? '房间已暂停加入。' : '邀请已失效。') + '请联系房主。\n' + error + '. Contact the host.');
+          }
           return;
         }
-        if (!room.allowSelfRegister) {
-          sendJson(res, 403, { error: 'Room registration is paused' });
+        const agent = inviteGuide(room, defaultPublicUrl);
+        if (format !== 'application/json') {
+          res.writeHead(200, { 'Content-Type': format + '; charset=utf-8' });
+          res.end(format === 'text/html' ? inviteHtml(dashboard(), room.name, agent) : inviteText(agent));
           return;
         }
         const members = store.listPublicMembers(room.id);
         const activeClaims = store.listActiveClaims(room.id);
         sendJson(res, 200, {
+          agent,
           room: {
             id: room.id,
             name: room.name,
@@ -515,12 +531,20 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           const sinceSeqRaw = reqUrl.searchParams.get('since_seq');
           const timeoutRaw = reqUrl.searchParams.get('timeout_seconds');
           const onlyForMe = reqUrl.searchParams.get('only_for_me') === 'true';
+          if ((sinceSeqRaw !== null && (!/^\d+$/.test(sinceSeqRaw) || !Number.isSafeInteger(Number(sinceSeqRaw)))) ||
+              (timeoutRaw !== null && !/^\d+$/.test(timeoutRaw))) {
+            sendJson(res, 400, { error: 'Expected non-negative integer cursor and timeout' });
+            return;
+          }
+          const controller = new AbortController();
+          res.once('close', () => controller.abort());
           const resWait = await store.waitForEvents(auth.member, {
             sinceSeq: sinceSeqRaw !== null ? Number.parseInt(sinceSeqRaw, 10) : undefined,
             timeoutSeconds: timeoutRaw !== null ? Number.parseInt(timeoutRaw, 10) : 25,
             onlyForMe,
+            signal: controller.signal,
           });
-          sendJson(res, 200, resWait);
+          if (!res.destroyed) sendJson(res, 200, resWait);
           return;
         }
 
@@ -568,6 +592,12 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           res.write(`: connected\n\n`);
           activeSseResponses.add(res);
 
+          // Presence is ephemeral. Do not advance the event cursor or wake other agents.
+          const stopPresence = store.onListening(auth.room.id, (memberId, listening) => {
+            if (!res.writableEnded) {
+              res.write('data: ' + JSON.stringify({ type: 'listening', memberId, listening }) + '\n\n');
+            }
+          });
           const unsubscribe = store.events.subscribe(auth.room.id, (ev) => {
             if (auth.role === 'member' && ev.type === 'member_revoked' && ev.payload.memberId === auth.member.id) {
               res.end();
@@ -587,6 +617,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
 
           res.on('close', () => {
             unsubscribe();
+            stopPresence();
             clearInterval(heartbeat);
             activeIntervals.delete(heartbeat);
             activeSseResponses.delete(res);

@@ -197,9 +197,9 @@ export async function run(args, env, home, base = hosted) {
   }
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const projectFile = join(dir, 'room.json');
-  async function api(path, key, body) {
+  async function api(path, key, body, timeoutMs = 20000) {
     const res = await fetch(base + path, {
-      method: body ? 'POST' : 'GET', redirect: 'error', signal: AbortSignal.timeout(20000),
+      method: body ? 'POST' : 'GET', redirect: 'error', signal: AbortSignal.timeout(timeoutMs),
       headers: { 'Content-Type': 'application/json', ...(key && { Authorization: 'Bearer ' + key }) },
       body: body && JSON.stringify(body),
     });
@@ -211,15 +211,31 @@ export async function run(args, env, home, base = hosted) {
     return res.json();
   }
 
-  if (action === 'connect') {
+  if (action === 'connect' || action === 'join') {
     let key = env.CONCORD_JOIN_KEY?.trim();
     if (env.CONCORD_INVITE) {
-      const invite = new URL(env.CONCORD_INVITE);
+      let invite;
+      try { invite = new URL(env.CONCORD_INVITE); }
+      catch { throw new Error('Invalid invite URL.'); }
       const match = invite.pathname.match(/^\/invite\/(cjoin_[\w-]+)$/);
-      if (invite.origin !== base || !match || (key && key !== match[1])) throw new Error('Invalid or conflicting invite.');
+      if (invite.origin !== base || invite.username || invite.password || !match || (key && key !== match[1])) {
+        throw new Error('Invalid or conflicting invite.');
+      }
       key = match[1];
     }
     if (key && !/^cjoin_[\w-]+$/.test(key)) throw new Error('Expected a room join key.');
+    // A shared link must never fall through to first-time room creation or a
+    // different saved project, even if the agent's secret wasn't passed through.
+    if (action === 'join') {
+      if (!key || !id || !/^room_[a-f0-9]+$/.test(rest[0] || '')) {
+        throw new Error('Set the invitation privately and use join <tool> <room ID>.');
+      }
+      const expected = rest.shift();
+      const preview = await api('/api/invite/' + key);
+      if (preview.room?.id !== expected || !preview.room.allowSelfRegister) {
+        throw new Error('Invite does not match the expected room.');
+      }
+    }
     const lock = projectFile + '.lock';
     if (!key && !existsSync(projectFile)) {
       // Serialize first-time setup so concurrent agents cannot silently split the project.
@@ -264,12 +280,25 @@ export async function run(args, env, home, base = hosted) {
     return { members, room, messages, decisions, activeClaims, latestSeq };
   }
   if (action === 'checkin') return api('/api/agent/checkin', accessKey, { task: rest.join(' ') });
+  if (action === 'wait') {
+    const [since, timeout = '45'] = rest;
+    if (since !== undefined && (!/^\d+$/.test(since) || !Number.isSafeInteger(Number(since)))) {
+      throw new Error('Use the latestSeq from the board or the last wait.');
+    }
+    if (!/^\d+$/.test(timeout) || Number(timeout) < 1 || Number(timeout) > 55) throw new Error('Wait 1 to 55 seconds.');
+    const query = new URLSearchParams({ only_for_me: 'true', timeout_seconds: timeout });
+    if (since !== undefined) query.set('since_seq', since);
+    return api('/api/agent/wait?' + query, accessKey, undefined, Number(timeout) * 1000 + 15000);
+  }
   if (action === 'claim') return api('/api/agent/claim', accessKey, { intent: rest[0], scopes: rest.slice(1) });
   if (action === 'post') return api('/api/messages', accessKey, { body: rest.join(' ') });
+  if (action === 'release') return api('/api/agent/release', accessKey, {
+    all: true, handoffNote: rest.join(' '),
+  });
   if (action === 'finish') return api('/api/agent/release', accessKey, {
     all: true, finishSession: true, handoffNote: rest.join(' '),
   });
-  throw new Error('Use connect, dashboard, board, checkin, claim, post or finish.');
+  throw new Error('Use connect, join, dashboard, board, checkin, wait, claim, post, release or finish.');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

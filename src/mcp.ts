@@ -24,7 +24,8 @@ function formatBoardText(snapshot: BoardSnapshot, selfHandle: string | null): st
     const branchPart = m.branch ? ` | branch: ${m.branch}` : '';
     const taskPart = m.task ? ` | task: ${m.task}` : '';
     const seenPart = m.lastSeenAt ? ` | last_seen: ${m.lastSeenAt}` : ' | never checked in';
-    lines.push(`- ${m.handle}${meTag} (${m.agentTool}) — ${m.status}${branchPart}${taskPart}${seenPart}`);
+    const listening = m.listening ? ' | listening' : '';
+    lines.push(`- ${m.handle}${meTag} (${m.agentTool}) — ${m.status}${listening}${branchPart}${taskPart}${seenPart}`);
   }
   lines.push('');
 
@@ -528,7 +529,7 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         access_key: accessKeyField,
       },
     },
-    async ({ since_seq, timeout_seconds, only_for_me, access_key }) => {
+    async ({ since_seq, timeout_seconds, only_for_me, access_key }, { signal }) => {
       const resolved = resolveMember(access_key);
       if (!resolved.ok) {
         return { isError: true, content: [{ type: 'text', text: resolved.error }] };
@@ -539,6 +540,7 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         sinceSeq: since_seq,
         timeoutSeconds: timeout_seconds,
         onlyForMe: only_for_me,
+        signal,
       });
 
       if (result.timedOut) {
