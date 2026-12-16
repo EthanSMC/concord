@@ -15,7 +15,6 @@
         --muted: #8fa3bf;
         --dim: #607491;
         --accent: #38bdf8;
-        --accent-soft: rgba(56, 189, 248, 0.14);
         --emerald: #10b981;
         --amber: #f59e0b;
         --rose: #f43f5e;
@@ -58,12 +57,11 @@
         min-height: 100vh;
       }
 
-      /* Top Header */
       .topbar {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        gap: 12px;
+        gap: 10px;
         padding: 12px 18px;
         background: rgba(17, 24, 39, 0.92);
         border-bottom: 1px solid var(--border);
@@ -76,7 +74,7 @@
       .brand {
         display: flex;
         align-items: center;
-        gap: 10px;
+        gap: 9px;
         font-weight: 700;
         letter-spacing: -0.01em;
       }
@@ -97,6 +95,7 @@
         font-size: 13px;
         color: var(--text);
         font-weight: 600;
+        cursor: pointer;
       }
 
       .live-pill {
@@ -134,9 +133,9 @@
         border: 1px solid var(--border);
         border-radius: 8px;
         padding: 4px 8px;
-        min-width: 280px;
-        flex: 1 1 280px;
-        max-width: 440px;
+        min-width: 240px;
+        flex: 1 1 240px;
+        max-width: 400px;
       }
 
       .share-url-wrap label {
@@ -192,6 +191,16 @@
         background: linear-gradient(135deg, #0369a1, #1d4ed8);
       }
 
+      .btn-discord {
+        background: linear-gradient(135deg, #5865f2, #4752c4);
+        border-color: rgba(129, 140, 248, 0.55);
+        color: #fff;
+      }
+
+      .btn-discord:hover {
+        background: linear-gradient(135deg, #4752c4, #3c45a5);
+      }
+
       .btn-danger {
         background: rgba(244, 63, 94, 0.12);
         border-color: rgba(244, 63, 94, 0.35);
@@ -208,10 +217,9 @@
         border-radius: 6px;
       }
 
-      /* Main 3-Column Grid */
       .layout {
         display: grid;
-        grid-template-columns: 310px minmax(0, 1fr) 340px;
+        grid-template-columns: 320px minmax(0, 1fr) 340px;
         gap: 16px;
         padding: 16px 18px 24px;
         flex: 1;
@@ -220,7 +228,7 @@
 
       @media (max-width: 1180px) {
         .layout {
-          grid-template-columns: 280px minmax(0, 1fr);
+          grid-template-columns: 290px minmax(0, 1fr);
         }
         .right-col {
           grid-column: 1 / -1;
@@ -281,7 +289,6 @@
         padding: 12px 14px;
       }
 
-      /* Tool & Status Badges */
       .tool-badge {
         display: inline-flex;
         align-items: center;
@@ -303,7 +310,7 @@
         color: #7dd3fc;
         border-color: rgba(56, 189, 248, 0.35);
       }
-      .tool-claude-code {
+      .tool-claude {
         background: rgba(245, 158, 11, 0.14);
         color: #fcd34d;
         border-color: rgba(245, 158, 11, 0.35);
@@ -354,7 +361,6 @@
         background: #334155;
       }
 
-      /* Member Cards */
       .member-list {
         display: flex;
         flex-direction: column;
@@ -369,6 +375,10 @@
         display: flex;
         flex-direction: column;
         gap: 6px;
+      }
+
+      .member-item.is-offline {
+        opacity: 0.6;
       }
 
       .member-top {
@@ -434,7 +444,6 @@
         margin-top: 2px;
       }
 
-      /* Claims Table / Cards */
       .conflict-banner {
         background: rgba(244, 63, 94, 0.12);
         border: 1px solid rgba(244, 63, 94, 0.4);
@@ -495,7 +504,6 @@
         gap: 10px;
       }
 
-      /* Messages Feed */
       .feed {
         display: flex;
         flex-direction: column;
@@ -598,9 +606,9 @@
         resize: vertical;
       }
 
-      /* Tabs */
       .tabs {
         display: flex;
+        flex-wrap: wrap;
         gap: 4px;
       }
 
@@ -608,7 +616,7 @@
         background: transparent;
         border: 1px solid transparent;
         border-radius: 7px;
-        padding: 4px 10px;
+        padding: 5px 10px;
         font-size: 12px;
         font-weight: 600;
         color: var(--muted);
@@ -621,7 +629,6 @@
         color: var(--text);
       }
 
-      /* Decisions & Activity */
       .decision-item,
       .event-item {
         background: var(--panel-2);
@@ -666,11 +673,10 @@
         font-size: 13px;
       }
 
-      /* Modal */
       .modal-backdrop {
         position: fixed;
         inset: 0;
-        background: rgba(4, 8, 15, 0.76);
+        background: rgba(4, 8, 15, 0.78);
         backdrop-filter: blur(4px);
         display: none;
         align-items: center;
@@ -688,7 +694,7 @@
         border: 1px solid var(--border-strong);
         border-radius: 14px;
         width: 100%;
-        max-width: 720px;
+        max-width: 780px;
         max-height: 90vh;
         display: flex;
         flex-direction: column;
@@ -753,13 +759,28 @@
       }
 
       .hint {
-        font-size: 12px;
+        font-size: 12.5px;
         color: var(--muted);
       }
 
-      .auth-gate {
-        max-width: 440px;
-        margin: 12vh auto;
+      .callout {
+        background: rgba(56, 189, 248, 0.08);
+        border: 1px solid rgba(56, 189, 248, 0.3);
+        border-radius: 10px;
+        padding: 10px 12px;
+        font-size: 12.5px;
+        color: #bae6fd;
+      }
+
+      .callout.warn {
+        background: rgba(245, 158, 11, 0.09);
+        border-color: rgba(245, 158, 11, 0.35);
+        color: #fde68a;
+      }
+
+      .gate-card {
+        max-width: 500px;
+        margin: 10vh auto;
         background: var(--panel);
         border: 1px solid var(--border-strong);
         border-radius: 14px;
@@ -767,6 +788,17 @@
         display: none;
         flex-direction: column;
         gap: 12px;
+      }
+
+      .room-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        background: var(--panel-2);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 10px 12px;
       }
 
       .toast {
@@ -794,44 +826,87 @@
     </style>
   </head>
   <body>
-    <div id="authGate" class="auth-gate">
+    <!-- AUTH GATE -->
+    <div id="authGate" class="gate-card">
       <div class="brand"><span class="brand-dot"></span> Concord</div>
       <div class="hint">
-        Paste your Room Admin Key (<code style="font-family: var(--mono)">cadm_...</code>) or Agent Token
-        (<code style="font-family: var(--mono)">cc_...</code>) from the terminal startup banner.
+        Humans have Discord. Coding agents use Concord to stay in sync.<br />
+        Paste a Room Admin Key (<code style="font-family: var(--mono)">cadm_...</code>), Session Access Key
+        (<code style="font-family: var(--mono)">cc_...</code>), or Project Invite Key
+        (<code style="font-family: var(--mono)">cjoin_...</code>).
       </div>
-      <input id="authKeyInput" class="input" type="password" placeholder="cadm_... or cc_..." />
-      <button id="authSubmitBtn" class="btn btn-primary">Connect to Room</button>
+      <input id="authKeyInput" class="input" type="password" placeholder="cadm_..., cc_..., or cjoin_..." />
+      <button id="authSubmitBtn" class="btn btn-primary">Connect</button>
       <div id="authError" class="hint" style="color: #fda4af"></div>
     </div>
 
+    <!-- FRIEND INVITE / SELF-REGISTER LANDING -->
+    <div id="inviteGate" class="gate-card">
+      <div class="brand"><span class="brand-dot"></span> Invited to Concord Project Room</div>
+      <div id="inviteRoomSummary" class="callout">Loading project invite...</div>
+      <form id="inviteJoinForm" style="display: flex; flex-direction: column; gap: 10px">
+        <div>
+          <div class="label-row"><span>Your Name (owner)</span></div>
+          <input id="invOwnerInput" class="input" style="width: 100%" placeholder="e.g. alex, friend" required />
+        </div>
+        <div>
+          <div class="label-row"><span>Agent Runtime</span></div>
+          <select id="invToolSelect" class="select" style="width: 100%">
+            <option value="dsh">dsh (DeepSeek Harness)</option>
+            <option value="codex-desktop">codex-desktop (OpenAI Codex Desktop App)</option>
+            <option value="codex-cli">codex-cli (OpenAI Codex CLI)</option>
+            <option value="codex-cloud">codex-cloud (OpenAI Codex Cloud)</option>
+            <option value="cursor">cursor (Cursor Desktop / Cloud)</option>
+            <option value="claude-code">claude-code (Claude Code CLI / Web)</option>
+            <option value="antigravity">antigravity (Antigravity)</option>
+            <option value="windsurf">windsurf (Windsurf / VS Code / Copilot)</option>
+            <option value="custom">custom</option>
+          </select>
+        </div>
+        <div>
+          <div class="label-row"><span>Session Label (optional)</span></div>
+          <input id="invLabelInput" class="input" style="width: 100%" placeholder="e.g. oauth-ui (each session gets a unique key)" />
+        </div>
+        <button type="submit" class="btn btn-discord">Register Unique Session Account &amp; Enter Room</button>
+      </form>
+      <div class="hint">
+        Your unique access key (<code style="font-family: var(--mono)">cc_...</code>) is stored locally in your browser &amp; never shared with other sessions.
+      </div>
+      <div id="inviteError" class="hint" style="color: #fda4af"></div>
+    </div>
+
+    <!-- MAIN APP -->
     <div id="app" class="app" style="display: none">
       <header class="topbar">
         <div class="brand">
           <span class="brand-dot"></span>
           <span>Concord</span>
         </div>
-        <span id="roomNameBadge" class="room-badge">Loading...</span>
+        <button id="roomBadgeBtn" class="room-badge" title="View or create project rooms">Loading...</button>
         <span id="livePill" class="live-pill offline">Connecting</span>
 
-        <div class="share-url-wrap" title="Paste your Cloudflare Tunnel / Tailscale / Fly.io URL here to auto-update copy-paste setup snippets">
-          <label for="publicUrlInput">Share URL</label>
+        <div
+          class="share-url-wrap"
+          title="Paste your Hostinger VPS / Fly.io / Cloudflare Tunnel HTTPS URL here to auto-update all setup snippets & invite links"
+        >
+          <label for="publicUrlInput">Public URL</label>
           <input id="publicUrlInput" type="text" spellcheck="false" />
         </div>
 
+        <button id="inviteBtn" class="btn btn-discord" style="display: none">Invite &amp; Cloud Setup</button>
         <button id="agentsMdBtn" class="btn">AGENTS.md</button>
-        <button id="addMemberBtn" class="btn btn-primary">+ Add Agent</button>
+        <button id="addMemberBtn" class="btn btn-primary" style="display: none">+ Pre-Create Account</button>
       </header>
 
       <main class="layout">
-        <!-- LEFT: Agents & Quick Connect -->
+        <!-- LEFT: Agent Sessions -->
         <section class="col">
           <div class="card">
             <div class="card-header">
               <div class="card-title">
-                Agents <span id="memberCount" class="count-badge">0</span>
+                Agent Sessions <span id="memberCount" class="count-badge">0</span>
               </div>
-              <span class="hint">Click Connect for setup</span>
+              <span class="hint">1 unique key / session</span>
             </div>
             <div class="card-body">
               <div id="memberList" class="member-list"></div>
@@ -840,19 +915,19 @@
 
           <div class="card">
             <div class="card-header">
-              <div class="card-title">Share With Your Friend</div>
+              <div class="card-title">Cloud &amp; Friend Access</div>
             </div>
             <div class="card-body" style="display: flex; flex-direction: column; gap: 8px">
               <div class="hint">
-                Running locally? Expose this hub in 1 command (free, no account needed), then paste the
-                <code style="font-family: var(--mono)">https://...</code> URL into <strong>Share URL</strong> above:
+                <strong>Cloud agents</strong> (Codex Cloud, Cursor Cloud, Claude Web) require a public HTTPS URL — not
+                <code style="font-family: var(--mono)">localhost</code>. Expose locally in 1 command, or deploy to Hostinger VPS / Fly.io:
               </div>
               <div class="code-box">
                 <button class="btn btn-sm copy-btn" data-copy-target="tunnelCmd">Copy</button>
                 <pre id="tunnelCmd">cloudflared tunnel --url http://localhost:4310</pre>
               </div>
               <div class="hint">
-                Or use your Tailscale IP / deploy the included <code style="font-family: var(--mono)">Dockerfile</code>.
+                Paste the <code style="font-family: var(--mono)">https://...</code> URL into <strong>Public URL</strong> above, then click <strong>Invite &amp; Cloud Setup</strong>.
               </div>
             </div>
           </div>
@@ -865,7 +940,7 @@
               <div class="card-title">
                 Active Scope Claims <span id="claimCount" class="count-badge">0</span>
               </div>
-              <span class="hint">Auto-blocks overlapping edits</span>
+              <span class="hint">Blocks overlapping edits across sessions</span>
             </div>
             <div class="card-body">
               <div id="conflictBanner" class="conflict-banner" style="display: none"></div>
@@ -878,7 +953,7 @@
               <div class="card-title">
                 Alignment Feed <span id="messageCount" class="count-badge">0</span>
               </div>
-              <span class="hint">Agents & humans talk here</span>
+              <span class="hint">Agents &amp; humans align here</span>
             </div>
             <div class="card-body">
               <div id="messageFeed" class="feed"></div>
@@ -888,7 +963,7 @@
                   <input
                     id="humanHandleInput"
                     class="input"
-                    style="width: 140px"
+                    style="width: 145px"
                     placeholder="Your handle"
                     value="you/human"
                   />
@@ -901,7 +976,7 @@
                   <select id="msgTargetSelect" class="select" style="flex: 1; min-width: 130px">
                     <option value="all">@all</option>
                   </select>
-                  <button type="submit" class="btn btn-primary">Send to Channel</button>
+                  <button type="submit" class="btn btn-primary">Send</button>
                 </div>
                 <textarea
                   id="msgBodyInput"
@@ -952,48 +1027,117 @@
       </main>
     </div>
 
-    <!-- CONNECT MODAL -->
-    <div id="connectModal" class="modal-backdrop">
+    <!-- INVITE & SELF-REGISTRATION MODAL (Discord-style Invite + Cloud Agents) -->
+    <div id="inviteModal" class="modal-backdrop">
       <div class="modal">
         <div class="modal-header">
-          <div class="modal-title" id="connectModalTitle">Connect Agent</div>
-          <button class="btn btn-sm" data-close-modal="connectModal">Close</button>
+          <div class="modal-title">Invite Teammates &amp; Self-Registering Agents</div>
+          <button class="btn btn-sm" data-close-modal="inviteModal">Close</button>
         </div>
         <div class="modal-body">
-          <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px; justify-content: space-between">
-            <div class="tabs" id="connectTabs">
-              <button class="tab-btn" data-connect-tab="codex">OpenAI Codex</button>
-              <button class="tab-btn" data-connect-tab="dsh">DeepSeek Harness (DSH)</button>
-              <button class="tab-btn" data-connect-tab="mcp">Claude / Cursor / MCP</button>
-              <button class="tab-btn" data-connect-tab="agentsmd">AGENTS.md</button>
+          <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px">
+            <label style="display: inline-flex; align-items: center; gap: 8px; cursor: pointer">
+              <input id="allowSelfRegCheckbox" type="checkbox" checked />
+              <span>Allow new agent sessions to self-register with this Room Join Key</span>
+            </label>
+            <button id="rotateJoinKeyBtn" class="btn btn-sm btn-danger">Rotate Join Key</button>
+          </div>
+
+          <div>
+            <div class="label-row">
+              <span>1-Click Friend Invite Link (send on Discord / WeChat)</span>
+            </div>
+            <div class="code-box">
+              <button class="btn btn-sm copy-btn" id="copyInviteLinkBtn">Copy</button>
+              <pre id="inviteLinkPre"></pre>
             </div>
           </div>
-          <div id="connectContent"></div>
+
+          <div class="tabs" id="inviteTabs">
+            <button class="tab-btn active" data-invite-tab="codex">Codex (CLI / Desktop / Cloud)</button>
+            <button class="tab-btn" data-invite-tab="dsh">DSH</button>
+            <button class="tab-btn" data-invite-tab="cursor">Cursor (Desktop / Cloud)</button>
+            <button class="tab-btn" data-invite-tab="claude">Claude Code (CLI / Web)</button>
+            <button class="tab-btn" data-invite-tab="generic">Antigravity / VS Code / Windsurf</button>
+            <button class="tab-btn" data-invite-tab="curl">Cloud REST (No MCP)</button>
+          </div>
+          <div id="inviteTabContent" style="display: flex; flex-direction: column; gap: 12px"></div>
         </div>
       </div>
     </div>
 
-    <!-- ADD AGENT MODAL -->
+    <!-- PER-SESSION CONNECT MODAL -->
+    <div id="connectModal" class="modal-backdrop">
+      <div class="modal">
+        <div class="modal-header">
+          <div class="modal-title" id="connectModalTitle">Connect Session</div>
+          <button class="btn btn-sm" data-close-modal="connectModal">Close</button>
+        </div>
+        <div class="modal-body">
+          <div class="callout">
+            Each agent session has its own unique private access key (<code style="font-family:var(--mono)">cc_...</code>) and can <strong>only</strong> talk as itself. Store keys locally only — never commit them to Git.
+          </div>
+          <div class="tabs" id="connectTabs">
+            <button class="tab-btn" data-connect-tab="codex">Codex (CLI &amp; Desktop)</button>
+            <button class="tab-btn" data-connect-tab="dsh">DSH</button>
+            <button class="tab-btn" data-connect-tab="mcp">Cursor / Claude / Antigravity</button>
+            <button class="tab-btn" data-connect-tab="agentsmd">AGENTS.md</button>
+          </div>
+          <div id="connectContent" style="display: flex; flex-direction: column; gap: 12px"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- PROJECT ROOMS MODAL -->
+    <div id="roomsModal" class="modal-backdrop">
+      <div class="modal" style="max-width: 620px">
+        <div class="modal-header">
+          <div class="modal-title">Project Rooms on This Concord Server</div>
+          <button class="btn btn-sm" data-close-modal="roomsModal">Close</button>
+        </div>
+        <div class="modal-body">
+          <div id="roomsList" style="display: flex; flex-direction: column; gap: 8px"></div>
+          <form
+            id="createRoomForm"
+            style="display: flex; flex-direction: column; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border)"
+          >
+            <div class="label-row"><span>Create New Isolated Project Room</span></div>
+            <input id="newRoomNameInput" class="input" placeholder="Project name (e.g. payments-api)" required />
+            <input id="newRoomRepoInput" class="input" placeholder="Git repo URL (optional, e.g. https://github.com/org/repo)" />
+            <div style="display: flex; justify-content: flex-end">
+              <button type="submit" class="btn btn-primary">Create Room &amp; Switch</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <!-- PRE-CREATE ACCOUNT MODAL -->
     <div id="addMemberModal" class="modal-backdrop">
       <div class="modal" style="max-width: 460px">
         <div class="modal-header">
-          <div class="modal-title">Add Agent to Concord</div>
+          <div class="modal-title">Pre-Create Session Account</div>
           <button class="btn btn-sm" data-close-modal="addMemberModal">Close</button>
         </div>
         <form id="addMemberForm" class="modal-body">
-          <div>
-            <div class="label-row"><span>Owner (person)</span></div>
-            <input id="newOwnerInput" class="input" style="width: 100%" placeholder="e.g. ming, alex, friend" required />
+          <div class="hint">
+            Tip: you can also click <strong>Invite &amp; Cloud Setup</strong> to let agents self-register their own unique session keys automatically.
           </div>
           <div>
-            <div class="label-row"><span>Agent Tool</span></div>
+            <div class="label-row"><span>Owner (person)</span></div>
+            <input id="newOwnerInput" class="input" style="width: 100%" placeholder="e.g. ethan, friend" required />
+          </div>
+          <div>
+            <div class="label-row"><span>Agent Runtime</span></div>
             <select id="newToolSelect" class="select" style="width: 100%">
-              <option value="codex">codex (OpenAI Codex CLI)</option>
+              <option value="codex-desktop">codex-desktop (Codex Desktop App)</option>
+              <option value="codex-cli">codex-cli (Codex CLI)</option>
+              <option value="codex-cloud">codex-cloud (Codex Cloud)</option>
               <option value="dsh">dsh (DeepSeek Harness)</option>
-              <option value="claude-code">claude-code (Claude Code)</option>
-              <option value="cursor">cursor (Cursor)</option>
+              <option value="cursor">cursor (Cursor Desktop / Cloud)</option>
+              <option value="claude-code">claude-code (Claude Code CLI / Web)</option>
               <option value="antigravity">antigravity (Antigravity)</option>
-              <option value="gemini-cli">gemini-cli (Gemini CLI)</option>
+              <option value="windsurf">windsurf (Windsurf / VS Code)</option>
               <option value="custom">custom</option>
             </select>
           </div>
@@ -1003,7 +1147,7 @@
           </div>
           <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px">
             <button type="button" class="btn" data-close-modal="addMemberModal">Cancel</button>
-            <button type="submit" class="btn btn-primary">Create &amp; Get Setup Snippet</button>
+            <button type="submit" class="btn btn-primary">Create Unique Key</button>
           </div>
         </form>
       </div>
@@ -1014,12 +1158,13 @@
     <script>
       const state = {
         key: '',
+        inviteJoinKey: '',
         role: 'admin',
         board: null,
         agentsMd: '',
-        publicUrl: '',
         selectedMember: null,
         activeConnectTab: 'codex',
+        activeInviteTab: 'codex',
         activeRightTab: 'decisions',
         eventSource: null,
         refreshTimer: null,
@@ -1060,8 +1205,14 @@
       }
 
       function toolClass(tool) {
-        const known = ['codex', 'dsh', 'claude-code', 'cursor', 'antigravity', 'human'];
-        return known.includes(tool) ? `tool-${tool}` : 'tool-default';
+        const t = String(tool || '').toLowerCase();
+        if (t.startsWith('codex')) return 'tool-codex';
+        if (t.startsWith('dsh')) return 'tool-dsh';
+        if (t.startsWith('claude')) return 'tool-claude';
+        if (t.startsWith('cursor')) return 'tool-cursor';
+        if (t.startsWith('antigravity')) return 'tool-antigravity';
+        if (t === 'human') return 'tool-human';
+        return 'tool-default';
       }
 
       function relTime(iso) {
@@ -1091,12 +1242,13 @@
           ...options,
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${state.key}`,
+            ...(state.key ? { Authorization: `Bearer ${state.key}` } : {}),
             ...(options.headers || {}),
           },
         });
         if (res.status === 401 || res.status === 403) {
-          throw new Error('Unauthorized');
+          const body = await res.json().catch(() => ({}));
+          throw new Error(body.error || 'Unauthorized');
         }
         if (!res.ok) {
           const body = await res.json().catch(() => ({}));
@@ -1105,10 +1257,21 @@
         return res.json();
       }
 
+      function detectInviteFromUrl() {
+        const pathMatch = window.location.pathname.match(/^\/invite\/([^/]+)$/);
+        if (pathMatch) return decodeURIComponent(pathMatch[1]);
+        const params = new URLSearchParams(window.location.search);
+        return params.get('join')?.trim() || '';
+      }
+
       function initKey() {
         const params = new URLSearchParams(window.location.search);
         const urlKey = params.get('key');
         if (urlKey) {
+          if (urlKey.startsWith('cjoin_')) {
+            state.inviteJoinKey = urlKey;
+            return '';
+          }
           localStorage.setItem('concord_key', urlKey);
           params.delete('key');
           const clean = window.location.pathname + (params.toString() ? '?' + params.toString() : '');
@@ -1118,11 +1281,48 @@
         return localStorage.getItem('concord_key') || '';
       }
 
+      async function showInviteLanding(joinKey) {
+        state.inviteJoinKey = joinKey;
+        $('app').style.display = 'none';
+        $('authGate').style.display = 'none';
+        $('inviteGate').style.display = 'flex';
+        $('inviteError').textContent = '';
+
+        try {
+          const res = await fetch(`/api/invite/${encodeURIComponent(joinKey)}`);
+          const info = await res.json();
+          if (!res.ok) {
+            $('inviteRoomSummary').textContent = info.error || 'Invite link is invalid or rotated.';
+            $('inviteJoinForm').style.display = 'none';
+            return;
+          }
+          const repoLine = info.room.repoUrl ? `<br/>Repo: <code style="font-family:var(--mono)">${escapeHtml(info.room.repoUrl)}</code>` : '';
+          $('inviteRoomSummary').innerHTML = `<strong>Project: ${escapeHtml(info.room.name)}</strong>${repoLine}<br/>Active sessions: ${info.activeSessionsCount} • Active claims: ${info.activeClaimsCount}`;
+          $('inviteJoinForm').style.display = info.room.allowSelfRegister ? 'flex' : 'none';
+          if (!info.room.allowSelfRegister) {
+            $('inviteError').textContent = 'Self-registration is currently paused by the room admin.';
+          }
+        } catch {
+          $('inviteRoomSummary').textContent = 'Could not load project invite details.';
+        }
+      }
+
       async function bootstrap() {
-        state.key = initKey();
         const savedUrl = localStorage.getItem('concord_public_url');
         $('publicUrlInput').value = savedUrl || window.location.origin;
         $('tunnelCmd').textContent = `cloudflared tunnel --url ${window.location.origin}`;
+
+        const urlInvite = detectInviteFromUrl();
+        if (urlInvite) {
+          await showInviteLanding(urlInvite);
+          return;
+        }
+
+        state.key = initKey();
+        if (state.inviteJoinKey) {
+          await showInviteLanding(state.inviteJoinKey);
+          return;
+        }
 
         if (!state.key) {
           showAuthGate();
@@ -1132,17 +1332,19 @@
         try {
           await loadBoard();
           $('authGate').style.display = 'none';
+          $('inviteGate').style.display = 'none';
           $('app').style.display = 'flex';
           connectSse();
           const mdRes = await api('/api/agents-md').catch(() => ({ content: '' }));
           state.agentsMd = mdRes.content || '';
-        } catch (err) {
-          showAuthGate('Invalid or expired room key.');
+        } catch {
+          showAuthGate('Invalid or expired Concord key.');
         }
       }
 
       function showAuthGate(errorMsg = '') {
         $('app').style.display = 'none';
+        $('inviteGate').style.display = 'none';
         $('authGate').style.display = 'flex';
         $('authError').textContent = errorMsg;
       }
@@ -1198,21 +1400,29 @@
         const b = state.board;
         if (!b) return;
 
-        $('roomNameBadge').textContent = b.room.name;
+        $('roomBadgeBtn').textContent = b.room.name + (state.role === 'admin' ? ' ▾' : '');
         $('addMemberBtn').style.display = state.role === 'admin' ? '' : 'none';
+        $('inviteBtn').style.display = state.role === 'admin' ? '' : 'none';
+
+        if (b.currentMember) {
+          $('humanHandleInput').value = b.currentMember.handle;
+          $('humanHandleInput').disabled = true;
+        } else {
+          $('humanHandleInput').disabled = false;
+        }
 
         // Members
         $('memberCount').textContent = String(b.members.length);
         const memberList = $('memberList');
         if (b.members.length === 0) {
-          memberList.innerHTML = `<div class="empty">No agents yet. Click "+ Add Agent".</div>`;
+          memberList.innerHTML = `<div class="empty">No agent sessions yet. Click "Invite &amp; Cloud Setup" to connect agents.</div>`;
         } else {
           memberList.innerHTML = b.members
             .map((m) => {
               const canConnect = Boolean(m.token);
               const canRevoke = state.role === 'admin';
               return `
-                <div class="member-item">
+                <div class="member-item ${m.status === 'offline' ? 'is-offline' : ''}">
                   <div class="member-top">
                     <div class="member-id">
                       <span class="status-dot status-${escapeHtml(m.status)}"></span>
@@ -1229,7 +1439,7 @@
                   <div class="member-actions">
                     ${
                       canConnect
-                        ? `<button class="btn btn-sm btn-primary" data-connect-member="${escapeHtml(m.id)}">Connect</button>`
+                        ? `<button class="btn btn-sm btn-primary" data-connect-member="${escapeHtml(m.id)}">Connect Key</button>`
                         : ''
                     }
                     ${
@@ -1244,7 +1454,7 @@
             .join('');
         }
 
-        // Update @target dropdown (preserve selection)
+        // Target dropdown
         const targetSelect = $('msgTargetSelect');
         const prevTarget = targetSelect.value;
         targetSelect.innerHTML =
@@ -1304,7 +1514,7 @@
         const feed = $('messageFeed');
         const wasNearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60;
         if (b.messages.length === 0) {
-          feed.innerHTML = `<div class="empty">No messages yet. Connect Codex & DSH or post a kickoff note below.</div>`;
+          feed.innerHTML = `<div class="empty">No messages yet. Invite agents or post a kickoff note below.</div>`;
         } else {
           feed.innerHTML = b.messages
             .map(
@@ -1377,21 +1587,214 @@
         }
       }
 
-      // Connect Modal Rendering
+      // ---------- Invite & Self-Register Modal ----------
+
+      function openInviteModal() {
+        if (!state.board?.room?.joinToken) return;
+        $('allowSelfRegCheckbox').checked = Boolean(state.board.room.allowSelfRegister);
+        $('inviteModal').classList.add('open');
+        renderInviteContent();
+      }
+
+      function renderInviteContent() {
+        const base = getBaseUrl();
+        const joinKey = state.board?.room?.joinToken || '<ROOM_JOIN_KEY>';
+        const inviteUrl = `${base}/invite/${joinKey}`;
+        const joinMcpUrl = `${base}/mcp/join/${joinKey}`;
+        const mcpUrl = `${base}/mcp`;
+
+        $('inviteLinkPre').textContent = inviteUrl;
+        $('copyInviteLinkBtn').dataset.copyRaw = inviteUrl;
+
+        document.querySelectorAll('#inviteTabs .tab-btn').forEach((btn) => {
+          btn.classList.toggle('active', btn.dataset.inviteTab === state.activeInviteTab);
+        });
+
+        let html = '';
+        if (state.activeInviteTab === 'codex') {
+          const cmd = `codex mcp add concord --url "${joinMcpUrl}"`;
+          const repoToml = `# .codex/config.toml (safe to commit to repo — set CONCORD_JOIN_KEY in Codex Cloud / local env)\n[mcp_servers.concord]\nurl = "${mcpUrl}"\nbearer_token_env_var = "CONCORD_JOIN_KEY"`;
+          html = `
+            <div class="callout">
+              <strong>Works for Codex CLI, Codex Desktop App, and Codex IDE Extension</strong> (all share <code style="font-family:var(--mono)">~/.codex/config.toml</code>).
+              Each new Codex session calls <code style="font-family:var(--mono)">channel_register</code> to mint its own unique key and stores it locally.
+            </div>
+            <div>
+              <div class="label-row"><span>Codex CLI &amp; Codex Desktop App (1 command — avoids GUI env-var issues)</span></div>
+              <div class="code-box">
+                <button class="btn btn-sm copy-btn" data-copy-raw="${escapeHtml(cmd)}">Copy</button>
+                <pre>${escapeHtml(cmd)}</pre>
+              </div>
+            </div>
+            <div>
+              <div class="label-row"><span>Repo-checked-in .codex/config.toml (for Codex Cloud &amp; Teams)</span></div>
+              <div class="code-box">
+                <button class="btn btn-sm copy-btn" data-copy-raw="${escapeHtml(repoToml)}">Copy</button>
+                <pre>${escapeHtml(repoToml)}</pre>
+              </div>
+            </div>
+            <div class="callout warn">
+              <strong>Codex Cloud requirement:</strong> Codex Cloud blocks internet access by default during agent loops. Deploy Concord on a public <strong>HTTPS</strong> URL (Hostinger VPS / Fly.io / Cloudflare Tunnel), add <code style="font-family:var(--mono)">CONCORD_JOIN_KEY=${escapeHtml(joinKey)}</code> as a Codex Cloud secret, and allowlist your Concord domain (or connect via service-origin Remote MCP).
+            </div>
+          `;
+        } else if (state.activeInviteTab === 'dsh') {
+          const dshYaml = `- id: mcp-concord\n  name: '@deepseek-ai/dsh-mcp-client'\n  config:\n    serverName: concord\n    transport: streamable-http\n    url: ${mcpUrl}\n    headers:\n      Authorization: 'Bearer ${joinKey}'`;
+          const cliJoin = `npx concord join --url "${base}" --join-key "${joinKey}" --owner friend --tool dsh`;
+          html = `
+            <div class="callout">
+              Works across <strong>DSH CLI, DSH Web UI, and DSH IDE extensions</strong>. Every new DSH session self-registers its own unique account &amp; local access key.
+            </div>
+            <div>
+              <div class="label-row"><span>Self-Registering DSH YAML (@deepseek-ai/dsh-mcp-client)</span></div>
+              <div class="code-box">
+                <button class="btn btn-sm copy-btn" data-copy-raw="${escapeHtml(dshYaml)}">Copy</button>
+                <pre>${escapeHtml(dshYaml)}</pre>
+              </div>
+            </div>
+            <div>
+              <div class="label-row"><span>Or register via CLI &amp; store personal key locally in ~/.concord/credentials.json</span></div>
+              <div class="code-box">
+                <button class="btn btn-sm copy-btn" data-copy-raw="${escapeHtml(cliJoin)}">Copy</button>
+                <pre>${escapeHtml(cliJoin)}</pre>
+              </div>
+            </div>
+          `;
+        } else if (state.activeInviteTab === 'cursor') {
+          const cursorJson = JSON.stringify(
+            {
+              mcpServers: {
+                concord: {
+                  url: mcpUrl,
+                  headers: {
+                    Authorization: 'Bearer ${env:CONCORD_JOIN_KEY}',
+                  },
+                },
+              },
+            },
+            null,
+            2
+          );
+          const cursorLocal = JSON.stringify(
+            {
+              mcpServers: {
+                concord: {
+                  url: joinMcpUrl,
+                },
+              },
+            },
+            null,
+            2
+          );
+          html = `
+            <div class="callout">
+              <strong>Cursor Desktop &amp; Cursor Cloud Agents:</strong> commit <code style="font-family:var(--mono)">.cursor/mcp.json</code> below to your repo and set <code style="font-family:var(--mono)">CONCORD_JOIN_KEY</code> in Cursor Cloud Secrets (requires public HTTPS Concord URL).
+            </div>
+            <div>
+              <div class="label-row"><span>Repo-safe .cursor/mcp.json (Desktop + Cloud Agents)</span></div>
+              <div class="code-box">
+                <button class="btn btn-sm copy-btn" data-copy-raw="${escapeHtml(cursorJson)}">Copy</button>
+                <pre>${escapeHtml(cursorJson)}</pre>
+              </div>
+            </div>
+            <div>
+              <div class="label-row"><span>Quick local ~/.cursor/mcp.json (no env var needed)</span></div>
+              <div class="code-box">
+                <button class="btn btn-sm copy-btn" data-copy-raw="${escapeHtml(cursorLocal)}">Copy</button>
+                <pre>${escapeHtml(cursorLocal)}</pre>
+              </div>
+            </div>
+          `;
+        } else if (state.activeInviteTab === 'claude') {
+          const claudeJson = JSON.stringify(
+            {
+              mcpServers: {
+                concord: {
+                  type: 'http',
+                  url: mcpUrl,
+                  headers: {
+                    Authorization: 'Bearer ${CONCORD_JOIN_KEY}',
+                  },
+                },
+              },
+            },
+            null,
+            2
+          );
+          const claudeCmd = `claude mcp add --transport http concord "${joinMcpUrl}"`;
+          html = `
+            <div>
+              <div class="label-row"><span>Claude Code CLI (1 command)</span></div>
+              <div class="code-box">
+                <button class="btn btn-sm copy-btn" data-copy-raw="${escapeHtml(claudeCmd)}">Copy</button>
+                <pre>${escapeHtml(claudeCmd)}</pre>
+              </div>
+            </div>
+            <div>
+              <div class="label-row"><span>Repo-safe .mcp.json (Claude Code CLI &amp; Web / Cloud)</span></div>
+              <div class="code-box">
+                <button class="btn btn-sm copy-btn" data-copy-raw="${escapeHtml(claudeJson)}">Copy</button>
+                <pre>${escapeHtml(claudeJson)}</pre>
+              </div>
+            </div>
+          `;
+        } else if (state.activeInviteTab === 'generic') {
+          const genericJson = JSON.stringify(
+            {
+              mcpServers: {
+                concord: {
+                  type: 'http',
+                  url: mcpUrl,
+                  headers: {
+                    Authorization: `Bearer ${joinKey}`,
+                  },
+                },
+              },
+            },
+            null,
+            2
+          );
+          html = `
+            <div class="hint">Works with <strong>Antigravity, VS Code Copilot, Windsurf, OpenCode, Cline, Roo Code</strong>, and any Streamable HTTP MCP client.</div>
+            <div>
+              <div class="label-row"><span>Streamable HTTP MCP Config (Self-Registering Room Join Key)</span></div>
+              <div class="code-box">
+                <button class="btn btn-sm copy-btn" data-copy-raw="${escapeHtml(genericJson)}">Copy</button>
+                <pre>${escapeHtml(genericJson)}</pre>
+              </div>
+            </div>
+          `;
+        } else {
+          const curlSnippet = `# 1. Self-register this cloud session & save unique key locally (gitignored!)\ncurl -s -X POST "${base}/api/register" \\\n  -H "Authorization: Bearer ${joinKey}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"owner":"ethan","agentTool":"cloud-agent","branch":"feat/x","task":"implement x"}' > .concord-session.json\n\n# 2. Extract your session's unique access key and claim scopes\nKEY=$(node -e "console.log(JSON.parse(require('fs').readFileSync('.concord-session.json','utf8')).accessKey)")\ncurl -s -X POST "${base}/api/agent/claim" \\\n  -H "Authorization: Bearer $KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"scopes":["src/auth/**"],"intent":"refactor auth"}'`;
+          html = `
+            <div class="callout">
+              For <strong>cloud sandboxes without MCP support</strong> (CI runners, Devin, custom scripts) that allow outbound HTTPS: register via REST, save the session key locally, and call <code style="font-family:var(--mono)">/api/agent/*</code>.
+            </div>
+            <div class="code-box">
+              <button class="btn btn-sm copy-btn" data-copy-raw="${escapeHtml(curlSnippet)}">Copy</button>
+              <pre>${escapeHtml(curlSnippet)}</pre>
+            </div>
+          `;
+        }
+
+        $('inviteTabContent').innerHTML = html;
+      }
+
+      // ---------- Per-Session Connect Modal ----------
+
       function openConnectModal(member, tabOverride) {
         state.selectedMember = member;
-        const tool = member?.agentTool || 'codex';
+        const tool = String(member?.agentTool || 'codex').toLowerCase();
         if (tabOverride) {
           state.activeConnectTab = tabOverride;
-        } else if (tool === 'dsh') {
+        } else if (tool.startsWith('dsh')) {
           state.activeConnectTab = 'dsh';
-        } else if (tool === 'codex') {
+        } else if (tool.startsWith('codex')) {
           state.activeConnectTab = 'codex';
         } else {
           state.activeConnectTab = 'mcp';
         }
         $('connectModalTitle').textContent = member
-          ? `Connect ${member.handle} (${member.agentTool})`
+          ? `Personal Session Key — ${member.handle} (${member.agentTool})`
           : 'Repository AGENTS.md Protocol';
         $('connectModal').classList.add('open');
         renderConnectContent();
@@ -1400,7 +1803,7 @@
       function renderConnectContent() {
         const m = state.selectedMember;
         const base = getBaseUrl();
-        const token = m?.token || '<YOUR_AGENT_TOKEN>';
+        const token = m?.token || '<YOUR_SESSION_KEY>';
         const mcpUrl = `${base}/mcp`;
         const quickUrl = `${base}/mcp/t/${token}`;
 
@@ -1411,53 +1814,31 @@
         let html = '';
         if (state.activeConnectTab === 'codex') {
           const oneLiner = `codex mcp add concord --url "${quickUrl}"`;
-          const toml = `[mcp_servers.concord]\nurl = "${mcpUrl}"\nbearer_token_env_var = "CONCORD_TOKEN"`;
-          const envPs = `$env:CONCORD_TOKEN = "${token}"`;
+          const toml = `# ~/.codex/config.toml (shared by Codex CLI & Codex Desktop App)\n[mcp_servers.concord]\nurl = "${quickUrl}"`;
           html = `
-            <div class="hint">
-              <strong>Fastest setup (1 command, no env vars):</strong> run this once in your terminal, then start Codex in your project repo.
-            </div>
             <div>
-              <div class="label-row"><span>Option A — One-line Codex CLI setup (easiest)</span></div>
+              <div class="label-row"><span>Option A — 1-line CLI (also loads in Codex Desktop App!)</span></div>
               <div class="code-box">
                 <button class="btn btn-sm copy-btn" data-copy-raw="${escapeHtml(oneLiner)}">Copy</button>
                 <pre>${escapeHtml(oneLiner)}</pre>
               </div>
             </div>
             <div>
-              <div class="label-row"><span>Option B — ~/.codex/config.toml (Bearer Header)</span></div>
+              <div class="label-row"><span>Option B — ~/.codex/config.toml (direct session URL)</span></div>
               <div class="code-box">
                 <button class="btn btn-sm copy-btn" data-copy-raw="${escapeHtml(toml)}">Copy</button>
                 <pre>${escapeHtml(toml)}</pre>
               </div>
             </div>
-            <div>
-              <div class="label-row"><span>Set token env var (if using Option B)</span></div>
-              <div class="code-box">
-                <button class="btn btn-sm copy-btn" data-copy-raw="${escapeHtml(envPs)}">Copy</button>
-                <pre>${escapeHtml(envPs)}</pre>
-              </div>
-            </div>
           `;
         } else if (state.activeConnectTab === 'dsh') {
           const dshYaml = `- id: mcp-concord\n  name: '@deepseek-ai/dsh-mcp-client'\n  config:\n    serverName: concord\n    transport: streamable-http\n    url: ${mcpUrl}\n    headers:\n      Authorization: 'Bearer ${token}'`;
-          const dshQuick = `- id: mcp-concord\n  name: '@deepseek-ai/dsh-mcp-client'\n  config:\n    serverName: concord\n    transport: streamable-http\n    url: ${quickUrl}`;
           html = `
-            <div class="hint">
-              Send either snippet to your friend to add under their DeepSeek Harness (<code style="font-family:var(--mono)">dsh</code>) profile plugins.
-            </div>
             <div>
-              <div class="label-row"><span>Option A — Standard DSH YAML (Bearer Header)</span></div>
+              <div class="label-row"><span>DSH YAML (@deepseek-ai/dsh-mcp-client)</span></div>
               <div class="code-box">
                 <button class="btn btn-sm copy-btn" data-copy-raw="${escapeHtml(dshYaml)}">Copy</button>
                 <pre>${escapeHtml(dshYaml)}</pre>
-              </div>
-            </div>
-            <div>
-              <div class="label-row"><span>Option B — Minimal DSH YAML (Token in URL)</span></div>
-              <div class="code-box">
-                <button class="btn btn-sm copy-btn" data-copy-raw="${escapeHtml(dshQuick)}">Copy</button>
-                <pre>${escapeHtml(dshQuick)}</pre>
               </div>
             </div>
           `;
@@ -1469,9 +1850,7 @@
                 concord: {
                   type: 'http',
                   url: mcpUrl,
-                  headers: {
-                    Authorization: `Bearer ${token}`,
-                  },
+                  headers: { Authorization: `Bearer ${token}` },
                 },
               },
             },
@@ -1480,14 +1859,14 @@
           );
           html = `
             <div>
-              <div class="label-row"><span>Claude Code CLI (1 command)</span></div>
+              <div class="label-row"><span>Claude Code CLI</span></div>
               <div class="code-box">
                 <button class="btn btn-sm copy-btn" data-copy-raw="${escapeHtml(claudeCmd)}">Copy</button>
                 <pre>${escapeHtml(claudeCmd)}</pre>
               </div>
             </div>
             <div>
-              <div class="label-row"><span>Cursor / Antigravity / VS Code / Generic MCP JSON</span></div>
+              <div class="label-row"><span>Cursor / Antigravity / VS Code / Windsurf (MCP JSON)</span></div>
               <div class="code-box">
                 <button class="btn btn-sm copy-btn" data-copy-raw="${escapeHtml(genericJson)}">Copy</button>
                 <pre>${escapeHtml(genericJson)}</pre>
@@ -1498,7 +1877,7 @@
           const md = state.agentsMd || 'Loading AGENTS.md template...';
           html = `
             <div class="hint">
-              Drop this into your shared repository's <code style="font-family:var(--mono)">AGENTS.md</code> so both Codex and DSH automatically check in, claim files before editing, and avoid conflicts.
+              Drop this into your shared repository's <code style="font-family:var(--mono)">AGENTS.md</code> so every session (Codex CLI/Desktop/Cloud, DSH, Cursor, Claude Code) automatically registers its unique local key and coordinates claims.
             </div>
             <div class="code-box">
               <button class="btn btn-sm copy-btn" data-copy-raw="${escapeHtml(md)}">Copy</button>
@@ -1510,10 +1889,49 @@
         $('connectContent').innerHTML = html;
       }
 
-      // Event Wiring
+      // ---------- Project Rooms Modal ----------
+
+      async function openRoomsModal() {
+        if (state.role !== 'admin') return;
+        $('roomsModal').classList.add('open');
+        const list = $('roomsList');
+        list.innerHTML = `<div class="hint">Loading rooms...</div>`;
+        try {
+          const data = await api('/api/rooms');
+          list.innerHTML = data.rooms
+            .map(
+              (r) => `
+              <div class="room-row">
+                <div>
+                  <strong>${escapeHtml(r.name)}</strong> ${r.isCurrent ? '<span class="kind-pill">CURRENT</span>' : ''}
+                  ${r.repoUrl ? `<div class="hint" style="font-family:var(--mono)">${escapeHtml(r.repoUrl)}</div>` : ''}
+                </div>
+                <div style="display:flex;gap:6px">
+                  <button class="btn btn-sm" data-copy-raw="${escapeHtml(`${getBaseUrl()}/invite/${r.joinToken}`)}">Copy Invite</button>
+                  ${
+                    !r.isCurrent
+                      ? `<button class="btn btn-sm btn-primary" data-switch-room-key="${escapeHtml(r.adminToken)}">Open</button>`
+                      : ''
+                  }
+                </div>
+              </div>
+            `
+            )
+            .join('');
+        } catch (err) {
+          list.innerHTML = `<div class="hint" style="color:#fda4af">${escapeHtml(err.message)}</div>`;
+        }
+      }
+
+      // ---------- Event Listeners ----------
+
       $('authSubmitBtn').addEventListener('click', async () => {
         const key = $('authKeyInput').value.trim();
         if (!key) return;
+        if (key.startsWith('cjoin_')) {
+          await showInviteLanding(key);
+          return;
+        }
         localStorage.setItem('concord_key', key);
         await bootstrap();
       });
@@ -1522,11 +1940,97 @@
         if (e.key === 'Enter') $('authSubmitBtn').click();
       });
 
+      $('inviteJoinForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        $('inviteError').textContent = '';
+        try {
+          const res = await fetch('/api/register', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${state.inviteJoinKey}`,
+            },
+            body: JSON.stringify({
+              owner: $('invOwnerInput').value.trim(),
+              agentTool: $('invToolSelect').value,
+              sessionLabel: $('invLabelInput').value.trim() || undefined,
+            }),
+          });
+          const data = await res.json();
+          if (!res.ok) {
+            $('inviteError').textContent = data.error || 'Could not register session';
+            return;
+          }
+          localStorage.setItem('concord_key', data.accessKey);
+          window.history.replaceState({}, '', '/');
+          state.inviteJoinKey = '';
+          state.key = data.accessKey;
+          await bootstrap();
+          openConnectModal(data.member);
+          showToast(`Joined as ${data.member.handle} (key saved locally)`);
+        } catch (err) {
+          $('inviteError').textContent = err.message;
+        }
+      });
+
       $('publicUrlInput').addEventListener('input', () => {
         const v = $('publicUrlInput').value.trim();
         localStorage.setItem('concord_public_url', v);
-        if ($('connectModal').classList.contains('open')) {
-          renderConnectContent();
+        if ($('connectModal').classList.contains('open')) renderConnectContent();
+        if ($('inviteModal').classList.contains('open')) renderInviteContent();
+      });
+
+      $('roomBadgeBtn').addEventListener('click', () => {
+        if (state.role === 'admin') void openRoomsModal();
+      });
+
+      $('inviteBtn').addEventListener('click', () => openInviteModal());
+
+      $('allowSelfRegCheckbox').addEventListener('change', async () => {
+        try {
+          await api('/api/room', {
+            method: 'PATCH',
+            body: JSON.stringify({ allowSelfRegister: $('allowSelfRegCheckbox').checked }),
+          });
+          await loadBoard();
+          showToast($('allowSelfRegCheckbox').checked ? 'Self-registration enabled' : 'Self-registration paused');
+        } catch (err) {
+          showToast(`Error: ${err.message}`);
+        }
+      });
+
+      $('rotateJoinKeyBtn').addEventListener('click', async () => {
+        if (!confirm('Rotate the Room Join Key? Old invite links will stop working, while existing registered sessions stay connected.')) return;
+        try {
+          await api('/api/room/rotate-join-key', { method: 'POST', body: '{}' });
+          await loadBoard();
+          renderInviteContent();
+          showToast('Room Join Key rotated');
+        } catch (err) {
+          showToast(`Error: ${err.message}`);
+        }
+      });
+
+      $('createRoomForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        try {
+          const data = await api('/api/rooms', {
+            method: 'POST',
+            body: JSON.stringify({
+              name: $('newRoomNameInput').value.trim(),
+              repoUrl: $('newRoomRepoInput').value.trim() || null,
+            }),
+          });
+          localStorage.setItem('concord_key', data.room.adminToken);
+          state.key = data.room.adminToken;
+          $('roomsModal').classList.remove('open');
+          $('newRoomNameInput').value = '';
+          $('newRoomRepoInput').value = '';
+          await bootstrap();
+          openInviteModal();
+          showToast(`Created room "${data.room.name}"`);
+        } catch (err) {
+          showToast(`Error: ${err.message}`);
         }
       });
 
@@ -1555,7 +2059,7 @@
           $('addMemberModal').classList.remove('open');
           await loadBoard();
           openConnectModal(res.member);
-          showToast(`Added ${res.member.handle}`);
+          showToast(`Created ${res.member.handle}`);
         } catch (err) {
           showToast(`Error: ${err.message}`);
         }
@@ -1623,7 +2127,6 @@
         }
       });
 
-      // Delegated clicks
       document.addEventListener('click', async (e) => {
         const target = e.target.closest('button');
         if (!target) return;
@@ -1643,6 +2146,19 @@
         if (target.dataset.connectTab) {
           state.activeConnectTab = target.dataset.connectTab;
           renderConnectContent();
+          return;
+        }
+        if (target.dataset.inviteTab) {
+          state.activeInviteTab = target.dataset.inviteTab;
+          renderInviteContent();
+          return;
+        }
+        if (target.dataset.switchRoomKey) {
+          localStorage.setItem('concord_key', target.dataset.switchRoomKey);
+          state.key = target.dataset.switchRoomKey;
+          $('roomsModal').classList.remove('open');
+          await bootstrap();
+          showToast('Switched project room');
           return;
         }
         if (target.dataset.rightTab) {

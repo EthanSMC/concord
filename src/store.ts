@@ -80,6 +80,8 @@ export class ChannelStore {
         name TEXT NOT NULL,
         repo_url TEXT,
         admin_token TEXT NOT NULL UNIQUE,
+        join_token TEXT NOT NULL UNIQUE,
+        allow_self_register INTEGER NOT NULL DEFAULT 1,
         created_at TEXT NOT NULL
       );
 
@@ -169,6 +171,25 @@ export class ChannelStore {
       CREATE INDEX IF NOT EXISTS idx_events_room_seq
         ON events (room_id, seq);
     `);
+
+    // Migrate older SQLite databases created before join_token / allow_self_register
+    const roomCols = this.db.prepare(`PRAGMA table_info(rooms)`).all() as Array<Record<string, unknown>>;
+    const colNames = new Set(roomCols.map((c) => String(c.name)));
+    if (!colNames.has('join_token')) {
+      this.db.exec(`ALTER TABLE rooms ADD COLUMN join_token TEXT`);
+    }
+    if (!colNames.has('allow_self_register')) {
+      this.db.exec(`ALTER TABLE rooms ADD COLUMN allow_self_register INTEGER NOT NULL DEFAULT 1`);
+    }
+    const missingJoin = this.db
+      .prepare(`SELECT id FROM rooms WHERE join_token IS NULL OR join_token = ''`)
+      .all() as Array<Record<string, unknown>>;
+    for (const row of missingJoin) {
+      this.db
+        .prepare(`UPDATE rooms SET join_token = ? WHERE id = ?`)
+        .run(randomToken('cjoin'), String(row.id));
+    }
+    this.db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_rooms_join_token ON rooms (join_token)`);
   }
 
   close(): void {
@@ -203,47 +224,89 @@ export class ChannelStore {
       name: name.trim() || 'shared-project',
       repoUrl: repoUrl?.trim() || null,
       adminToken: randomToken('cadm'),
+      joinToken: randomToken('cjoin'),
+      allowSelfRegister: true,
       createdAt: nowIso(),
     };
     this.db
       .prepare(
-        `INSERT INTO rooms (id, name, repo_url, admin_token, created_at)
-         VALUES (?, ?, ?, ?, ?)`
+        `INSERT INTO rooms (id, name, repo_url, admin_token, join_token, allow_self_register, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
       )
-      .run(room.id, room.name, room.repoUrl, room.adminToken, room.createdAt);
+      .run(
+        room.id,
+        room.name,
+        room.repoUrl,
+        room.adminToken,
+        room.joinToken,
+        room.allowSelfRegister ? 1 : 0,
+        room.createdAt
+      );
     return room;
   }
 
   listRooms(): Room[] {
     const rows = this.db
-      .prepare(`SELECT id, name, repo_url, admin_token, created_at FROM rooms ORDER BY created_at ASC`)
+      .prepare(
+        `SELECT id, name, repo_url, admin_token, join_token, allow_self_register, created_at
+         FROM rooms ORDER BY created_at ASC`
+      )
       .all() as Array<Record<string, unknown>>;
     return rows.map(this.mapRoom);
   }
 
   getRoom(roomId: string): Room | null {
     const row = this.db
-      .prepare(`SELECT id, name, repo_url, admin_token, created_at FROM rooms WHERE id = ?`)
+      .prepare(
+        `SELECT id, name, repo_url, admin_token, join_token, allow_self_register, created_at
+         FROM rooms WHERE id = ?`
+      )
       .get(roomId) as Record<string, unknown> | undefined;
     return row ? this.mapRoom(row) : null;
   }
 
   getRoomByAdminToken(adminToken: string): Room | null {
     const row = this.db
-      .prepare(`SELECT id, name, repo_url, admin_token, created_at FROM rooms WHERE admin_token = ?`)
+      .prepare(
+        `SELECT id, name, repo_url, admin_token, join_token, allow_self_register, created_at
+         FROM rooms WHERE admin_token = ?`
+      )
       .get(adminToken) as Record<string, unknown> | undefined;
     return row ? this.mapRoom(row) : null;
   }
 
-  updateRoom(roomId: string, patch: { name?: string; repoUrl?: string | null }): Room | null {
+  getRoomByJoinToken(joinToken: string): Room | null {
+    const row = this.db
+      .prepare(
+        `SELECT id, name, repo_url, admin_token, join_token, allow_self_register, created_at
+         FROM rooms WHERE join_token = ?`
+      )
+      .get(joinToken) as Record<string, unknown> | undefined;
+    return row ? this.mapRoom(row) : null;
+  }
+
+  rotateJoinToken(roomId: string): Room | null {
+    const current = this.getRoom(roomId);
+    if (!current) return null;
+    const nextToken = randomToken('cjoin');
+    this.db.prepare(`UPDATE rooms SET join_token = ? WHERE id = ?`).run(nextToken, roomId);
+    return { ...current, joinToken: nextToken };
+  }
+
+  updateRoom(
+    roomId: string,
+    patch: { name?: string; repoUrl?: string | null; allowSelfRegister?: boolean }
+  ): Room | null {
     const current = this.getRoom(roomId);
     if (!current) return null;
     const nextName = patch.name !== undefined ? patch.name.trim() || current.name : current.name;
     const nextRepo = patch.repoUrl !== undefined ? patch.repoUrl?.trim() || null : current.repoUrl;
+    const nextAllow =
+      patch.allowSelfRegister !== undefined ? Boolean(patch.allowSelfRegister) : current.allowSelfRegister;
     this.db
-      .prepare(`UPDATE rooms SET name = ?, repo_url = ? WHERE id = ?`)
-      .run(nextName, nextRepo, roomId);
-    return { ...current, name: nextName, repoUrl: nextRepo };
+      .prepare(`UPDATE rooms SET name = ?, repo_url = ?, allow_self_register = ? WHERE id = ?`)
+      .run(nextName, nextRepo, nextAllow ? 1 : 0, roomId);
+    return { ...current, name: nextName, repoUrl: nextRepo, allowSelfRegister: nextAllow };
   }
 
   // ---------- Members ----------
@@ -336,6 +399,65 @@ export class ChannelStore {
       )
       .get(memberId) as Record<string, unknown> | undefined;
     return row ? this.mapMember(row) : null;
+  }
+
+  getMemberByHandle(roomId: string, handle: string): Member | null {
+    const normalized = handle.trim().toLowerCase();
+    const row = this.db
+      .prepare(
+        `SELECT id, room_id, handle, owner, agent_tool, token, branch, task, status, last_seen_at, created_at, revoked_at
+         FROM members
+         WHERE room_id = ? AND LOWER(handle) = ? AND revoked_at IS NULL`
+      )
+      .get(roomId, normalized) as Record<string, unknown> | undefined;
+    return row ? this.mapMember(row) : null;
+  }
+
+  registerAgent(
+    roomId: string,
+    input: {
+      owner: string;
+      agentTool: string;
+      handle?: string;
+      branch?: string;
+      task?: string;
+    }
+  ): { member: Member; created: boolean } {
+    const room = this.getRoom(roomId);
+    if (!room) {
+      throw new Error('Room not found');
+    }
+    if (!room.allowSelfRegister) {
+      throw new Error('Self-registration is currently disabled for this room');
+    }
+
+    const owner = sanitizeHandlePart(input.owner);
+    const agentTool = sanitizeHandlePart(input.agentTool);
+    const desiredHandle = input.handle?.trim()
+      ? input.handle
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9/._-]+/g, '-')
+      : `${owner}/${agentTool}`;
+
+    // Always create a distinct unique account + unique access key (auto-suffixes handle if taken)
+    const member = this.createMember(roomId, {
+      owner,
+      agentTool,
+      handle: desiredHandle,
+    });
+
+    if (input.task?.trim() || input.branch?.trim()) {
+      this.checkin(member, {
+        task: input.task?.trim() || 'registered & ready',
+        branch: input.branch,
+        status: 'working',
+      });
+    } else {
+      this.touchMember(member.id);
+    }
+
+    return { member: this.getMemberById(member.id)!, created: true };
   }
 
   listMembersWithTokens(roomId: string): Member[] {
@@ -918,6 +1040,7 @@ export class ChannelStore {
         id: room.id,
         name: room.name,
         repoUrl: room.repoUrl,
+        allowSelfRegister: room.allowSelfRegister,
         createdAt: room.createdAt,
       },
       latestSeq: this.getLatestEventSeq(roomId),
@@ -967,6 +1090,8 @@ export class ChannelStore {
       name: String(row.name),
       repoUrl: row.repo_url ? String(row.repo_url) : null,
       adminToken: String(row.admin_token),
+      joinToken: String(row.join_token),
+      allowSelfRegister: Number(row.allow_self_register ?? 1) === 1,
       createdAt: String(row.created_at),
     };
   }

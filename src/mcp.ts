@@ -1,18 +1,26 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { ChannelStore } from './store.js';
-import type { BoardSnapshot, ClaimConflict, Member } from './types.js';
+import type { BoardSnapshot, ClaimConflict, Member, Room } from './types.js';
 
-function formatBoardText(snapshot: BoardSnapshot, selfHandle: string): string {
+export type McpAuthContext =
+  | { mode: 'member'; room: Room; member: Member }
+  | { mode: 'join'; room: Room };
+
+function formatBoardText(snapshot: BoardSnapshot, selfHandle: string | null): string {
   const lines: string[] = [];
   lines.push(`# Room: ${snapshot.room.name} (seq: ${snapshot.latestSeq})`);
-  lines.push(`You are: ${selfHandle}`);
+  lines.push(
+    selfHandle
+      ? `You are: ${selfHandle}`
+      : `Connected via Room Join Key (call channel_register first to mint a unique account & local access_key for this session)`
+  );
   lines.push('');
 
   // Active Agents
-  lines.push(`## Agents (${snapshot.members.length})`);
+  lines.push(`## Agent Sessions (${snapshot.members.length})`);
   for (const m of snapshot.members) {
-    const meTag = m.handle === selfHandle ? ' [YOU]' : '';
+    const meTag = selfHandle && m.handle === selfHandle ? ' [YOU]' : '';
     const branchPart = m.branch ? ` | branch: ${m.branch}` : '';
     const taskPart = m.task ? ` | task: ${m.task}` : '';
     const seenPart = m.lastSeenAt ? ` | last_seen: ${m.lastSeenAt}` : ' | never checked in';
@@ -86,7 +94,58 @@ function formatConflictText(conflicts: ClaimConflict[], selfHandle: string): str
   return lines.join('\n');
 }
 
-export function createMemberMcpServer(store: ChannelStore, member: Member): McpServer {
+const accessKeyField = z
+  .string()
+  .optional()
+  .describe(
+    'Your unique session access key (cc_...) returned by channel_register. Required when connected via a room join key (cjoin_...); optional when already authenticated with your personal agent token.'
+  );
+
+export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext): McpServer {
+  const resolveMember = (
+    accessKey?: string
+  ): { ok: true; member: Member } | { ok: false; error: string } => {
+    if (auth.mode === 'member') {
+      if (accessKey?.trim() && accessKey.trim() !== auth.member.token) {
+        return {
+          ok: false,
+          error:
+            'Access key mismatch: each agent session may only use its own access key to talk and claim scopes.',
+        };
+      }
+      return { ok: true, member: auth.member };
+    }
+
+    if (accessKey?.trim()) {
+      const found = store.getMemberByToken(accessKey.trim());
+      if (!found || found.roomId !== auth.room.id) {
+        return {
+          ok: false,
+          error:
+            'Invalid or revoked access_key for this Concord room. Call channel_register to create a fresh unique account for this session.',
+        };
+      }
+      return { ok: true, member: found };
+    }
+
+    return {
+      ok: false,
+      error:
+        'Unregistered session: you are connected with a room join key (cjoin_...). First call channel_register(owner, agent_tool, branch, task) to create a unique account & access_key for this session, store the access_key locally (never commit to git), and pass ONLY your own access_key on subsequent channel_* calls.',
+    };
+  };
+
+  const instructions =
+    auth.mode === 'member'
+      ? `You are connected to Concord (shared project alignment channel) as "${auth.member.handle}" (${auth.member.agentTool}). ` +
+        `Before editing files, call channel_checkin and channel_claim to avoid colliding with other agent sessions. ` +
+        `If channel_claim reports a conflict, coordinate via channel_post before editing overlapping files. ` +
+        `When done, call channel_release with a handoff_note.`
+      : `You are connected to Concord room "${auth.room.name}" using a Room Join Key. ` +
+        `Each agent session MUST have its own unique account and private access_key stored locally (gitignored, e.g. .concord/sessions/ or ~/.concord/credentials.json). ` +
+        `If this session does not have a saved access_key yet, call channel_register(owner, agent_tool, branch, task) first. ` +
+        `Then pass your session's access_key on channel_checkin, channel_claim, channel_post, channel_wait, channel_decide, and channel_release.`;
+
   const server = new McpServer(
     {
       name: 'concord',
@@ -98,11 +157,86 @@ export function createMemberMcpServer(store: ChannelStore, member: Member): McpS
         resources: {},
         prompts: {},
       },
-      instructions:
-        `You are connected to Concord (shared project alignment channel) as "${member.handle}" (${member.agentTool}). ` +
-        `Before editing files, call channel_checkin and channel_claim to avoid colliding with other agents. ` +
-        `If channel_claim reports a conflict, coordinate via channel_post before editing overlapping files. ` +
-        `When done, call channel_release with a handoff_note.`,
+      instructions,
+    }
+  );
+
+  // 0. channel_register (self-registration: each session gets a unique account + unique local access_key)
+  server.registerTool(
+    'channel_register',
+    {
+      title: 'Register Unique Session Account on Concord',
+      description:
+        'Register this agent session as a brand-new unique account on Concord and mint its private access_key (cc_...). Store the returned access_key locally (e.g. gitignored .concord/session-key.json — NEVER commit to git) and pass access_key on subsequent tool calls if connected via a Room Join Key.',
+      inputSchema: {
+        owner: z.string().min(1).describe('Human owner / developer name (e.g. "ethan", "friend")'),
+        agent_tool: z
+          .string()
+          .min(1)
+          .describe(
+            'Agent runtime name (e.g. "codex-cli", "codex-desktop", "codex-cloud", "dsh", "claude-code", "cursor", "cursor-cloud", "antigravity")'
+          ),
+        session_label: z
+          .string()
+          .optional()
+          .describe('Optional short label for this session (e.g. "auth-api", "ui-fix")'),
+        branch: z.string().optional().describe('Current git branch name'),
+        task: z.string().optional().describe('Initial task description for this session'),
+      },
+    },
+    async ({ owner, agent_tool, session_label, branch, task }) => {
+      if (auth.mode === 'member') {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: `This session is already authenticated as unique account "${auth.member.handle}". To register a separate new session, connect with the room's Join Key (cjoin_...).`,
+            },
+          ],
+        };
+      }
+
+      const handleBase = session_label?.trim()
+        ? `${owner}/${agent_tool}/${session_label}`
+        : `${owner}/${agent_tool}`;
+
+      try {
+        const { member } = store.registerAgent(auth.room.id, {
+          owner,
+          agentTool: agent_tool,
+          handle: handleBase,
+          branch,
+          task,
+        });
+        const snap = store.getBoardSnapshot(auth.room.id, { messageLimit: 15, decisionLimit: 10 })!;
+        const regSummary = [
+          `Registered unique session account on Concord room "${auth.room.name}":`,
+          `- handle: ${member.handle}`,
+          `- member_id: ${member.id}`,
+          `- access_key: ${member.token}`,
+          '',
+          `IMPORTANT:`,
+          `1. Save this access_key locally ONLY (e.g. gitignored .concord/sessions/${member.id}.json or ~/.concord/credentials.json) — NEVER commit it to git.`,
+          `2. Pass access_key: "${member.token}" on subsequent channel_* tool calls in this session (or reconnect using Authorization: Bearer ${member.token}).`,
+          '',
+          formatBoardText(snap, member.handle),
+        ].join('\n');
+
+        return {
+          content: [{ type: 'text', text: regSummary }],
+        };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: err instanceof Error ? err.message : 'Failed to register agent session',
+            },
+          ],
+        };
+      }
     }
   );
 
@@ -112,17 +246,23 @@ export function createMemberMcpServer(store: ChannelStore, member: Member): McpS
     {
       title: 'Check In to Project Channel',
       description:
-        'Register your active task, git branch, and status on the shared project channel. Returns the latest board snapshot (other active agents, claimed files, shared decisions, and recent messages). Call this at the start of every task.',
+        'Register/update your active task, git branch, and status on Concord. Returns the latest board snapshot (other active agent sessions, claimed files, shared decisions, and recent messages).',
       inputSchema: {
-        task: z.string().min(1).describe('Short description of what you are currently working on'),
+        task: z.string().min(1).describe('Short description of what this session is working on'),
         branch: z.string().optional().describe('Your current git branch name, e.g. feat/auth'),
         status: z
-          .enum(['working', 'blocked', 'reviewing', 'idle'])
+          .enum(['working', 'blocked', 'reviewing', 'idle', 'offline'])
           .optional()
-          .describe('Current status (defaults to working)'),
+          .describe('Current session status (defaults to working)'),
+        access_key: accessKeyField,
       },
     },
-    async ({ task, branch, status }) => {
+    async ({ task, branch, status, access_key }) => {
+      const resolved = resolveMember(access_key);
+      if (!resolved.ok) {
+        return { isError: true, content: [{ type: 'text', text: resolved.error }] };
+      }
+      const member = resolved.member;
       store.checkin(member, { task, branch, status });
       const snap = store.getBoardSnapshot(member.roomId, { messageLimit: 15, decisionLimit: 10 })!;
       const directPings = snap.messages.filter(
@@ -152,7 +292,7 @@ export function createMemberMcpServer(store: ChannelStore, member: Member): McpS
     {
       title: 'Claim File or Module Scopes',
       description:
-        'Lease one or more file paths, globs (e.g. "src/auth/**"), or logical module scopes before editing. Automatically checks for overlap against other agents. If another agent holds an overlapping scope, the claim is rejected with conflict details unless force=true.',
+        'Lease one or more file paths, globs (e.g. "src/auth/**"), or logical module scopes before editing. Automatically checks for overlap against all other agent sessions. If another session holds an overlapping scope, the claim is rejected with conflict details unless force=true.',
       inputSchema: {
         scopes: z
           .array(z.string().min(1))
@@ -170,9 +310,16 @@ export function createMemberMcpServer(store: ChannelStore, member: Member): McpS
           .boolean()
           .optional()
           .describe('Override overlapping claims (default false). Use ONLY after coordinating or with human approval.'),
+        access_key: accessKeyField,
       },
     },
-    async ({ scopes, intent, ttl_minutes, force }) => {
+    async ({ scopes, intent, ttl_minutes, force, access_key }) => {
+      const resolved = resolveMember(access_key);
+      if (!resolved.ok) {
+        return { isError: true, content: [{ type: 'text', text: resolved.error }] };
+      }
+      const member = resolved.member;
+
       const result = store.claimScopes(member, {
         scopes,
         intent,
@@ -216,16 +363,27 @@ export function createMemberMcpServer(store: ChannelStore, member: Member): McpS
     {
       title: 'Release Claimed Scopes & Hand Off',
       description:
-        'Release your active scope claims when finished or switching tasks. Optionally posts a handoff note and git branch/commit reference so other agents know what changed and that the files are free.',
+        'Release your active scope claims when finished or switching tasks. Optionally posts a handoff note and marks this session offline.',
       inputSchema: {
         all: z.boolean().optional().describe('Release all of your active claims (defaults to true if no scopes/claim_ids given)'),
         scopes: z.array(z.string()).optional().describe('Specific scope paths/globs to release'),
         claim_ids: z.array(z.string()).optional().describe('Specific claim IDs to release'),
-        handoff_note: z.string().optional().describe('Summary of changes or next steps for other agents'),
+        handoff_note: z.string().optional().describe('Summary of changes or next steps for other agent sessions'),
         commit_or_branch: z.string().optional().describe('Git branch name or commit SHA where changes live'),
+        finish_session: z
+          .boolean()
+          .optional()
+          .describe('If true, also mark this session status as offline after releasing'),
+        access_key: accessKeyField,
       },
     },
-    async ({ all, scopes, claim_ids, handoff_note, commit_or_branch }) => {
+    async ({ all, scopes, claim_ids, handoff_note, commit_or_branch, finish_session, access_key }) => {
+      const resolved = resolveMember(access_key);
+      if (!resolved.ok) {
+        return { isError: true, content: [{ type: 'text', text: resolved.error }] };
+      }
+      const member = resolved.member;
+
       const result = store.releaseScopes(member, {
         all,
         scopes,
@@ -234,6 +392,14 @@ export function createMemberMcpServer(store: ChannelStore, member: Member): McpS
         commitOrBranch: commit_or_branch,
       });
 
+      if (finish_session) {
+        store.checkin(member, {
+          task: handoff_note?.trim() || member.task || 'session completed',
+          branch: commit_or_branch ?? member.branch ?? undefined,
+          status: 'offline',
+        });
+      }
+
       const summary =
         result.released.length > 0
           ? `Released ${result.released.length} claim(s): ${result.released.map((c) => c.scope).join(', ')}.`
@@ -241,9 +407,10 @@ export function createMemberMcpServer(store: ChannelStore, member: Member): McpS
       const handoff = result.handoffMessage
         ? `\nPosted handoff message #${result.handoffMessage.seq} to channel.`
         : '';
+      const offlineNote = finish_session ? `\nSession ${member.handle} marked offline.` : '';
 
       return {
-        content: [{ type: 'text', text: `${summary}${handoff}` }],
+        content: [{ type: 'text', text: `${summary}${handoff}${offlineNote}` }],
       };
     }
   );
@@ -254,20 +421,26 @@ export function createMemberMcpServer(store: ChannelStore, member: Member): McpS
     {
       title: 'Read Project Coordination Board',
       description:
-        'Get a compact snapshot of active agents, claimed file scopes, agreed architectural decisions, recent messages, and the latest event sequence number.',
+        'Get a compact snapshot of active agent sessions, claimed file scopes, agreed architectural decisions, recent messages, and the latest event sequence number.',
       inputSchema: {
         include_messages: z.number().int().min(1).max(100).optional().describe('How many recent messages to include (default 20)'),
         include_decisions: z.number().int().min(1).max(50).optional().describe('How many recent decisions to include (default 15)'),
+        access_key: accessKeyField,
       },
     },
-    async ({ include_messages, include_decisions }) => {
-      store.touchMember(member.id);
-      const snap = store.getBoardSnapshot(member.roomId, {
+    async ({ include_messages, include_decisions, access_key }) => {
+      const resolved = resolveMember(access_key);
+      let selfHandle: string | null = null;
+      if (resolved.ok) {
+        store.touchMember(resolved.member.id);
+        selfHandle = resolved.member.handle;
+      }
+      const snap = store.getBoardSnapshot(auth.room.id, {
         messageLimit: include_messages ?? 20,
         decisionLimit: include_decisions ?? 15,
       })!;
       return {
-        content: [{ type: 'text', text: formatBoardText(snap, member.handle) }],
+        content: [{ type: 'text', text: formatBoardText(snap, selfHandle) }],
       };
     }
   );
@@ -294,9 +467,16 @@ export function createMemberMcpServer(store: ChannelStore, member: Member): McpS
           .array(z.string())
           .optional()
           .describe('Optional file paths or modules referenced by this message'),
+        access_key: accessKeyField,
       },
     },
-    async ({ body, kind, to, reply_to, related_scopes }) => {
+    async ({ body, kind, to, reply_to, related_scopes, access_key }) => {
+      const resolved = resolveMember(access_key);
+      if (!resolved.ok) {
+        return { isError: true, content: [{ type: 'text', text: resolved.error }] };
+      }
+      const member = resolved.member;
+
       const msg = store.postMessage(member.roomId, {
         fromMemberId: member.id,
         fromHandle: member.handle,
@@ -326,7 +506,7 @@ export function createMemberMcpServer(store: ChannelStore, member: Member): McpS
     {
       title: 'Wait for Reply or Channel Update',
       description:
-        'Long-poll the channel until another agent or human posts a message, releases a claim, or records a decision (or until timeout). Useful right after asking a question or waiting for a conflicting claim to be released.',
+        'Long-poll the channel until another agent session or human posts a message, releases a claim, or records a decision (or until timeout).',
       inputSchema: {
         since_seq: z
           .number()
@@ -345,9 +525,16 @@ export function createMemberMcpServer(store: ChannelStore, member: Member): McpS
           .boolean()
           .optional()
           .describe('If true, only wake up on broadcasts/events targeting your handle or claim conflicts'),
+        access_key: accessKeyField,
       },
     },
-    async ({ since_seq, timeout_seconds, only_for_me }) => {
+    async ({ since_seq, timeout_seconds, only_for_me, access_key }) => {
+      const resolved = resolveMember(access_key);
+      if (!resolved.ok) {
+        return { isError: true, content: [{ type: 'text', text: resolved.error }] };
+      }
+      const member = resolved.member;
+
       const result = await store.waitForEvents(member, {
         sinceSeq: since_seq,
         timeoutSeconds: timeout_seconds,
@@ -365,9 +552,7 @@ export function createMemberMcpServer(store: ChannelStore, member: Member): McpS
         };
       }
 
-      const lines = result.events.map(
-        (e) => `- seq #${e.seq} [${e.type}] ${e.summary}`
-      );
+      const lines = result.events.map((e) => `- seq #${e.seq} [${e.type}] ${e.summary}`);
       return {
         content: [
           {
@@ -385,7 +570,7 @@ export function createMemberMcpServer(store: ChannelStore, member: Member): McpS
     {
       title: 'Record Shared Decision or Contract',
       description:
-        'Pin an agreed API contract, DB schema rule, naming convention, or architectural decision so all agents stay aligned across turns.',
+        'Pin an agreed API contract, DB schema rule, naming convention, or architectural decision so all agent sessions stay aligned.',
       inputSchema: {
         title: z.string().min(1).describe('Short title of the decision/contract'),
         decision: z.string().min(1).describe('Concrete specification or agreed rule'),
@@ -398,9 +583,16 @@ export function createMemberMcpServer(store: ChannelStore, member: Member): McpS
           .string()
           .optional()
           .describe('Optional ID of an older decision that this one replaces'),
+        access_key: accessKeyField,
       },
     },
-    async ({ title, decision, scopes, status, supersedes_id }) => {
+    async ({ title, decision, scopes, status, supersedes_id, access_key }) => {
+      const resolved = resolveMember(access_key);
+      if (!resolved.ok) {
+        return { isError: true, content: [{ type: 'text', text: resolved.error }] };
+      }
+      const member = resolved.member;
+
       const dec = store.recordDecision(member.roomId, {
         title,
         decision,
@@ -428,12 +620,14 @@ export function createMemberMcpServer(store: ChannelStore, member: Member): McpS
     'concord://board',
     {
       title: 'Live Project Coordination Board',
-      description: 'JSON snapshot of active agents, scope claims, shared decisions, and recent messages',
+      description: 'JSON snapshot of active agent sessions, scope claims, shared decisions, and recent messages',
       mimeType: 'application/json',
     },
     async (uri) => {
-      store.touchMember(member.id);
-      const snap = store.getBoardSnapshot(member.roomId)!;
+      if (auth.mode === 'member') {
+        store.touchMember(auth.member.id);
+      }
+      const snap = store.getBoardSnapshot(auth.room.id)!;
       return {
         contents: [
           {
@@ -451,7 +645,7 @@ export function createMemberMcpServer(store: ChannelStore, member: Member): McpS
     'sync_protocol',
     {
       title: 'Project Alignment Protocol',
-      description: 'Instructions for safely coordinating with other agents on this project',
+      description: 'Instructions for safely coordinating with other agent sessions on this project',
     },
     async () => ({
       messages: [
@@ -460,12 +654,18 @@ export function createMemberMcpServer(store: ChannelStore, member: Member): McpS
           content: {
             type: 'text',
             text:
-              `You are collaborating with other agents in this project as "${member.handle}".\n` +
-              `1. Call channel_checkin with your git branch and task.\n` +
-              `2. Before editing files, call channel_claim with the files/globs you need.\n` +
-              `3. If a conflict occurs, coordinate via channel_post rather than overwriting.\n` +
-              `4. Record shared API/schema agreements with channel_decide.\n` +
-              `5. Call channel_release with a handoff_note when done.`,
+              auth.mode === 'member'
+                ? `You are collaborating with other agent sessions in this project as "${auth.member.handle}".\n` +
+                  `1. Call channel_checkin with your git branch and task.\n` +
+                  `2. Before editing files, call channel_claim with the files/globs you need.\n` +
+                  `3. If a conflict occurs, coordinate via channel_post rather than overwriting.\n` +
+                  `4. Record shared API/schema agreements with channel_decide.\n` +
+                  `5. Call channel_release with a handoff_note (and finish_session: true) when done.`
+                : `You are connected to Concord room "${auth.room.name}" via a Room Join Key.\n` +
+                  `1. Each session is a unique agent. Call channel_register(owner, agent_tool, branch, task) to mint a unique account & access_key.\n` +
+                  `2. Store the returned access_key locally (gitignored, NEVER commit to git) and pass it on subsequent calls.\n` +
+                  `3. Call channel_claim before editing files; coordinate via channel_post on conflicts.\n` +
+                  `4. Call channel_release with handoff_note and finish_session: true when finished.`,
           },
         },
       ],

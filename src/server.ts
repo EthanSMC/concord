@@ -3,9 +3,9 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { createMemberMcpServer } from './mcp.js';
+import { createConcordMcpServer, type McpAuthContext } from './mcp.js';
 import type { ChannelStore } from './store.js';
-import type { DecisionStatus, Member, MessageKind, Room } from './types.js';
+import type { DecisionStatus, Member, MessageKind, PresenceStatus, Room } from './types.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -97,6 +97,38 @@ function authenticateDashboard(
   return null;
 }
 
+function authenticateMcp(
+  store: ChannelStore,
+  token: string,
+  expectedMode?: 'member' | 'join'
+): McpAuthContext | null {
+  if (expectedMode !== 'join') {
+    const member = store.getMemberByToken(token);
+    if (member) {
+      const room = store.getRoom(member.roomId);
+      if (room) {
+        return { mode: 'member', room, member };
+      }
+    }
+  }
+
+  if (expectedMode !== 'member') {
+    const joinRoom = store.getRoomByJoinToken(token);
+    if (joinRoom) {
+      return { mode: 'join', room: joinRoom };
+    }
+  }
+
+  return null;
+}
+
+function deriveBaseUrl(req: IncomingMessage, defaultPublicUrl: string): string {
+  if (defaultPublicUrl) return defaultPublicUrl;
+  const proto = (req.headers['x-forwarded-proto'] as string | undefined)?.split(',')[0]?.trim() || 'http';
+  const host = (req.headers['x-forwarded-host'] as string | undefined)?.split(',')[0]?.trim() || req.headers.host || '127.0.0.1:4310';
+  return `${proto}://${host}`;
+}
+
 export interface ChannelServerOptions {
   store: ChannelStore;
   host?: string;
@@ -125,7 +157,8 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
     req: IncomingMessage,
     res: ServerResponse,
     url: URL,
-    pathToken?: string
+    pathToken?: string,
+    expectedMode?: 'member' | 'join'
   ): Promise<void> => {
     const token =
       pathToken?.trim() || extractBearer(req) || url.searchParams.get('token')?.trim() || null;
@@ -133,17 +166,17 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
     if (!token) {
       sendJson(res, 401, {
         jsonrpc: '2.0',
-        error: { code: -32001, message: 'Unauthorized: missing agent token' },
+        error: { code: -32001, message: 'Unauthorized: missing Concord access key or room join key' },
         id: null,
       });
       return;
     }
 
-    const member = store.getMemberByToken(token);
-    if (!member) {
+    const mcpAuth = authenticateMcp(store, token, expectedMode);
+    if (!mcpAuth) {
       sendJson(res, 401, {
         jsonrpc: '2.0',
-        error: { code: -32001, message: 'Unauthorized: invalid or revoked agent token' },
+        error: { code: -32001, message: 'Unauthorized: invalid or revoked Concord key' },
         id: null,
       });
       return;
@@ -167,6 +200,12 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
       return;
     }
 
+    // Normalize Accept header for minimal / cloud HTTP MCP clients while staying spec-compliant
+    const accept = req.headers.accept ?? '';
+    if (!accept.includes('application/json') || !accept.includes('text/event-stream')) {
+      req.headers.accept = 'application/json, text/event-stream';
+    }
+
     let parsedBody: unknown;
     try {
       parsedBody = await readJsonBody(req);
@@ -179,7 +218,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
       return;
     }
 
-    const mcpServer = createMemberMcpServer(store, member);
+    const mcpServer = createConcordMcpServer(store, mcpAuth);
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
@@ -226,19 +265,27 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         return;
       }
 
-      // Streamable HTTP MCP routes: /mcp or /mcp/t/<token>
+      // Streamable HTTP MCP routes:
+      //   /mcp (Bearer cc_... or cjoin_...)
+      //   /mcp/t/<cc_token> (direct personal session access key)
+      //   /mcp/join/<cjoin_token> (room join key for self-registering sessions)
       if (pathname === '/mcp') {
         await handleMcpRequest(req, res, reqUrl);
         return;
       }
       const mcpTokenMatch = pathname.match(/^\/mcp\/t\/([^/]+)$/);
       if (mcpTokenMatch) {
-        await handleMcpRequest(req, res, reqUrl, decodeURIComponent(mcpTokenMatch[1]));
+        await handleMcpRequest(req, res, reqUrl, decodeURIComponent(mcpTokenMatch[1]), 'member');
+        return;
+      }
+      const mcpJoinMatch = pathname.match(/^\/mcp\/join\/([^/]+)$/);
+      if (mcpJoinMatch) {
+        await handleMcpRequest(req, res, reqUrl, decodeURIComponent(mcpJoinMatch[1]), 'join');
         return;
       }
 
-      // Web Dashboard HTML
-      if (req.method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
+      // Web Dashboard HTML (also serves /invite/<joinKey> cleanly)
+      if (req.method === 'GET' && (pathname === '/' || pathname === '/index.html' || pathname.startsWith('/invite/'))) {
         const html = fs.readFileSync(uiHtmlPath, 'utf8');
         res.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',
@@ -248,11 +295,232 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         return;
       }
 
-      // Authenticated Dashboard API
+      // Public Invite Preview: GET /api/invite/:joinKey
+      const inviteInfoMatch = pathname.match(/^\/api\/invite\/([^/]+)$/);
+      if (req.method === 'GET' && inviteInfoMatch) {
+        const joinKey = decodeURIComponent(inviteInfoMatch[1]);
+        const room = store.getRoomByJoinToken(joinKey);
+        if (!room) {
+          sendJson(res, 404, { error: 'Invalid or rotated invite key' });
+          return;
+        }
+        const members = store.listPublicMembers(room.id);
+        const activeClaims = store.listActiveClaims(room.id);
+        sendJson(res, 200, {
+          room: {
+            id: room.id,
+            name: room.name,
+            repoUrl: room.repoUrl,
+            allowSelfRegister: room.allowSelfRegister,
+          },
+          activeSessionsCount: members.filter((m) => m.status !== 'offline').length,
+          activeClaimsCount: activeClaims.length,
+        });
+        return;
+      }
+
+      // Self-Registration Endpoint: POST /api/register (Room Join Key or Admin Key)
+      if (req.method === 'POST' && pathname === '/api/register') {
+        const body = (await readJsonBody(req)) as
+          | {
+              joinKey?: string;
+              owner?: string;
+              agentTool?: string;
+              handle?: string;
+              sessionLabel?: string;
+              branch?: string;
+              task?: string;
+            }
+          | undefined;
+
+        const credential = extractBearer(req) ?? body?.joinKey?.trim() ?? null;
+        if (!credential) {
+          sendJson(res, 401, { error: 'Room join key (cjoin_...) required in Authorization Bearer header or joinKey field' });
+          return;
+        }
+
+        const room = store.getRoomByJoinToken(credential) ?? store.getRoomByAdminToken(credential);
+        if (!room) {
+          sendJson(res, 401, { error: 'Invalid or rotated room join key' });
+          return;
+        }
+
+        if (!body?.owner?.trim() || !body?.agentTool?.trim()) {
+          sendJson(res, 400, { error: 'owner and agentTool are required' });
+          return;
+        }
+
+        const handleBase = body.handle?.trim()
+          ? body.handle.trim()
+          : body.sessionLabel?.trim()
+            ? `${body.owner.trim()}/${body.agentTool.trim()}/${body.sessionLabel.trim()}`
+            : `${body.owner.trim()}/${body.agentTool.trim()}`;
+
+        try {
+          const { member } = store.registerAgent(room.id, {
+            owner: body.owner,
+            agentTool: body.agentTool,
+            handle: handleBase,
+            branch: body.branch,
+            task: body.task,
+          });
+          const baseUrl = deriveBaseUrl(req, defaultPublicUrl);
+          const board = store.getBoardSnapshot(room.id, { messageLimit: 15, decisionLimit: 10 });
+          sendJson(res, 201, {
+            room: {
+              id: room.id,
+              name: room.name,
+              repoUrl: room.repoUrl,
+            },
+            member,
+            accessKey: member.token,
+            mcpUrl: `${baseUrl}/mcp`,
+            directMcpUrl: `${baseUrl}/mcp/t/${member.token}`,
+            board,
+          });
+        } catch (err) {
+          sendJson(res, 403, { error: err instanceof Error ? err.message : 'Registration failed' });
+        }
+        return;
+      }
+
+      // Authenticated Dashboard & Agent REST API
       if (pathname.startsWith('/api/')) {
         const auth = authenticateDashboard(store, req, reqUrl);
         if (!auth) {
-          sendJson(res, 401, { error: 'Unauthorized: invalid or missing room key' });
+          sendJson(res, 401, { error: 'Unauthorized: invalid or missing Concord key' });
+          return;
+        }
+
+        // ---------- Cloud / Headless Agent REST Endpoints (strictly member's own access key) ----------
+
+        if (req.method === 'POST' && pathname === '/api/agent/checkin') {
+          if (auth.role !== 'member') {
+            sendJson(res, 403, { error: 'Agent session access key (cc_...) required' });
+            return;
+          }
+          const body = (await readJsonBody(req)) as
+            | { task?: string; branch?: string; status?: PresenceStatus }
+            | undefined;
+          if (!body?.task?.trim()) {
+            sendJson(res, 400, { error: 'task is required' });
+            return;
+          }
+          const member = store.checkin(auth.member, {
+            task: body.task,
+            branch: body.branch,
+            status: body.status,
+          });
+          const board = store.getBoardSnapshot(auth.room.id, { messageLimit: 15, decisionLimit: 10 });
+          sendJson(res, 200, { member, board });
+          return;
+        }
+
+        if (req.method === 'POST' && pathname === '/api/agent/claim') {
+          if (auth.role !== 'member') {
+            sendJson(res, 403, { error: 'Agent session access key (cc_...) required' });
+            return;
+          }
+          const body = (await readJsonBody(req)) as
+            | { scopes?: string[]; intent?: string; ttlMinutes?: number; force?: boolean }
+            | undefined;
+          if (!Array.isArray(body?.scopes) || body.scopes.length === 0 || !body?.intent?.trim()) {
+            sendJson(res, 400, { error: 'scopes (non-empty array) and intent are required' });
+            return;
+          }
+          const result = store.claimScopes(auth.member, {
+            scopes: body.scopes,
+            intent: body.intent,
+            ttlMinutes: body.ttlMinutes,
+            force: body.force,
+          });
+          sendJson(res, result.ok ? 200 : 409, result);
+          return;
+        }
+
+        if (req.method === 'POST' && pathname === '/api/agent/release') {
+          if (auth.role !== 'member') {
+            sendJson(res, 403, { error: 'Agent session access key (cc_...) required' });
+            return;
+          }
+          const body = (await readJsonBody(req)) as
+            | {
+                all?: boolean;
+                scopes?: string[];
+                claimIds?: string[];
+                handoffNote?: string;
+                commitOrBranch?: string;
+                finishSession?: boolean;
+              }
+            | undefined;
+          const result = store.releaseScopes(auth.member, {
+            all: body?.all,
+            scopes: body?.scopes,
+            claimIds: body?.claimIds,
+            handoffNote: body?.handoffNote,
+            commitOrBranch: body?.commitOrBranch,
+          });
+          if (body?.finishSession) {
+            store.checkin(auth.member, {
+              task: body.handoffNote?.trim() || auth.member.task || 'session completed',
+              branch: body.commitOrBranch ?? auth.member.branch ?? undefined,
+              status: 'offline',
+            });
+          }
+          sendJson(res, 200, result);
+          return;
+        }
+
+        if (req.method === 'GET' && pathname === '/api/agent/wait') {
+          if (auth.role !== 'member') {
+            sendJson(res, 403, { error: 'Agent session access key (cc_...) required' });
+            return;
+          }
+          const sinceSeqRaw = reqUrl.searchParams.get('since_seq');
+          const timeoutRaw = reqUrl.searchParams.get('timeout_seconds');
+          const onlyForMe = reqUrl.searchParams.get('only_for_me') === 'true';
+          const resWait = await store.waitForEvents(auth.member, {
+            sinceSeq: sinceSeqRaw !== null ? Number.parseInt(sinceSeqRaw, 10) : undefined,
+            timeoutSeconds: timeoutRaw !== null ? Number.parseInt(timeoutRaw, 10) : 25,
+            onlyForMe,
+          });
+          sendJson(res, 200, resWait);
+          return;
+        }
+
+        // ---------- Multi-Project Room Endpoints ----------
+
+        if (req.method === 'GET' && pathname === '/api/rooms') {
+          if (auth.role !== 'admin') {
+            sendJson(res, 403, { error: 'Admin key required' });
+            return;
+          }
+          const rooms = store.listRooms().map((r) => ({
+            id: r.id,
+            name: r.name,
+            repoUrl: r.repoUrl,
+            allowSelfRegister: r.allowSelfRegister,
+            createdAt: r.createdAt,
+            adminToken: r.adminToken,
+            joinToken: r.joinToken,
+            isCurrent: r.id === auth.room.id,
+          }));
+          sendJson(res, 200, { rooms });
+          return;
+        }
+
+        if (req.method === 'POST' && pathname === '/api/rooms') {
+          if (auth.role !== 'admin') {
+            sendJson(res, 403, { error: 'Admin key required' });
+            return;
+          }
+          const body = (await readJsonBody(req)) as { name?: string; repoUrl?: string | null } | undefined;
+          if (!body?.name?.trim()) {
+            sendJson(res, 400, { error: 'name is required' });
+            return;
+          }
+          const created = store.createRoom(body.name, body.repoUrl ?? null);
+          sendJson(res, 201, { room: created });
           return;
         }
 
@@ -276,6 +544,10 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             currentMember: auth.role === 'member' ? { id: auth.member.id, handle: auth.member.handle } : null,
             defaultPublicUrl,
             ...snap,
+            room: {
+              ...snap.room,
+              ...(auth.role === 'admin' ? { joinToken: auth.room.joinToken } : {}),
+            },
             members,
           });
           return;
@@ -329,11 +601,25 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             sendJson(res, 403, { error: 'Admin key required' });
             return;
           }
-          const body = (await readJsonBody(req)) as { name?: string; repoUrl?: string | null } | undefined;
+          const body = (await readJsonBody(req)) as
+            | { name?: string; repoUrl?: string | null; allowSelfRegister?: boolean }
+            | undefined;
           const updated = store.updateRoom(auth.room.id, {
             name: body?.name,
             repoUrl: body?.repoUrl,
+            allowSelfRegister: body?.allowSelfRegister,
           });
+          sendJson(res, 200, { room: updated });
+          return;
+        }
+
+        // POST /api/room/rotate-join-key (admin)
+        if (req.method === 'POST' && pathname === '/api/room/rotate-join-key') {
+          if (auth.role !== 'admin') {
+            sendJson(res, 403, { error: 'Admin key required' });
+            return;
+          }
+          const updated = store.rotateJoinToken(auth.room.id);
           sendJson(res, 200, { room: updated });
           return;
         }

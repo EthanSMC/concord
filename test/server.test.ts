@@ -58,7 +58,7 @@ describe('End-to-end Streamable HTTP MCP (Codex <-> DSH) & Dashboard API', () =>
       Authorization: `Bearer ${dshMember.token}`,
     });
 
-    // Verify both agents see all 7 coordination tools
+    // Verify both agents see all 8 coordination tools (including channel_register)
     const codexTools = await codex.listTools();
     const toolNames = codexTools.tools.map((t) => t.name).sort();
     assert.deepEqual(toolNames, [
@@ -67,6 +67,7 @@ describe('End-to-end Streamable HTTP MCP (Codex <-> DSH) & Dashboard API', () =>
       'channel_claim',
       'channel_decide',
       'channel_post',
+      'channel_register',
       'channel_release',
       'channel_wait',
     ]);

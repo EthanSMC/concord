@@ -19,6 +19,8 @@ export interface Room {
   name: string;
   repoUrl: string | null;
   adminToken: string;
+  joinToken: string;
+  allowSelfRegister: boolean;
   createdAt: string;
 }
 
@@ -105,6 +107,7 @@ export interface BoardSnapshot {
     id: string;
     name: string;
     repoUrl: string | null;
+    allowSelfRegister: boolean;
     createdAt: string;
   };
   latestSeq: number;
