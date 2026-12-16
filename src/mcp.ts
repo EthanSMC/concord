@@ -89,7 +89,7 @@ function formatConflictText(conflicts: ClaimConflict[], selfHandle: string): str
   const firstHolder = conflicts[0]?.existingClaim.memberHandle;
   lines.push('');
   lines.push(
-    `Recommended next step: call channel_post(kind="question", to="${firstHolder ?? 'all'}", body="...") to coordinate boundaries, work on non-overlapping files, or ask the user before using force=true.`
+    `Recommended next step: call channel_post(kind="question", to="${firstHolder ?? 'all'}", body="...") to coordinate boundaries, work on non-overlapping files, or ask the room admin to release the claim.`
   );
   return lines.join('\n');
 }
@@ -292,7 +292,7 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
     {
       title: 'Claim File or Module Scopes',
       description:
-        'Lease one or more file paths, globs (e.g. "src/auth/**"), or logical module scopes before editing. Automatically checks for overlap against all other agent sessions. If another session holds an overlapping scope, the claim is rejected with conflict details unless force=true.',
+        'Lease one or more file paths, globs (e.g. "src/auth/**"), or logical module scopes before editing. Automatically checks for overlap against all other agent sessions. If another session holds an overlapping scope, the claim is rejected with conflict details (hosted rooms never allow overrides).',
       inputSchema: {
         scopes: z
           .array(z.string().min(1))
@@ -309,7 +309,7 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         force: z
           .boolean()
           .optional()
-          .describe('Override overlapping claims (default false). Use ONLY after coordinating or with human approval.'),
+          .describe('Self-hosted only. Request an override after coordinating with the holder and getting human approval.'),
         access_key: accessKeyField,
       },
     },
@@ -430,11 +430,11 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
     },
     async ({ include_messages, include_decisions, access_key }) => {
       const resolved = resolveMember(access_key);
-      let selfHandle: string | null = null;
-      if (resolved.ok) {
-        store.touchMember(resolved.member.id);
-        selfHandle = resolved.member.handle;
+      if (!resolved.ok) {
+        return { isError: true, content: [{ type: 'text', text: resolved.error }] };
       }
+      store.touchMember(resolved.member.id);
+      const selfHandle = resolved.member.handle;
       const snap = store.getBoardSnapshot(auth.room.id, {
         messageLimit: include_messages ?? 20,
         decisionLimit: include_decisions ?? 15,
@@ -624,9 +624,8 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
       mimeType: 'application/json',
     },
     async (uri) => {
-      if (auth.mode === 'member') {
-        store.touchMember(auth.member.id);
-      }
+      if (auth.mode !== 'member') throw new Error('Use a session key to read the board resource');
+      store.touchMember(auth.member.id);
       const snap = store.getBoardSnapshot(auth.room.id)!;
       return {
         contents: [

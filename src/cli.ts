@@ -270,8 +270,8 @@ async function main(): Promise<void> {
     console.log(`Registered unique session account: ${data.member.handle}`);
     console.log(`Room:              ${data.room.name}`);
     console.log(`Saved key locally: ${savedPath} (do NOT commit to git)`);
-    console.log(`Dashboard URL:     ${baseUrl}/?key=${data.accessKey}`);
-    printMemberSnippet(data.member, baseUrl);
+    console.log(`Dashboard:         ${baseUrl}/`);
+    if (flags.reveal && process.stdout.isTTY) printMemberSnippet(data.member, baseUrl);
     console.log('');
     return;
   }
@@ -279,7 +279,8 @@ async function main(): Promise<void> {
   // ---------- Server / DB commands ----------
 
   const dbPath = getStringFlag(flags, 'db', 'CONCORD_DB') ?? defaultDbPath();
-  const store = new ChannelStore(dbPath);
+  const hosted = process.env.CONCORD_HOSTED === '1';
+  const store = new ChannelStore(dbPath, undefined, hosted);
 
   if (command === 'create-room') {
     const name = getStringFlag(flags, 'name') ?? path.basename(process.cwd());
@@ -372,7 +373,7 @@ async function main(): Promise<void> {
   const roomName = getStringFlag(flags, 'room', 'ROOM_NAME') ?? path.basename(process.cwd());
   const repoUrl = getStringFlag(flags, 'repo', 'REPO_URL') ?? detectGitRepoUrl();
 
-  const { room, members } = store.ensureDefaultRoom({ name: roomName, repoUrl });
+  if (hosted && !publicUrl) throw new Error('PUBLIC_URL is required in hosted mode');
   const server = createChannelServer({
     store,
     host,
@@ -381,28 +382,15 @@ async function main(): Promise<void> {
   });
 
   const started = await server.start();
-  const effectiveBase = (publicUrl ?? started.url).replace(/\/+$/, '');
-
-  console.log('');
-  console.log('==============================================================');
-  console.log(`  Concord is live - Room: ${room.name}`);
-  console.log('==============================================================');
-  console.log(`  Dashboard:       ${started.url}/?key=${room.adminToken}`);
-  console.log(`  Friend Invite:   ${effectiveBase}/invite/${room.joinToken}`);
-  console.log(`  Room Join Key:   ${room.joinToken}`);
-  console.log(`  Self-Reg MCP:    ${effectiveBase}/mcp/join/${room.joinToken}`);
-  console.log(`  Database:        ${dbPath}`);
-  console.log('');
-  console.log('  Pre-seeded Accounts (or let any session self-register via Join Key):');
-  for (const m of members) {
-    printMemberSnippet(m, effectiveBase);
+  if (hosted || process.env.NODE_ENV === 'production') {
+    if (!hosted) store.ensureDefaultRoom({ name: roomName, repoUrl, seedDefaults: false });
+    console.log(`Concord listening at ${publicUrl ?? started.url}`);
+  } else {
+    const { room } = store.ensureDefaultRoom({ name: roomName, repoUrl, seedDefaults: false });
+    console.log(`Concord listening at ${publicUrl ?? started.url}`);
+    if (process.stdout.isTTY) printRoomInviteSummary(room, publicUrl ?? started.url);
+    else console.log('Run concord rooms privately to view dashboard and invitation keys.');
   }
-  console.log('');
-  console.log('  Share with your friend & cloud agents in 1 command:');
-  console.log(`    cloudflared tunnel --url ${started.url}`);
-  console.log('  Then paste the https://... URL into "Share URL" in the Dashboard!');
-  console.log('==============================================================');
-  console.log('');
 
   const shutdown = async () => {
     console.log('\nShutting down Concord...');

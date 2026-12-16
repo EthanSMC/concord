@@ -1,0 +1,13 @@
+concord.siduslab.tech {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+	request_body {
+		max_size 32KB
+	}
+	reverse_proxy concord:4310 {
+		header_up X-Concord-IP {remote_host}
+	}
+}

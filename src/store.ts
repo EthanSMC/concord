@@ -1,3 +1,4 @@
+import { InputError } from './hosted.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -61,13 +62,15 @@ export class ChannelStore {
   private db: DatabaseSync;
   public readonly events: ChannelEventBus;
 
-  constructor(dbPath: string, eventBus?: ChannelEventBus) {
+  constructor(dbPath: string, eventBus?: ChannelEventBus, readonly hosted = false) {
     if (dbPath !== ':memory:') {
       fs.mkdirSync(path.dirname(dbPath), { recursive: true });
     }
     this.db = new DatabaseSync(dbPath);
     this.events = eventBus ?? new ChannelEventBus();
     this.initSchema();
+    // Bound the hosted database to 2 GiB with SQLite's default 4 KiB pages.
+    if (hosted) this.db.exec('PRAGMA max_page_count = 524288');
   }
 
   private initSchema(): void {
@@ -219,6 +222,9 @@ export class ChannelStore {
   }
 
   createRoom(name: string, repoUrl: string | null = null): Room {
+    if (this.hosted && Number(this.db.prepare('SELECT COUNT(*) AS n FROM rooms').get()?.n) >= 10000) {
+      throw new InputError('Hosted room capacity reached');
+    }
     const room: Room = {
       id: randomId('room', 6),
       name: name.trim() || 'shared-project',
@@ -315,6 +321,12 @@ export class ChannelStore {
     roomId: string,
     input: { owner: string; agentTool: string; handle?: string }
   ): Member {
+    if (this.hosted && Number(this.db.prepare('SELECT COUNT(*) AS n FROM members WHERE room_id = ? AND revoked_at IS NULL').get(roomId)?.n) >= 200) {
+      throw new InputError('Room session limit reached. Revoke unused sessions first.');
+    }
+    if (input.owner.length > 80 || input.agentTool.length > 80 || (input.handle?.length ?? 0) > 256) {
+      throw new InputError('Session name is too long');
+    }
     const owner = sanitizeHandlePart(input.owner);
     const agentTool = sanitizeHandlePart(input.agentTool);
     let baseHandle = input.handle
@@ -511,6 +523,10 @@ export class ChannelStore {
   ): PublicMember {
     const ts = nowIso();
     const status: PresenceStatus = input.status ?? 'working';
+    if (!['working', 'blocked', 'reviewing', 'idle', 'offline'].includes(status) ||
+        input.task.length > 2048 || (input.branch?.length ?? 0) > 256) {
+      throw new InputError('Invalid status, task or branch');
+    }
     const branch = input.branch !== undefined ? input.branch.trim() || null : member.branch;
     const task = input.task.trim();
 
@@ -567,6 +583,9 @@ export class ChannelStore {
       force?: boolean;
     }
   ): ClaimResult {
+    if (input.scopes.length > 32 || input.scopes.some(s => typeof s !== 'string' || s.length > 256)) {
+      throw new InputError('Claim at most 32 paths, each up to 256 characters');
+    }
     const cleanedScopes = Array.from(
       new Set(
         input.scopes
@@ -579,14 +598,20 @@ export class ChannelStore {
       return { ok: false, forced: false, granted: [], conflicts: [] };
     }
 
+    if (input.intent.length > 1024 || (input.ttlMinutes !== undefined && !Number.isFinite(input.ttlMinutes))) {
+      throw new InputError('Invalid claim intent or duration');
+    }
     const ttl = Math.min(Math.max(Math.round(input.ttlMinutes ?? 45), 5), 240);
-    const force = Boolean(input.force);
+    const force = !this.hosted && input.force === true;
     const intent = input.intent.trim() || 'working on scope';
 
     this.db.exec('BEGIN IMMEDIATE');
     try {
       this.touchMember(member.id);
       const activeClaims = this.listActiveClaims(member.roomId);
+      if (this.hosted && new Set([...activeClaims.map(c => c.scope), ...cleanedScopes]).size > 256) {
+        throw new InputError('Room has too many active claims. Release unused paths first.');
+      }
       const otherClaims = activeClaims.filter((c) => c.memberId !== member.id);
       const ownClaims = activeClaims.filter((c) => c.memberId === member.id);
 
@@ -599,6 +624,7 @@ export class ChannelStore {
               existingClaim: other,
               reason: describeOverlap(reqScope, other.scope),
             });
+            if (!force) break;
           }
         }
       }
@@ -987,7 +1013,15 @@ export class ChannelStore {
     };
 
     // Fast path: check persisted events already written since `sinceSeq`
-    const existing = this.listEventsSince(member.roomId, sinceSeq, 50).filter(matches);
+    let cursor = sinceSeq;
+    let existing: ChannelEvent[] = [];
+    // A page containing only our own events need not be the last page.
+    while (existing.length === 0) {
+      const page = this.listEventsSince(member.roomId, cursor, 50);
+      existing = page.filter(matches);
+      if (page.length < 50) break;
+      cursor = page[page.length - 1].seq;
+    }
     if (existing.length > 0) {
       return {
         events: existing,
@@ -1007,6 +1041,11 @@ export class ChannelStore {
       };
 
       const unsubscribe = this.events.subscribe(member.roomId, (ev) => {
+        if (ev.type === 'member_revoked' && ev.payload.memberId === member.id) {
+          cleanup(unsubscribe, timer);
+          resolve({ events: [], latestSeq: ev.seq, timedOut: true });
+          return;
+        }
         if (matches(ev)) {
           cleanup(unsubscribe, timer);
           resolve({

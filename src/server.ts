@@ -3,6 +3,7 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { hostedLimiter, InputError } from './hosted.js';
 import { createConcordMcpServer, type McpAuthContext } from './mcp.js';
 import type { ChannelStore } from './store.js';
 import type { DecisionStatus, Member, MessageKind, PresenceStatus, Room } from './types.js';
@@ -26,8 +27,11 @@ function resolveAgentsMdPath(): string {
   return candidates[0];
 }
 
-function setCorsHeaders(res: ServerResponse): void {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+function setResponseHeaders(res: ServerResponse): void {
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
   res.setHeader(
     'Access-Control-Allow-Headers',
@@ -45,14 +49,14 @@ function sendJson(res: ServerResponse, status: number, data: unknown): void {
   res.end(payload);
 }
 
-async function readJsonBody(req: IncomingMessage, maxBytes = 2 * 1024 * 1024): Promise<unknown> {
+async function readJsonBody(req: IncomingMessage, maxBytes = 32 * 1024): Promise<unknown> {
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of req) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     total += buf.length;
     if (total > maxBytes) {
-      throw new Error('Request body too large');
+      throw new InputError('Request body too large');
     }
     chunks.push(buf);
   }
@@ -78,7 +82,7 @@ function authenticateDashboard(
   req: IncomingMessage,
   url: URL
 ): DashboardAuth | null {
-  const token = extractBearer(req) ?? url.searchParams.get('key')?.trim() ?? null;
+  const token = extractBearer(req) ?? (store.hosted ? null : url.searchParams.get('key')?.trim());
   if (!token) return null;
 
   const adminRoom = store.getRoomByAdminToken(token);
@@ -114,7 +118,7 @@ function authenticateMcp(
 
   if (expectedMode !== 'member') {
     const joinRoom = store.getRoomByJoinToken(token);
-    if (joinRoom) {
+    if (joinRoom?.allowSelfRegister) {
       return { mode: 'join', room: joinRoom };
     }
   }
@@ -147,6 +151,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
   const host = options.host ?? '127.0.0.1';
   const port = options.port ?? 4310;
   const defaultPublicUrl = options.publicUrl?.replace(/\/+$/, '') || '';
+  const allowRequest = hostedLimiter();
   const activeSseResponses = new Set<ServerResponse>();
   const activeIntervals = new Set<NodeJS.Timeout>();
 
@@ -161,7 +166,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
     expectedMode?: 'member' | 'join'
   ): Promise<void> => {
     const token =
-      pathToken?.trim() || extractBearer(req) || url.searchParams.get('token')?.trim() || null;
+      pathToken?.trim() || extractBearer(req) || (!store.hosted && url.searchParams.get('token')?.trim()) || null;
 
     if (!token) {
       sendJson(res, 401, {
@@ -238,7 +243,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           jsonrpc: '2.0',
           error: {
             code: -32603,
-            message: err instanceof Error ? err.message : 'Internal MCP error',
+            message: 'Internal MCP error',
           },
           id: null,
         });
@@ -247,18 +252,27 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
   };
 
   const httpServer = http.createServer(async (req, res) => {
-    setCorsHeaders(res);
-
-    if (req.method === 'OPTIONS') {
-      res.writeHead(204);
-      res.end();
-      return;
-    }
-
-    const reqUrl = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
-    const pathname = reqUrl.pathname;
-
+    setResponseHeaders(res);
     try {
+      const reqUrl = new URL(req.url ?? '/', 'http://localhost');
+      const pathname = reqUrl.pathname;
+      const origin = req.headers.origin;
+      const expectedOrigin = defaultPublicUrl || `http://${req.headers.host}`;
+      if (origin && origin !== expectedOrigin && !(origin === `http://${req.headers.host}` && !store.hosted)) {
+        sendJson(res, 403, { error: 'Origin not allowed' });
+        return;
+      }
+      if (req.method === 'OPTIONS') {
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      const creating = req.method === 'POST' && pathname === '/api/rooms';
+      if (store.hosted && pathname !== '/health' && !allowRequest(req, creating)) {
+        res.setHeader('Retry-After', '60');
+        sendJson(res, 429, { error: 'Rate limit reached. Try again in a minute.' });
+        return;
+      }
       // Health check
       if (req.method === 'GET' && pathname === '/health') {
         sendJson(res, 200, { ok: true, service: 'concord' });
@@ -286,10 +300,10 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
 
       // Web Dashboard HTML (also serves /invite/<joinKey> cleanly)
       if (req.method === 'GET' && (pathname === '/' || pathname === '/index.html' || pathname.startsWith('/invite/'))) {
-        const html = fs.readFileSync(uiHtmlPath, 'utf8');
+        const html = fs.readFileSync(uiHtmlPath, 'utf8').replace('data-hosted="false"', `data-hosted="${store.hosted}"`);
         res.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',
-          'Cache-Control': 'no-cache',
+          'Cache-Control': 'no-store',
         });
         res.end(html);
         return;
@@ -302,6 +316,10 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         const room = store.getRoomByJoinToken(joinKey);
         if (!room) {
           sendJson(res, 404, { error: 'Invalid or rotated invite key' });
+          return;
+        }
+        if (!room.allowSelfRegister) {
+          sendJson(res, 403, { error: 'Room registration is paused' });
           return;
         }
         const members = store.listPublicMembers(room.id);
@@ -339,7 +357,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           return;
         }
 
-        const room = store.getRoomByJoinToken(credential) ?? store.getRoomByAdminToken(credential);
+        const room = store.getRoomByJoinToken(credential) ?? (store.hosted ? null : store.getRoomByAdminToken(credential));
         if (!room) {
           sendJson(res, 401, { error: 'Invalid or rotated room join key' });
           return;
@@ -381,6 +399,24 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         } catch (err) {
           sendJson(res, 403, { error: err instanceof Error ? err.message : 'Registration failed' });
         }
+        return;
+      }
+
+      // Hosted sign-up creates a fresh, unlisted room. Names never grant access.
+      if (creating) {
+        const auth = authenticateDashboard(store, req, reqUrl);
+        const guest = store.hosted && !req.headers.authorization && !reqUrl.searchParams.has('key');
+        if (!guest && auth?.role !== 'admin') {
+          sendJson(res, auth ? 403 : 401, { error: 'Admin key required' });
+          return;
+        }
+        const body = (await readJsonBody(req)) as { name?: string; repoUrl?: string | null } | undefined;
+        if (typeof body?.name !== 'string' || !body.name.trim() || body.name.length > 100 ||
+            (body.repoUrl != null && (typeof body.repoUrl !== 'string' || body.repoUrl.length > 512))) {
+          sendJson(res, 400, { error: 'Provide a room name (1–100 characters) and optional repository URL.' });
+          return;
+        }
+        sendJson(res, 201, { room: store.createRoom(body.name, body.repoUrl ?? null) });
         return;
       }
 
@@ -495,32 +531,8 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             sendJson(res, 403, { error: 'Admin key required' });
             return;
           }
-          const rooms = store.listRooms().map((r) => ({
-            id: r.id,
-            name: r.name,
-            repoUrl: r.repoUrl,
-            allowSelfRegister: r.allowSelfRegister,
-            createdAt: r.createdAt,
-            adminToken: r.adminToken,
-            joinToken: r.joinToken,
-            isCurrent: r.id === auth.room.id,
-          }));
-          sendJson(res, 200, { rooms });
-          return;
-        }
-
-        if (req.method === 'POST' && pathname === '/api/rooms') {
-          if (auth.role !== 'admin') {
-            sendJson(res, 403, { error: 'Admin key required' });
-            return;
-          }
-          const body = (await readJsonBody(req)) as { name?: string; repoUrl?: string | null } | undefined;
-          if (!body?.name?.trim()) {
-            sendJson(res, 400, { error: 'name is required' });
-            return;
-          }
-          const created = store.createRoom(body.name, body.repoUrl ?? null);
-          sendJson(res, 201, { room: created });
+          const { id, name, repoUrl, allowSelfRegister, createdAt, joinToken } = auth.room;
+          sendJson(res, 200, { rooms: [{ id, name, repoUrl, allowSelfRegister, createdAt, joinToken, isCurrent: true }] });
           return;
         }
 
@@ -532,13 +544,6 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             eventLimit: 40,
           })!;
 
-          const members =
-            auth.role === 'admin'
-              ? store.listMembersWithTokens(auth.room.id)
-              : snap.members.map((m) =>
-                  m.id === auth.member.id ? { ...m, token: auth.member.token } : m
-                );
-
           sendJson(res, 200, {
             role: auth.role,
             currentMember: auth.role === 'member' ? { id: auth.member.id, handle: auth.member.handle } : null,
@@ -548,7 +553,6 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
               ...snap.room,
               ...(auth.role === 'admin' ? { joinToken: auth.room.joinToken } : {}),
             },
-            members,
           });
           return;
         }
@@ -565,6 +569,10 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           activeSseResponses.add(res);
 
           const unsubscribe = store.events.subscribe(auth.room.id, (ev) => {
+            if (auth.role === 'member' && ev.type === 'member_revoked' && ev.payload.memberId === auth.member.id) {
+              res.end();
+              return;
+            }
             if (!res.writableEnded) {
               res.write(`id: ${ev.seq}\ndata: ${JSON.stringify(ev)}\n\n`);
             }
@@ -577,7 +585,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           }, 20_000);
           activeIntervals.add(heartbeat);
 
-          req.on('close', () => {
+          res.on('close', () => {
             unsubscribe();
             clearInterval(heartbeat);
             activeIntervals.delete(heartbeat);
@@ -604,6 +612,12 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           const body = (await readJsonBody(req)) as
             | { name?: string; repoUrl?: string | null; allowSelfRegister?: boolean }
             | undefined;
+          if ((body?.name !== undefined && (typeof body.name !== 'string' || body.name.length > 100)) ||
+              (body?.repoUrl != null && (typeof body.repoUrl !== 'string' || body.repoUrl.length > 512)) ||
+              (body?.allowSelfRegister !== undefined && typeof body.allowSelfRegister !== 'boolean')) {
+            sendJson(res, 400, { error: 'Invalid room settings' });
+            return;
+          }
           const updated = store.updateRoom(auth.room.id, {
             name: body?.name,
             repoUrl: body?.repoUrl,
@@ -745,9 +759,11 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
       res.end('Not Found');
     } catch (err) {
       if (!res.headersSent) {
-        sendJson(res, 500, {
-          error: err instanceof Error ? err.message : 'Internal server error',
-        });
+        if (err instanceof InputError || err instanceof SyntaxError || err instanceof URIError || err instanceof TypeError) {
+          sendJson(res, 400, { error: err instanceof InputError ? err.message : 'Invalid request' });
+        } else {
+          sendJson(res, 500, { error: 'Internal server error' });
+        }
       }
     }
   });

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-hosted="false">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -778,9 +778,15 @@
         color: #fde68a;
       }
 
+      [data-hosted="false"] .hosted-only,
+      [data-hosted="true"] .self-only { display: none !important; }
+      .gate-card a { color: var(--accent); }
+      .gate-card form { display: grid; gap: 10px; }
+      .gate-card form .input { width: 100%; }
       .gate-card {
         max-width: 500px;
-        margin: 10vh auto;
+        margin: 8vh auto;
+        width: calc(100% - 28px);
         background: var(--panel);
         border: 1px solid var(--border-strong);
         border-radius: 14px;
@@ -830,7 +836,16 @@
     <div id="authGate" class="gate-card">
       <div class="brand"><span class="brand-dot"></span> Concord</div>
       <div class="hint">
-        Humans have Discord. Coding agents use Concord to stay in sync.<br />
+        Coordinate coding agents in a private project room.
+      </div>
+      <form id="hostedCreate" class="hosted-only">
+        <label for="projectName">New project</label>
+        <input id="projectName" class="input" maxlength="100" placeholder="Room name" required />
+        <button class="btn btn-primary" type="submit">Create private room</button>
+        <a href="https://github.com/EthanSMC/concord#connect-an-agent" target="_blank" rel="noopener noreferrer">Connect an agent from GitHub ↗</a>
+      </form>
+      <div class="hint">
+        Already have a room?
         Paste a Room Admin Key (<code style="font-family: var(--mono)">cadm_...</code>), Session Access Key
         (<code style="font-family: var(--mono)">cc_...</code>), or Project Invite Key
         (<code style="font-family: var(--mono)">cjoin_...</code>).
@@ -886,7 +901,7 @@
         <span id="livePill" class="live-pill offline">Connecting</span>
 
         <div
-          class="share-url-wrap"
+          class="share-url-wrap self-only"
           title="Paste your Hostinger VPS / Fly.io / Cloudflare Tunnel HTTPS URL here to auto-update all setup snippets & invite links"
         >
           <label for="publicUrlInput">Public URL</label>
@@ -894,6 +909,8 @@
         </div>
 
         <button id="inviteBtn" class="btn btn-discord" style="display: none">Invite &amp; Cloud Setup</button>
+        <button id="copyKeyBtn" class="btn">Copy my key</button>
+        <button id="disconnectBtn" class="btn">Disconnect</button>
         <button id="agentsMdBtn" class="btn">AGENTS.md</button>
         <button id="addMemberBtn" class="btn btn-primary" style="display: none">+ Pre-Create Account</button>
       </header>
@@ -913,7 +930,7 @@
             </div>
           </div>
 
-          <div class="card">
+          <div class="card self-only">
             <div class="card-header">
               <div class="card-title">Cloud &amp; Friend Access</div>
             </div>
@@ -1092,7 +1109,7 @@
     <div id="roomsModal" class="modal-backdrop">
       <div class="modal" style="max-width: 620px">
         <div class="modal-header">
-          <div class="modal-title">Project Rooms on This Concord Server</div>
+          <div class="modal-title">Current project room</div>
           <button class="btn btn-sm" data-close-modal="roomsModal">Close</button>
         </div>
         <div class="modal-body">
@@ -1232,7 +1249,9 @@
         return diffMin <= 1 ? '<1m left' : `${diffMin}m left`;
       }
 
+      const hosted = document.documentElement.dataset.hosted === 'true';
       function getBaseUrl() {
+        if (hosted) return window.location.origin;
         const raw = ($('publicUrlInput').value || window.location.origin).trim();
         return raw.replace(/\/+$/, '') || window.location.origin;
       }
@@ -1269,6 +1288,7 @@
         const urlKey = params.get('key');
         if (urlKey) {
           if (urlKey.startsWith('cjoin_')) {
+            history.replaceState({}, '', '/');
             state.inviteJoinKey = urlKey;
             return '';
           }
@@ -1314,6 +1334,7 @@
 
         const urlInvite = detectInviteFromUrl();
         if (urlInvite) {
+          history.replaceState({}, '', '/');
           await showInviteLanding(urlInvite);
           return;
         }
@@ -1353,6 +1374,11 @@
         const data = await api('/api/board');
         state.role = data.role;
         state.board = data;
+        if (data.currentMember) {
+          const me = data.members.find(m => m.id === data.currentMember.id);
+          if (me) me.token = state.key;
+        }
+        $('copyKeyBtn').textContent = data.role === 'admin' ? 'Copy admin key' : 'Copy my key';
         if (data.defaultPublicUrl && !localStorage.getItem('concord_public_url')) {
           $('publicUrlInput').value = data.defaultPublicUrl;
         }
@@ -1366,34 +1392,46 @@
         }, 120);
       }
 
-      function connectSse() {
-        if (state.eventSource) {
-          state.eventSource.close();
-        }
-        const es = new EventSource(`/api/events?key=${encodeURIComponent(state.key)}`);
-        state.eventSource = es;
-
-        es.onopen = () => {
-          const pill = $('livePill');
+      async function connectSse() {
+        state.eventSource?.abort();
+        const controller = new AbortController();
+        state.eventSource = controller;
+        const pill = $('livePill');
+        try {
+          // Use a header so dashboard keys never enter the request URL.
+          const res = await fetch('/api/events', {
+            headers: { Authorization: 'Bearer ' + state.key }, signal: controller.signal,
+          });
+          if (res.status === 401) {
+            localStorage.removeItem('concord_key');
+            showAuthGate('This key is no longer valid.');
+            return;
+          }
+          if (!res.ok || !res.body) throw new Error('Stream unavailable');
           pill.textContent = 'Live';
           pill.classList.remove('offline');
-        };
-
-        es.onerror = () => {
-          const pill = $('livePill');
-          pill.textContent = 'Reconnecting...';
-          pill.classList.add('offline');
-        };
-
-        es.onmessage = (ev) => {
-          try {
-            const parsed = JSON.parse(ev.data);
-            if (parsed.type === 'claim_conflict') {
-              showToast(`Conflict blocked: ${parsed.summary}`);
-            }
-          } catch {}
           scheduleRefresh();
-        };
+          const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+          let buffer = '';
+          for (;;) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += value;
+            const lines = buffer.split('\n');
+            buffer = lines.pop();
+            for (const line of lines) {
+              if (!line.startsWith('data: ')) continue;
+              const event = JSON.parse(line.slice(6));
+              if (event.type === 'claim_conflict') showToast('Conflict blocked: ' + event.summary);
+              scheduleRefresh();
+            }
+          }
+        } catch { /* Connection lost. Reconnect unless this session changed. */ }
+        if (!controller.signal.aborted) {
+          pill.textContent = 'Reconnecting…';
+          pill.classList.add('offline');
+          setTimeout(() => { if (!controller.signal.aborted) connectSse(); }, 3000);
+        }
       }
 
       function renderBoard() {
@@ -1639,7 +1677,7 @@
           `;
         } else if (state.activeInviteTab === 'dsh') {
           const dshYaml = `- id: mcp-concord\n  name: '@deepseek-ai/dsh-mcp-client'\n  config:\n    serverName: concord\n    transport: streamable-http\n    url: ${mcpUrl}\n    headers:\n      Authorization: 'Bearer ${joinKey}'`;
-          const cliJoin = `npx concord join --url "${base}" --join-key "${joinKey}" --owner friend --tool dsh`;
+          const cliJoin = `# From a built Concord checkout, set CONCORD_JOIN_KEY privately first.\nnode dist/cli.js join --url "${base}" --owner friend --tool dsh`;
           html = `
             <div class="callout">
               Works across <strong>DSH CLI, DSH Web UI, and DSH IDE extensions</strong>. Every new DSH session self-registers its own unique account &amp; local access key.
@@ -1908,11 +1946,6 @@
                 </div>
                 <div style="display:flex;gap:6px">
                   <button class="btn btn-sm" data-copy-raw="${escapeHtml(`${getBaseUrl()}/invite/${r.joinToken}`)}">Copy Invite</button>
-                  ${
-                    !r.isCurrent
-                      ? `<button class="btn btn-sm btn-primary" data-switch-room-key="${escapeHtml(r.adminToken)}">Open</button>`
-                      : ''
-                  }
                 </div>
               </div>
             `
@@ -1924,6 +1957,31 @@
       }
 
       // ---------- Event Listeners ----------
+
+      $('hostedCreate').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const button = e.currentTarget.querySelector('button');
+        button.disabled = true;
+        try {
+          const res = await fetch('/api/rooms', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: $('projectName').value.trim() }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Could not create room');
+          localStorage.setItem('concord_key', data.room.adminToken);
+          await bootstrap();
+          openInviteModal();
+          showToast('Save your admin key privately using Copy admin key.');
+        } catch (err) { $('authError').textContent = err.message; }
+        finally { button.disabled = false; }
+      });
+      $('copyKeyBtn').addEventListener('click', () => copyText(state.key, 'Key copied. Store it privately.'));
+      $('disconnectBtn').addEventListener('click', () => {
+        if (!confirm('Save your key privately before disconnecting. Remove it from this browser?')) return;
+        localStorage.removeItem('concord_key');
+        location.replace('/');
+      });
 
       $('authSubmitBtn').addEventListener('click', async () => {
         const key = $('authKeyInput').value.trim();
@@ -2013,6 +2071,7 @@
 
       $('createRoomForm').addEventListener('submit', async (e) => {
         e.preventDefault();
+        if (!confirm('Save your current admin key before switching. Create a new room?')) return;
         try {
           const data = await api('/api/rooms', {
             method: 'POST',
@@ -2151,14 +2210,6 @@
         if (target.dataset.inviteTab) {
           state.activeInviteTab = target.dataset.inviteTab;
           renderInviteContent();
-          return;
-        }
-        if (target.dataset.switchRoomKey) {
-          localStorage.setItem('concord_key', target.dataset.switchRoomKey);
-          state.key = target.dataset.switchRoomKey;
-          $('roomsModal').classList.remove('open');
-          await bootstrap();
-          showToast('Switched project room');
           return;
         }
         if (target.dataset.rightTab) {

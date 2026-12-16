@@ -197,7 +197,7 @@ describe('End-to-end Streamable HTTP MCP (Codex <-> DSH) & Dashboard API', () =>
     };
     assert.equal(apiBoard.role, 'admin');
     assert.equal(apiBoard.members.length, 2);
-    assert.ok(apiBoard.members[0].token?.startsWith('cc_'));
+    assert.ok(apiBoard.members.every(m => !m.token));
     assert.equal(apiBoard.decisions.length, 1);
     assert.equal(apiBoard.decisions[0].title, 'OAuth route location');
 
