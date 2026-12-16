@@ -7,7 +7,8 @@ RUN npm ci
 
 COPY tsconfig.json ./
 COPY src ./src
-COPY AGENTS.template.md ./
+COPY AGENTS.template.md client-release.json ./
+COPY scripts/connect.mjs ./scripts/connect.mjs
 
 RUN npm run build && npm prune --omit=dev
 

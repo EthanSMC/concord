@@ -37,6 +37,12 @@ session credentials private and hosted claims exclusive. See [SECURITY.md](SECUR
   the client, commit it first. In a follow-up commit update the download URL,
   local filename and checksum together. Verify the downloaded bytes match the
   reviewed file. The helper runs without npm dependencies.
+- For a release, run `node scripts/sign-client.mjs` on the reviewed client commit
+  before the follow-up commit. Include `client-release.json` with the README pins.
+  The script uses the maintainer's Ed25519 key in
+  `~/.config/concord/release-ed25519.pem` (mode 0600). Keep that key off the server
+  and out of Git. Verify the hosted bundle's signature, version and both hashes.
+  A changed public key requires a new trusted installation for existing clients.
 - Pushing to `main` runs Ubuntu and Windows CI. Production deployment is separate.
   A documentation-only change needs no server restart.
 - For a hosted release, bump the semantic version in `package.json`, the lockfile

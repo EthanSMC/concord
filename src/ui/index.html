@@ -503,6 +503,43 @@
         text-align: left;
         font-weight: 500;
       }
+      #moreBtn.has-update { position: relative }
+      #moreBtn.has-update::after {
+        content: '';
+        position: absolute;
+        top: 4px;
+        right: 4px;
+        width: 7px;
+        height: 7px;
+        background: var(--accent);
+        border: 2px solid var(--bg);
+        border-radius: 50%;
+      }
+      #clientUpdates {
+        border-bottom: 1px solid var(--border);
+        padding-bottom: 4px;
+        margin-bottom: 4px;
+      }
+      #updateBtn.available { background: var(--wash); color: var(--accent); font-weight: 600 }
+      #updateNote { font-size: 12px; line-height: 1.5; margin: 3px 10px 7px; color: var(--muted) }
+      .update-switch {
+        flex: none;
+        margin-left: auto;
+        width: 30px;
+        padding: 3px;
+        border-radius: 12px;
+        background: var(--muted);
+      }
+      .update-switch::before {
+        content: '';
+        display: block;
+        width: 12px;
+        height: 12px;
+        border-radius: 50%;
+        background: #fff;
+      }
+      #autoUpdateBtn[aria-checked=true] .update-switch { background: var(--violet) }
+      #autoUpdateBtn[aria-checked=true] .update-switch::before { margin-left: auto }
       .menu-info {
         padding: 8px 10px 12px;
         margin-bottom: 4px;
@@ -1533,6 +1570,9 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         <path d="M4 19V5a2 2 0 0 1 2-2h14v18H6a2 2 0 0 1 0-4h14M9 3v14M13 7h3" />
       </symbol>
       <symbol id="i-commit" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M2 12h6m8 0h6"/></symbol>
+      <symbol id="i-refresh" viewBox="0 0 24 24">
+        <path d="M20 5v5h-5M4 19v-5h5M20 10A8.25 8.25 0 0 0 5 7M4 14a8.25 8.25 0 0 0 15 3"/>
+      </symbol>
       <symbol id="i-merge" viewBox="0 0 24 24">
         <circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="19" r="2.5"/>
         <path d="M6 8v8M18 16V9a4 4 0 0 0-4-4h-2m3-3-3 3 3 3"/>
@@ -1862,6 +1902,18 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
               <small id="roomRef"></small>
               <small class="thread-name" id="versionInfo" hidden></small>
               <span class="thread-name" id="threadName" hidden></span>
+            </div>
+            <div class="local-only" id="clientUpdates">
+              <button class="tool" id="updateBtn" type="button">
+                <svg aria-hidden="true"><use href="#i-refresh"></use></svg>
+                <span id="updateLabel" data-zh="检查更新">Check for updates</span>
+              </button>
+              <button class="tool" type="button" id="autoUpdateBtn" role="switch" aria-checked="true" hidden>
+                <svg aria-hidden="true"><use href="#i-arrow-down"></use></svg>
+                <span data-zh="自动更新">Auto-update</span>
+                <span class="update-switch" aria-hidden="true"></span>
+              </button>
+              <p role="status" id="updateNote" hidden></p>
             </div>
             <button class="tool" id="listenerBtn" hidden>
               <svg aria-hidden="true"><use href="#i-link-2"></use></svg>
@@ -2546,6 +2598,10 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         }
         state.role = data.role;
         state.board = data;
+        if (localOrigin && data.localUpdate && !updateBusy) {
+          updateInfo = data.localUpdate;
+          watchUpdate();
+        }
         if (!localOrigin && data.currentMember) {
           const me = data.members.find((m) => m.id === data.currentMember.id);
           if (me) me.token = state.key;
@@ -2694,8 +2750,102 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         $('moreMenu').hidden = !open;
         $('moreBtn').setAttribute('aria-expanded', String(open));
         if (open && narrow.matches) showPeople(false);
-        if (open && localOrigin) void localListener();
+        if (open && localOrigin) {
+          updateNote = '';
+          void localListener();
+          if (!updateBusy && !updateInfo?.available) void checkUpdate('check', true);
+          else renderVersion();
+        }
       }
+      let updateInfo, updateBusy = '', updateNote = '', updatePoll, updateTries = 0;
+      function switchingListener() {
+        return updateInfo?.listenerVersion && updateInfo.listenerVersion !== updateInfo.version;
+      }
+      function panelReady() {
+        return updateInfo && !updateInfo.damaged && !switchingListener() && updateInfo.version !== root.dataset.clientVersion;
+      }
+      function safeToReload() {
+        return !composing && !outbox.sending && !unsent.length && !$('msgBodyInput').value &&
+          !$('decisionForm').classList.contains('is-editing') && !document.querySelector('.modal-backdrop.open');
+      }
+      function renderVersion(serverVersion = state.board?.version) {
+        const local = root.dataset.clientVersion;
+        const version = $('versionInfo');
+        const info = updateInfo || {};
+        const latest = info.latest || serverVersion;
+        version.hidden = !(latest || local);
+        version.textContent = local && latest && local !== latest
+          ? t('Local v', '本机 v') + local + t(' · Server v', ' · 服务端 v') + latest
+          : 'Concord v' + (latest || local || '');
+        if (!localOrigin) return;
+        const ready = panelReady();
+        const pending = info.available || ready;
+        $('moreBtn').classList.toggle('has-update', !!pending);
+        $('updateBtn').classList.toggle('available', !!pending);
+        $('updateBtn').disabled = $('autoUpdateBtn').disabled = !!updateBusy;
+        $('updateLabel').textContent = updateBusy === 'update' ? t('Updating…', '正在更新…')
+          : updateBusy === 'check' ? t('Checking…', '正在检查…')
+          : ready ? t('Reload v', '刷新至 v') + info.version
+          : info.available ? t('Update to v', '一键更新至 v') + latest
+          : t('Check for updates', '检查更新');
+        $('autoUpdateBtn').hidden = typeof info.autoUpdate !== 'boolean';
+        $('autoUpdateBtn').setAttribute('aria-checked', String(!!info.autoUpdate));
+        $('autoUpdateBtn').title = t('Verify updates and continue listening in the same conversation.',
+          '校验并安装新版本，在原对话继续监听。手动暂停的助手会保持暂停。');
+        const note = $('updateNote');
+        note.textContent = updateNote || (info.damaged ? t('Installation could not be verified.', '无法校验本机安装文件。')
+          : ready && !safeToReload() ? t('Update installed. Finish your draft before reloading.', '已安装，处理完草稿后再刷新。')
+          : ready ? t('Update installed. Reload to use it.', '新版已安装，刷新即可使用。')
+          : switchingListener() ? t('The listener will switch after this job.', '当前工作完成后会切换监听版本。')
+          : info.available && info.failedVersion === latest ? t('Update failed. Retry above.', '上次更新失败，点击上方重试。')
+          : info.available && info.state === 'paused' ? t('Listening will stay paused.', '更新后仍会保持暂停。') : '');
+        note.hidden = !note.textContent;
+      }
+      function watchUpdate() {
+        clearTimeout(updatePoll);
+        if (panelReady()) {
+          if (safeToReload() && $('moreMenu').hidden) location.reload();
+          return;
+        }
+        if (!switchingListener() && (!updateInfo?.available || !updateInfo.autoUpdate || ['paused', 'stopped'].includes(updateInfo.state))) {
+          updateTries = 0;
+          return;
+        }
+        // The board announcement can arrive before the new files. Recheck
+        // briefly, then fall back to normal board refreshes.
+        if (updateTries < 4) updatePoll = setTimeout(() => checkUpdate('check', true), [1200, 3000, 7000, 15000][updateTries++]);
+      }
+      async function checkUpdate(action, quiet = false) {
+        if (updateBusy || !localOrigin) return;
+        if (action === 'update' && panelReady()) {
+          if (safeToReload()) location.reload();
+          else showToast(t('Finish your draft first.', '请先处理未发送的草稿。'));
+          return;
+        }
+        const checking = action === 'check';
+        updateBusy = action;
+        if (!quiet) updateNote = '';
+        renderVersion();
+        try {
+          const path = '/local/update' + (action.startsWith('auto-') ? '/' + action : '');
+          const info = await api(path, checking ? {} : { method: 'POST' });
+          updateInfo = { ...updateInfo, ...info };
+          if (panelReady() && action === 'update' && safeToReload()) return location.reload();
+          if (action === 'auto-on') updateTries = 0;
+          if (!quiet && (checking || action === 'update') && !info.available && !panelReady() && !switchingListener() && !info.damaged) {
+            updateNote = t('Already up to date', '已是最新版本');
+          } else updateNote = '';
+          watchUpdate();
+        } catch {
+          updateNote = checking ? t('Cannot check now. Try again.', '暂时无法检查，请重试。')
+            : t('Could not update. The current version is still available.', '更新未完成，当前版本仍可使用。');
+        } finally {
+          updateBusy = '';
+          renderVersion();
+        }
+      }
+      $('updateBtn').onclick = () => checkUpdate(panelReady() || updateInfo?.available ? 'update' : 'check');
+      $('autoUpdateBtn').onclick = () => checkUpdate(updateInfo?.autoUpdate ? 'auto-off' : 'auto-on');
       async function localListener(action) {
         const button = $('listenerBtn');
         button.disabled = true;
@@ -3652,12 +3802,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           (localOrigin ? t('Local · ', '本机 · ') : '') +
           (admin ? t('Room admin', '房间管理员') : b.currentMember.handle);
         $('roomRef').textContent = room.id;
-        const localVersion = root.dataset.clientVersion;
-        const version = $('versionInfo');
-        version.hidden = !(b.version || localVersion);
-        version.textContent = localVersion && b.version && localVersion !== b.version
-          ? t('Server v', '服务端 v') + b.version + t(' · Local v', ' · 本机 v') + localVersion
-          : 'Concord v' + (b.version || localVersion || '');
+        renderVersion(b.version);
         $('copyKeyLabel').textContent = admin ? t('Copy admin key', '复制管理员密钥') : t('Copy my key', '复制我的密钥');
         for (const id of ['inviteBtn', 'addMemberBtn', 'inviteSetupBtn', 'nameBtn'])
           $(id).style.display = admin ? '' : 'none';
@@ -4454,7 +4599,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           translate();
         };
       document.addEventListener('click', (e) => {
-        if (!e.target.closest('#moreBtn')) showMenu(false);
+        if (!e.target.closest('#moreBtn, #clientUpdates')) showMenu(false);
         const btn = e.target.closest('button');
         if (btn?.dataset.pane) switchView(btn.dataset.pane);
         if (btn?.dataset.mention) mention(btn.dataset.mention);

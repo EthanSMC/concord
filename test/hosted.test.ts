@@ -48,6 +48,25 @@ test('the version is shared by the service, standalone panel, lockfile and relea
   assert.equal(store.publishRelease(currentRelease), 0);
   const board = await (await panel.request('/api/board')).json();
   assert.equal(board.version, version);
+  assert.equal(board.localUpdate.version, version);
+  assert.equal(board.localUpdate.available, false);
+  assert.equal((await panel.request('/local/update')).status, 200);
+  assert.equal((await fetch(url + '/api/client-update')).status, 401);
+  const authenticated = { headers: { Authorization: 'Bearer ' + JSON.parse(readFileSync(user.sessionFile, 'utf8')).accessKey } };
+  const update = await fetch(url + '/api/client-update', authenticated);
+  const releaseFile = new URL('../client-release.json', import.meta.url);
+  if (existsSync(releaseFile) && JSON.parse(readFileSync(releaseFile, 'utf8')).version === version) {
+    assert.equal(update.status, 200);
+    const bundle = await update.json();
+    assert.equal(bundle.manifest.version, version);
+    assert.equal(bundle.client, readFileSync(new URL('../scripts/connect.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n'));
+    assert.equal(bundle.panel, readFileSync(new URL('../src/ui/index.html', import.meta.url), 'utf8').replace(/\r\n/g, '\n'));
+    assert.ok(bundle.manifest.signature);
+  } else assert.equal(update.status, 503);
+  const info = await (await fetch(url + '/api/agent/wait?mentions_only=true&client_version=0.8.1&check_update=true&since_seq=0', authenticated)).json();
+  assert.equal(info.version, version);
+  assert.equal(info.latestSeq, 0);
+  assert.deepEqual(info.events, []);
   assert.equal(board.messages.at(-1).body.split('\n')[0], 'Concord 更新 · ' + version);
 });
 

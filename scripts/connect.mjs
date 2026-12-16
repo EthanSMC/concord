@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // Standalone client. Only Node built-ins, no installation or MCP restart needed.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { createHash, randomInt, randomUUID } from 'node:crypto';
+import { createHash, randomInt, randomUUID, verify } from 'node:crypto';
 import {
-  existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, watch, writeFileSync,
+  existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, watch, writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
@@ -16,7 +16,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const hosted = 'https://concord.siduslab.tech';
 // Pinned downloads run without package.json. CI checks this against the server.
-export const clientVersion = '1.0.2';
+export const clientVersion = '1.0.3';
+const updatePublicKey = 'MCowBQYDK2VwAyEApeCorUbgTSqINWdKZgMaxBWT/Pp14fHRWc+u05/NePM=';
 const client = fileURLToPath(import.meta.url);
 const sessionId = /^mem_[a-f0-9]+$/;
 
@@ -203,8 +204,182 @@ function maybeRead(file) {
 function filesFor(dir, id) {
   if (!sessionId.test(id)) throw new Error('Invalid session ID.');
   const prefix = join(dir, id);
-  return { config: prefix + '.listener.json', progress: prefix + '.cursor.json', lock: prefix + '.pid' };
+  return { config: prefix + '.listener.json', progress: prefix + '.cursor.json', lock: prefix + '.pid',
+    release: prefix + '.release.json' };
 }
+// Only a signed pair can become a local release. No path, host, command or
+// key is selected by a room, a notification body or a browser request.
+const stableVersion = /^(?:0|[1-9]\d{0,8})(?:\.(?:0|[1-9]\d{0,8})){2}$/;
+function newer(version, installed) {
+  if (typeof version !== 'string' || !stableVersion.test(version) || !stableVersion.test(installed)) return false;
+  const a = version.split('.').map(Number), b = installed.split('.').map(Number);
+  return (a[0] - b[0] || a[1] - b[1] || a[2] - b[2]) > 0;
+}
+function signedManifest(value) {
+  const { version, commit, clientSha256, panelSha256, signature } = value;
+  const fields = [version, commit, clientSha256, panelSha256, signature];
+  if (!fields.every(field => typeof field === 'string') || !stableVersion.test(version) ||
+      !/^[0-9a-f]{40}$/.test(commit) || ![clientSha256, panelSha256].every(hash => /^[0-9a-f]{64}$/.test(hash)) ||
+      !/^[\w+/]{86}==$/.test(signature)) throw new Error('Invalid Concord release.');
+  const data = JSON.stringify(['concord-client-v1', version, commit, clientSha256, panelSha256]);
+  const key = { key: Buffer.from(updatePublicKey, 'base64'), format: 'der', type: 'spki' };
+  if (!verify(null, Buffer.from(data), key, Buffer.from(signature, 'base64'))) throw new Error('Invalid release signature.');
+  return { version, commit, clientSha256, panelSha256, signature };
+}
+function verifyBytes(bytes, hash) {
+  if (createHash('sha256').update(bytes).digest('hex') !== hash) throw new Error('Corrupt Concord update.');
+}
+function releaseFiles(dir, manifest) {
+  const stem = join(realpathSync(resolve(dir, '../..')), 'connect-' + manifest.commit.slice(0, 12));
+  return { script: stem + '.mjs', html: stem + '.html' };
+}
+function verifyFiles(files, manifest) {
+  for (const [path, hash] of [[files.script, manifest.clientSha256], [files.html, manifest.panelSha256]]) {
+    const stat = lstatSync(path);
+    if (!stat.isFile() || stat.size > 2 * 1024 * 1024) throw new Error('Invalid Concord installation.');
+    verifyBytes(readFileSync(path), hash);
+  }
+}
+function installedRelease(dir, id) {
+  const saved = maybeRead(filesFor(dir, id).release);
+  if (!saved || !newer(saved.version, clientVersion)) return;
+  const manifest = signedManifest(saved);
+  const files = releaseFiles(dir, manifest);
+  verifyFiles(files, manifest);
+  return { ...files, version: manifest.version, manifest };
+}
+function localRelease(dir, id) {
+  try { return installedRelease(dir, id) || { script: client, version: clientVersion }; }
+  catch { return { script: client, version: clientVersion, damaged: true }; }
+}
+async function releaseModule(release) {
+  const next = await import(pathToFileURL(release.script).href);
+  if (next.clientVersion !== release.version || typeof next.listenSession !== 'function' ||
+      typeof next.startListener !== 'function' || typeof next.dashboardHtml !== 'function') {
+    throw new Error('Incompatible Concord release.');
+  }
+  return next;
+}
+async function downloadRelease(base, session, signal) {
+  const timeout = AbortSignal.timeout(20000);
+  const response = await fetch(base + '/api/client-update', {
+    headers: { Authorization: 'Bearer ' + session.accessKey }, redirect: 'error',
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+  });
+  if (!response.ok) throw new Error('Update unavailable.');
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of response.body) {
+    if ((size += chunk.length) > 2 * 1024 * 1024) throw new Error('Oversized update.');
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+function installFile(file, bytes) {
+  // Publish complete immutable files without overwriting a local edit. Two
+  // rooms on this machine may be upgrading to the same verified pair.
+  const tmp = file + '.' + randomUUID();
+  writeFileSync(tmp, bytes, { flag: 'wx', mode: 0o600 });
+  try { linkSync(tmp, file); }
+  catch (error) { if (error.code !== 'EEXIST') throw error; }
+  finally { unlinkSync(tmp); }
+}
+async function installRelease(dir, id, base, version, signal) {
+  const { release, config } = filesFor(dir, id);
+  const gate = release + '.pid';
+  const session = read(join(dir, id + '.json'));
+  if (!newer(version, localRelease(dir, id).version)) return;
+  // Serialize a click and a simultaneous release notification. No listener
+  // cursor, task or binding is modified while the files are in flight.
+  for (let n = 0; ; n++) {
+    try { save(gate, { pid: process.pid }); break; }
+    catch (error) {
+      if (error.code !== 'EEXIST' || n >= 220) throw error;
+      await delay(100, undefined, { signal });
+      if (!newer(version, localRelease(dir, id).version)) return;
+      if (existsSync(gate) && !isRunning(gate)) {
+        try { unlinkSync(gate); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+      }
+    }
+  }
+  try {
+    if (!newer(version, localRelease(dir, id).version)) return;
+    const bundle = await downloadRelease(base, session, signal);
+    const manifest = signedManifest(bundle.manifest);
+    if (manifest.version !== version || typeof bundle.client !== 'string' || typeof bundle.panel !== 'string') {
+      throw new Error('Unexpected release version.');
+    }
+    verifyBytes(bundle.client, manifest.clientSha256);
+    verifyBytes(bundle.panel, manifest.panelSha256);
+    const files = releaseFiles(dir, manifest);
+    installFile(files.script, bundle.client);
+    installFile(files.html, bundle.panel);
+    verifyFiles(files, manifest);
+    const next = await releaseModule({ ...files, version });
+    if (!next.dashboardHtml(base).includes('data-client-version="' + version + '"')) throw new Error('Invalid dashboard.');
+    // A pause or an opt-out during an automatic download wins. A manual
+    // install may update a paused panel, but must leave the binding paused.
+    const binding = maybeRead(config);
+    if (signal && (signal.aborted || !binding?.enabled || binding.autoUpdate === false)) return;
+    if (!newer(version, localRelease(dir, id).version)) return;
+    makeShortcut(dir, id, files.script);
+    replace(release, manifest);
+  } finally { if (maybeRead(gate)?.pid === process.pid) unlinkSync(gate); }
+}
+function updateStatus(dir, id) {
+  const installed = localRelease(dir, id);
+  const listener = listenerStatus(dir, id);
+  return { version: installed.version, damaged: !!installed.damaged, state: listener.state,
+    listenerVersion: listener.version, autoUpdate: listener.autoUpdate, failedVersion: listener.failedVersion };
+}
+
+async function updateClient(dir, id, base, env, action) {
+  const { config, lock } = filesFor(dir, id);
+  const session = read(join(dir, id + '.json'));
+  let binding = maybeRead(config);
+  if (binding && (binding.roomId !== session.roomId || binding.base !== base)) throw new Error('Session mismatch.');
+  if (action === 'auto-on' || action === 'auto-off') {
+    if (!binding) throw new Error('No listener is bound.');
+    binding.autoUpdate = action === 'auto-on';
+    replace(config, binding);
+    return updateStatus(dir, id);
+  }
+  if (action === 'check') {
+    const health = await makeApi(base)('/health', undefined, undefined, 8000);
+    if (!health.ok || !stableVersion.test(health.version)) throw new Error('Version unavailable.');
+    const status = updateStatus(dir, id);
+    return { ...status, latest: health.version, available: newer(health.version, status.version) };
+  }
+  // Determine every update parameter locally. The browser submits no URL,
+  // process, version, credentials, conversation ID or file names.
+  const board = await makeApi(base)('/api/board', session.accessKey);
+  if (board.room.id !== session.roomId || board.currentMember?.id !== id ||
+      !stableVersion.test(board.version)) throw new Error('Session mismatch.');
+  await installRelease(dir, id, base, board.version);
+  const installed = localRelease(dir, id);
+  if (installed.damaged) throw new Error('Damaged local release.');
+  makeShortcut(dir, id, installed.script);
+  binding = maybeRead(config);
+  const running = isRunning(lock);
+  const legacy = running && !maybeRead(lock)?.version;
+  if (binding?.enabled && board.currentMember.status !== 'offline' && (!running || legacy)) {
+    if (legacy && listenerStatus(dir, id).state === 'working') throw new Error('Busy listener.');
+    await startListener(dir, id, base, env, legacy ? {
+      adapter: binding.adapter || 'codex', threadId: binding.threadId, handle: binding.handle, cursor: binding.cursor,
+    } : undefined);
+  }
+  // Give an idle listener time to acknowledge the handoff. A busy listener
+  // reports its old version until the current job is finished.
+  let status = updateStatus(dir, id);
+  for (let n = 0; n < 40 && status.listenerVersion && status.listenerVersion !== status.version &&
+       status.state !== 'working'; n++) {
+    await delay(50);
+    status = updateStatus(dir, id);
+  }
+  if (newer(board.version, status.version)) throw new Error('The listener could not load the update.');
+  return { ...status, latest: board.version, available: false };
+}
+
 function isRunning(lock) {
   const pid = maybeRead(lock)?.pid;
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
@@ -220,6 +395,8 @@ function listenerStatus(dir, id) {
     : delivery?.state || 'starting';
   return { state, adapter: binding.adapter || 'codex', enabled: binding.enabled, title: binding.title,
     lastQueued: delivery?.lastQueued, lastFailed: delivery?.lastFailed,
+    version: binding.enabled && isRunning(lock) ? maybeRead(lock)?.version : undefined,
+    autoUpdate: binding.autoUpdate !== false, failedVersion: delivery?.failedVersion,
     tasksEnabled: binding.tasksEnabled !== false, hasCheckout: !!binding.checkout };
 }
 function setTasks(dir, id, enabled) {
@@ -292,7 +469,9 @@ async function threadTitle(env, id) {
   return 'Codex';
 }
 
-async function startListener(dir, id, base, env, initial) {
+export async function startListener(dir, id, base, env, initial) {
+  const installed = localRelease(dir, id);
+  if (installed.script !== client) return (await releaseModule(installed)).startListener(dir, id, base, env, initial);
   const { config, lock } = filesFor(dir, id);
   const sessionFile = join(dir, id + '.json');
   const session = read(sessionFile);
@@ -325,13 +504,15 @@ async function startListener(dir, id, base, env, initial) {
         { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim());
     } catch { /* Conversation-only projects can still receive mentions. */ }
   }
-  if (active && initial && (active.checkout !== checkout || env.CONCORD_TASKS === '0')) {
+  if (active && initial && (active.checkout !== checkout || env.CONCORD_TASKS === '0' || env.CONCORD_AUTO_UPDATE === '0')) {
     active.checkout = checkout;
     if (env.CONCORD_TASKS === '0') active.tasksEnabled = false;
+    if (env.CONCORD_AUTO_UPDATE === '0') active.autoUpdate = false;
     replace(config, active);
   }
   const upgrading = active?.enabled && initial && isRunning(lock) &&
-    (maybeRead(lock)?.client !== client || (native && listenerStatus(dir, id).lastFailed));
+    ((maybeRead(lock)?.client !== client && maybeRead(lock)?.version !== clientVersion) ||
+      (native && listenerStatus(dir, id).lastFailed));
   if (!upgrading && active?.enabled && isRunning(lock)) return listenerStatus(dir, id);
   if (native ? !supportsNative(adapter, childEnv, cwd) : !hasQueue(childEnv)) {
     return { state: 'unsupported', adapter, title: adapters[adapter].title,
@@ -356,7 +537,7 @@ async function startListener(dir, id, base, env, initial) {
     if (!Number.isSafeInteger(initial.cursor) || initial.cursor < 0) throw new Error('Invalid board cursor.');
     const title = native ? adapters[adapter].title : await threadTitle(childEnv, thread);
     save(config, { adapter, threadId: thread, cwd, roomId, base, title, cursor: initial.cursor, enabled: true,
-      checkout, tasksEnabled,
+      checkout, tasksEnabled, autoUpdate: env.CONCORD_AUTO_UPDATE !== '0',
       cli: childEnv.CODEX_APP_RUNTIME_CLI_PATH, codexHome: childEnv.CODEX_HOME, handle: initial.handle });
     if (pendingBinding || session.listener) {
       delete session.pendingBinding;
@@ -665,8 +846,42 @@ async function nativeReply(binding, notice, signal) {
   return reply.trim();
 }
 
+// Keep one process and one lock for the bound conversation. A new release
+// takes over only between fully acknowledged batches, never mid-turn.
 async function listenWorker(dir, id) {
-  const { config, progress, lock } = filesFor(dir, id);
+  const { lock, release } = filesFor(dir, id);
+  if (existsSync(lock)) {
+    if (isRunning(lock)) return;
+    unlinkSync(lock);
+  }
+  save(lock, { pid: process.pid, client, version: clientVersion });
+  try {
+    let active = { run: listenSession, script: client, version: clientVersion };
+    let previous, failedVersion;
+    while (active) {
+      try {
+        const next = await active.run(dir, id, failedVersion);
+        previous = active;
+        active = next;
+        failedVersion = undefined;
+      } catch (error) {
+        // Even a correctly signed client can fail to initialize. Restore the
+        // last working pin only if this is still the release we activated.
+        if (!previous || maybeRead(release)?.commit !== active.manifest?.commit ||
+            maybeRead(lock)?.pid !== process.pid) throw error;
+        if (previous.manifest) replace(release, previous.manifest);
+        else unlinkSync(release);
+        makeShortcut(dir, id, previous.script);
+        failedVersion = active.version;
+        active = previous;
+        previous = undefined;
+      }
+    }
+  } finally { if (maybeRead(lock)?.pid === process.pid) unlinkSync(lock); }
+}
+
+export async function listenSession(dir, id, failedVersion) {
+  const { config, progress, lock, release } = filesFor(dir, id);
   const binding = read(config);
   const session = read(join(dir, id + '.json'));
   const adapter = binding.adapter || 'codex';
@@ -674,11 +889,8 @@ async function listenWorker(dir, id) {
   if (!binding.enabled || binding.roomId !== session.roomId || !Object.hasOwn(adapters, adapter) ||
       typeof binding.threadId !== 'string' || !adapters[adapter].valid(binding.threadId) ||
       !projectHash.test(basename(dir))) return;
-  if (existsSync(lock)) {
-    if (isRunning(lock)) return;
-    unlinkSync(lock);
-  }
-  save(lock, { pid: process.pid, client });
+  if (maybeRead(lock)?.pid !== process.pid) return;
+  let waiting, installing, first = true;
   const controller = new AbortController();
   const { signal } = controller;
   const current = () => {
@@ -693,6 +905,13 @@ async function listenWorker(dir, id) {
   // no polling of the room or local files while the long request is pending.
   const check = watch(dir, (_, name) => {
     if ((!name || name === basename(config) || name === basename(lock)) && !current()) stop();
+    // Wake an idle long poll for a local install. An in-flight task or reply
+    // keeps its own signal and finishes on the old version.
+    if (name === basename(release)) waiting?.abort();
+    if (name === basename(config) && current() && read(config).autoUpdate !== false) {
+      first = true;
+      waiting?.abort();
+    }
   });
   check.on('error', stop);
   try {
@@ -710,16 +929,28 @@ async function listenWorker(dir, id) {
     };
     const api = makeApi(binding.base, signal);
     const skill = !native && ensureSkill(dir, process.env);
-    if (!native && !skill) return;
+    if (!native && !skill) throw new Error('The local mention handler is unavailable.');
+    if (!current()) return;
+    replace(lock, { pid: process.pid, client, version: clientVersion });
     let handle = binding.handle;
-    let retry = 1000;
-    update({ state: 'listening' });
-    process.send?.('ready');
+    let retry = 1000, nextAttempt = 0;
+    update({ state: 'listening', failedVersion });
+    if (process.connected) process.send?.('ready');
     while (current() && !signal.aborted) {
       try {
-        const batch = await api('/api/agent/wait?mentions_only=true&client_version=' + clientVersion +
+        const installed = localRelease(dir, id);
+        if (installed.script !== client) {
+          const next = await releaseModule(installed);
+          return { ...installed, run: next.listenSession };
+        }
+        waiting = new AbortController();
+        const wait = makeApi(binding.base, AbortSignal.any([signal, waiting.signal]));
+        const batch = await wait('/api/agent/wait?mentions_only=true&client_version=' + clientVersion +
+          (first ? '&check_update=true' : '') +
           '&include_assignments=true&include_text_assignments=true&timeout_seconds=45&since_seq=' +
           delivery.textCursor, session.accessKey, undefined, 60000);
+        waiting = undefined;
+        first = false;
         if (!batch.mentionsOnly || !Array.isArray(batch.events) || !Number.isSafeInteger(batch.latestSeq)) {
           throw new Error('This server does not support mention delivery.');
         }
@@ -790,8 +1021,22 @@ async function listenWorker(dir, id) {
         update({ cursor: Math.max(delivery.textCursor, batch.latestSeq),
           state: delivery.state === 'queued' ? 'queued' : 'listening' });
         retry = 1000;
+        // A missed notice (offline, upgraded late or a failed download) is
+        // recoverable from the server version on a subsequent wait.
+        const version = batch.version || batch.listenerNotice?.version;
+        if (newer(version, clientVersion) && version !== failedVersion && !installing && Date.now() >= nextAttempt &&
+            read(config).autoUpdate !== false) {
+          installing = installRelease(dir, id, binding.base, version, signal)
+            .catch(() => {
+              nextAttempt = Date.now() + 60000;
+              if (!signal.aborted && current()) update({ failedVersion: version });
+            })
+            .finally(() => { installing = undefined; });
+        }
       } catch (error) {
         if (signal.aborted) break;
+        if (waiting?.signal.aborted) { waiting = undefined; continue; }
+        waiting = undefined;
         if ([401, 403, 409].includes(error.status)) {
           if (current()) pauseListener(dir, id);
           break;
@@ -803,7 +1048,10 @@ async function listenWorker(dir, id) {
     }
   } finally {
     check.close();
-    if (maybeRead(lock)?.pid === process.pid) unlinkSync(lock);
+    process.off('SIGTERM', stop);
+    process.off('SIGINT', stop);
+    stop();
+    await installing;
   }
 }
 
@@ -1106,7 +1354,7 @@ async function processTask(action, ref, reason, origin, home, base, file) {
 
 // A shortcut is safe to link in chat. It contains only local paths and IDs.
 // Resolve the project by its saved hash, even if opened from Finder or Explorer.
-function makeShortcut(dir, id) {
+function makeShortcut(dir, id, script = localRelease(dir, id).script) {
   if (!sessionId.test(id)) throw new Error('Invalid session ID.');
   const win = process.platform === 'win32';
   const suffix = win ? '.cmd' : process.platform === 'darwin' ? '.command' : '.sh';
@@ -1118,13 +1366,13 @@ function makeShortcut(dir, id) {
       ? '@echo off\r\nsetlocal DisableDelayedExpansion\r\n' + args.map(s => '"' + s.replaceAll('%', '%%') + '"').join(' ') + '\r\n'
       : '#!/bin/sh\nexec ' + args.map(quote).join(' ') + '\n';
   };
-  const command = launcher(client);
+  const command = launcher(script);
   if (!existsSync(file)) writeFileSync(file, command, { flag: 'wx', mode: 0o700 });
-  else if (lstatSync(file).isFile() && /^connect-[0-9a-f]{7,40}\.mjs$/.test(basename(client))) {
+  else if (lstatSync(file).isFile() && /^connect-[0-9a-f]{7,40}\.mjs$/.test(basename(script))) {
     // Replace only an unmodified launcher from another pinned installation.
     const old = readFileSync(file, 'utf8');
     const name = old.match(/connect-[0-9a-f]{7,40}\.mjs/)?.[0];
-    if (name && old !== command && old === launcher(join(dirname(client), name))) {
+    if (old !== command && (old === launcher(client) || (name && old === launcher(join(dirname(script), name))))) {
       const tmp = file + '.' + randomUUID();
       writeFileSync(tmp, command, { flag: 'wx', mode: 0o700 });
       try { renameSync(tmp, file); }
@@ -1135,7 +1383,7 @@ function makeShortcut(dir, id) {
 }
 
 // Both the downloaded client (sibling .html) and the working tree use the same UI.
-function dashboardHtml(base) {
+export function dashboardHtml(base) {
   const installed = client.replace(/\.mjs$/, '.html');
   const file = basename(client) === 'connect.mjs' && !existsSync(installed)
     ? new URL('../src/ui/index.html', import.meta.url) : installed;
@@ -1175,7 +1423,7 @@ export async function startDashboard(dir, id, base = hosted) {
   const project = read(join(dir, 'room.json'));
   const admin = project.roomId === session.roomId && project.adminToken;
   const credential = admin || session.accessKey;
-  const html = dashboardHtml(base);
+  let html = dashboardHtml(base), shown = clientVersion;
   const localKey = randomUUID();
   const entryFile = join(dir, 'open-' + randomUUID() + '.html');
   let origin, idle, pairing, pendingOpen, streams = 0;
@@ -1238,6 +1486,14 @@ export async function startDashboard(dir, id, base = hosted) {
     }
     const route = req.method + ' ' + req.url;
     if (route === 'GET /') {
+      // Keep the loopback address and browser pairing during a local update.
+      const installed = localRelease(dir, id);
+      if (installed.version !== shown) {
+        try {
+          html = installed.script === client ? dashboardHtml(base) : (await releaseModule(installed)).dashboardHtml(base);
+          shown = installed.version;
+        } catch { /* Continue serving the last working panel. */ }
+      }
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       return res.end(html);
     }
@@ -1264,6 +1520,17 @@ export async function startDashboard(dir, id, base = hosted) {
     if (route === 'POST /local/stop') {
       res.end('{}', close);
       return;
+    }
+    if (['GET /local/update', 'POST /local/update', 'POST /local/update/auto-on', 'POST /local/update/auto-off'].includes(route)) {
+      if (req.method === 'POST' && req.headers.origin !== origin) return fail(403, 'Local access only.');
+      if (req.headers['transfer-encoding'] || Number(req.headers['content-length'] || 0)) return fail(400, 'No update arguments accepted.');
+      const action = req.method === 'GET' ? 'check' : req.url.split('/').pop();
+      try {
+        const result = await updateClient(dir, id, base, process.env, action);
+        refresh();
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify(result));
+      } catch { return fail(502, 'Unable to verify or apply the update.'); }
     }
     if (route === 'GET /local/listener' || route === 'POST /local/listener/pause' ||
         route === 'POST /local/listener/resume' || route === 'POST /local/listener/tasks-on' ||
@@ -1312,6 +1579,10 @@ export async function startDashboard(dir, id, base = hosted) {
         return;
       }
       const data = await upstream.json();
+      if (route === 'GET /api/board' && upstream.ok) {
+        const status = updateStatus(dir, id);
+        data.localUpdate = { ...status, latest: data.version, available: newer(data.version, status.version) };
+      }
       if (data.room) {
         if (data.room.id !== session.roomId) return fail(403, 'Room mismatch.');
         // Room settings endpoints return the full room including its admin key.
@@ -1524,9 +1795,26 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
       sessionFile, projectFile, isDefault: existing.roomId === reg.room.id, dashboard: base,
       board: reg.board, listener };
   }
+  if ((action === 'upd' || action === 'update') && !id) {
+    // One-time bootstrap for older pins. Only the exact conversation can
+    // select a saved binding. Never infer it from the newest or only session.
+    const matches = [];
+    for (const name of existsSync(dir) ? readdirSync(dir) : []) {
+      const match = name.match(/^(mem_[a-f0-9]+)\.listener\.json$/);
+      if (!match) continue;
+      const binding = read(join(dir, name));
+      const adapter = binding.adapter || 'codex';
+      if (binding.base === base && binding.threadId && conversationFor(adapter, env).threadId === binding.threadId) {
+        matches.push(match[1]);
+      }
+    }
+    if (matches.length !== 1) throw new Error('Use upd <existing member ID> from the project and conversation that joined.');
+    return updateClient(dir, matches[0], base, env, 'update');
+  }
   if (!sessionId.test(id)) throw new Error('Expected a local session ID from connect.');
   const { accessKey, roomId, joinedSeq } = read(join(dir, id + '.json'));
   if (action === 'status') return listenerStatus(dir, id);
+  if (action === 'upd' || action === 'update') return updateClient(dir, id, base, env, 'update');
   if (action === 'pause') return pauseListener(dir, id);
   if (action === 'listen') {
     const board = await api('/api/board', accessKey);
@@ -1609,7 +1897,7 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
       all: true, finishSession: true, handoffNote: rest.join(' '),
     });
   }
-  throw new Error('Use connect, join, dashboard, board, history, checkin, listen, status, pause, inbox, reply, wait, claim, assign, task-start, task-scope, task-finish, task-block, post, release or finish.');
+  throw new Error('Use connect, join, dashboard, board, history, checkin, listen, status, pause, upd, inbox, reply, wait, claim, assign, task-start, task-scope, task-finish, task-block, post, release or finish.');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

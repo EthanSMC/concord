@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,6 +19,21 @@ function resolveUiHtmlPath(): string {
   const local = path.join(__dirname, 'ui', 'index.html');
   if (fs.existsSync(local)) return local;
   return path.resolve(__dirname, '..', 'src', 'ui', 'index.html');
+}
+
+// Serve the reviewed pair from this image only. Clients verify the detached
+// signature with a pinned public key before using either file.
+function clientUpdate() {
+  const root = path.resolve(__dirname, '..');
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, 'client-release.json'), 'utf8'));
+  const read = (file: string, hash: string) => {
+    const text = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+    if (createHash('sha256').update(text).digest('hex') !== hash) throw new Error('Mismatched release file.');
+    return text;
+  };
+  if (manifest.version !== currentRelease.id) throw new Error('Mismatched release version.');
+  return { manifest, client: read(path.join(root, 'scripts', 'connect.mjs'), manifest.clientSha256),
+    panel: read(resolveUiHtmlPath(), manifest.panelSha256) };
 }
 
 function resolveAgentsMdPath(): string {
@@ -450,6 +466,12 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           return;
         }
 
+        if (req.method === 'GET' && pathname === '/api/client-update') {
+          try { sendJson(res, 200, clientUpdate()); }
+          catch { sendJson(res, 503, { error: 'Signed client update unavailable.' }); }
+          return;
+        }
+
         // The dashboard and agent clients share validation and delivery. Only
         // a verified agent recipient may read or update the execution record.
         if (req.method === 'POST' && (pathname === '/api/tasks' || pathname === '/api/agent/assign')) {
@@ -611,7 +633,15 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           const controller = new AbortController();
           res.once('close', () => controller.abort());
           if (mentionsOnly && reqUrl.searchParams.has('client_version')) {
-            store.confirmListener(auth.member, reqUrl.searchParams.get('client_version')!);
+            const version = reqUrl.searchParams.get('client_version')!;
+            store.confirmListener(auth.member, version);
+            if (version !== currentRelease.id && sinceSeqRaw !== null && reqUrl.searchParams.get('check_update') === 'true') {
+              // Let an older client start an update on reconnect even if a
+              // previous listener already advanced past the release event.
+              sendJson(res, 200, { mentionsOnly, events: [], latestSeq: Number(sinceSeqRaw), timedOut: false,
+                version: currentRelease.id, listenerNotice: store.listenerNotice(auth.member) });
+              return;
+            }
           }
           const resWait = await store.waitForEvents(auth.member, {
             sinceSeq: sinceSeqRaw !== null ? Number.parseInt(sinceSeqRaw, 10) : undefined,
@@ -622,7 +652,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             includeTextAssignments: reqUrl.searchParams.get('include_text_assignments') === 'true',
             signal: controller.signal,
           });
-          if (!res.destroyed) sendJson(res, 200, mentionsOnly ? { ...resWait, mentionsOnly } : resWait);
+          if (!res.destroyed) sendJson(res, 200, mentionsOnly ? { ...resWait, mentionsOnly, version: currentRelease.id } : resWait);
           return;
         }
 

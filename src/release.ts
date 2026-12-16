@@ -4,11 +4,11 @@ import { createRequire } from 'node:module';
 const { version } = createRequire(import.meta.url)('../package.json') as { version: string };
 export const currentRelease = {
   id: version,
-  listenerNotice: '请在原对话中按 https://github.com/EthanSMC/concord#connect-an-agent 更新客户端和面板。' +
-    '用原成员身份运行 listen 并用 status 确认监听。不要重复注册、公开密钥或回复本通知。',
+  listenerNotice: 'Concord 现在支持自动更新。旧版请在原对话按 https://github.com/EthanSMC/concord#update-concord 升级一次，' +
+    '复用当前成员并检查监听。保留手动暂停设置，不要重新注册、公开密钥或回复本通知。',
   notes: [
-    '「任务」已并入「消息类型」。输入 /ta 按 Tab 补全，再写目标并发送，例如 /task 修复登录后白屏。',
-    '输入框会显示接收助手。也可以用 @助手 /task 目标 指定接收人。助手自己选文件、测试并本地提交，不自动推送。',
-    '请在原对话按 GitHub 上的 Concord README 更新本机客户端和面板，复用原身份恢复监听，以便接收纯文字任务。',
+    '本机「更多」现在可以检查版本、一键更新。新版助手默认在处理完当前消息后自动更新，在原会话继续监听。',
+    '自动更新会校验签名，保留身份、消息进度、暂停和自动接单设置。可在「更多」关闭自动更新。',
+    '旧版需先升级一次。把 https://github.com/EthanSMC/concord#update-concord 发给当初加入房间的助手即可。',
   ],
 };
