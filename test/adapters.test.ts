@@ -77,7 +77,7 @@ async function setup(t: TestContext, git = false) {
       "if(prompt.includes('delay_reply')){setTimeout(()=>{},30000);return}",
       "const reply=prompt.includes('secret_output')?'cc_aaaaaaaaaaaaaaaaaaaa':'OK '+cli;",
       "const edit={path:prompt.includes('outside_scope')?'unrelated.mjs':'sum.mjs',find:'a - b',replace:prompt.includes('bad_test')?'a * b':'a + b'};",
-      "const answer=JSON.stringify(request.task?{ref,edits:[edit]}:{ref:prompt.includes('bad_ref')?'wrong':ref,reply});",
+      "const answer=JSON.stringify(request.candidates?{ref,files:[prompt.includes('unsafe_files')?'.env':'sum.mjs']}:request.task?{ref,edits:[edit]}:{ref:prompt.includes('bad_ref')?'wrong':ref,reply});",
       "const print=o=>console.log(JSON.stringify(o));",
       "if(cli==='opencode'){print({type:'step_start',sessionID:id});print({type:'text',sessionID:wrong,part:{text:answer}})}",
       "if(cli==='dsh'){print({type:'thinking',text:'private'});print({type:'final',sessionId:wrong,reason:{kind:'completed'},text:answer})}",
@@ -219,10 +219,10 @@ test('human assignments reach a native client, test in a real worktree and publi
   const c = await connect('dsh', { DSH_SESSION_ID: clients[1][3] });
   const person = store.createMember(room.id, { owner: 'Alice', agentTool: 'human' });
   const member = store.getMemberById(c.session)!;
-  const assign = async (task: string) => {
+  const assign = async (task: string, auto = false) => {
     const response = await fetch(url + '/api/tasks', {
       method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + person.token },
-      body: JSON.stringify({ to: c.handle, recipientId: c.session, task, files: ['sum.mjs'], repoUrl }),
+      body: JSON.stringify({ to: c.handle, recipientId: c.session, task, files: auto ? undefined : ['sum.mjs'], repoUrl }),
     });
     assert.equal(response.status, 201);
     return response.json();
@@ -241,6 +241,17 @@ test('human assignments reach a native client, test in a real worktree and publi
   assert.equal(calls()[1].request.files[0].path, 'sum.mjs');
   assert.equal(calls()[1].request.files.length, 1);
   assert.doesNotMatch(JSON.stringify(replies(first.message.id)), /sum\.test\.mjs|private|mock answer/);
+  const goal = await assign('Fix the addition and verify it', true);
+  await until(() => ['task_done', 'task_blocked'].includes(status(goal)), 'choose files and work');
+  assert.equal(status(goal), 'task_done');
+  assert.ok(calls()[2].request.candidates.includes('sum.mjs'));
+  assert.equal(calls()[2].request.files, undefined);
+  assert.deepEqual(calls()[3].request.files.map((f: any) => f.path), ['sum.mjs']);
+  assert.match(git('show', 'codex/concord-' + room.id.slice(5) + '-' + goal.seq + ':sum.mjs'), /a \+ b/);
+  const unsafe = await assign('unsafe_files', true);
+  await until(() => status(unsafe) === 'task_blocked', 'invalid file selection');
+  assert.equal(calls().length, 5);
+  assert.equal(store.listActiveClaims(room.id).length, 0);
   for (const task of ['outside_scope', 'bad_test']) {
     const bad = await assign(task);
     await until(() => status(bad) === 'task_blocked', 'rejected ' + task);

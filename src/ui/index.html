@@ -863,6 +863,19 @@
         font-size: 13px;
         flex: none;
       }
+      #mentionBtn.task-target {
+        width: auto;
+        max-width: 38%;
+        color: var(--accent);
+        background: var(--wash);
+      }
+      #mentionBtn.task-target span {
+        display: block;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      #mentionBtn.task-target svg { flex-shrink: 0 }
       #mentionBtn:hover, #mentionBtn[aria-expanded='true'] {
         color: var(--accent);
         background: var(--wash);
@@ -942,7 +955,7 @@
         width: 15px;
         height: 15px;
       }
-      #kindBtn, #taskBtn {
+      #kindBtn {
         font-size: 13px;
         flex: none;
         white-space: nowrap;
@@ -971,41 +984,22 @@
         border-radius: 9px;
         padding: 9px 11px;
       }
+      @media (max-height: 680px) {
+        #kindMenu [role=option] { padding-block: 6px }
+      }
       #kindMenu [role=option]:hover { background: var(--panel) }
       #kindMenu [aria-selected=true] { color: var(--accent); background: var(--wash) }
       #kindMenu [role=option]:focus-visible { outline-offset: -2px; outline-width: 2px }
       #kindMenu [aria-selected=false] svg:last-child { visibility: hidden }
       #kindMenu strong, #kindMenu small { display: block }
       #kindMenu strong { font-size: 14px; font-weight: 600 }
-      #kindMenu code, #kindBtn code, .modal-title code {
+      #kindMenu code, #kindBtn code {
         display: inline-block;
         margin-left: 7px;
         font: 12px ui-monospace, monospace;
         color: var(--muted);
       }
       #kindMenu [aria-selected=true] code { color: var(--accent) }
-      #taskBtn:hover { color: var(--accent); background: var(--wash) }
-      #taskModal .modal { max-width: 480px }
-      #taskModal .modal-header { padding-block: 16px }
-      #taskModal .stack { gap: 6px }
-      #taskModal .input { resize: vertical; min-height: 68px; max-height: 180px; line-height: 1.55 }
-      #taskModal label, #taskAgentTitle { font-size: 13px; font-weight: 600 }
-      #taskRepo { display: flex; gap: 7px; align-items: center; overflow-wrap: anywhere; color: var(--accent); font-size: 13px }
-      #taskRepo svg { flex-shrink: 0; width: 16px; height: 16px }
-      #taskAgents { display: grid; gap: 6px; max-height: 150px; overflow: auto }
-      #taskAgents label {
-        display: flex; gap: 9px; align-items: center; padding: 9px 11px; border: 1px solid var(--border);
-        border-radius: 10px; cursor: pointer; font-weight: 500; min-width: 0;
-      }
-      #taskAgents label:has(:checked) { background: var(--wash); border-color: var(--accent) }
-      #taskAgents input { width: 15px; height: 15px; flex: none; accent-color: var(--accent) }
-      #taskAgents span { overflow-wrap: anywhere; margin-right: auto; min-width: 0 }
-      #taskAgents small { font-size: 12px; white-space: nowrap; color: var(--muted) }
-      #taskAgents small.online { color: var(--emerald) }
-      #taskModal .error:empty { display: none }
-      #taskModal .task-footer { border-top: 1px solid var(--border); padding: 14px 22px; justify-content: flex-end }
-      #taskModal .hint { font-size: 12px; line-height: 1.55 }
-      #taskModal .modal-header, #taskModal .task-footer { flex-shrink: 0 }
       .kind-assignment .message-copy { padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px }
       .kind-assignment .task-result { color: var(--muted); font-size: 12px; margin-top: 7px; overflow-wrap: anywhere }
       .kind-assignment .task_done { color: var(--emerald) }
@@ -1501,9 +1495,7 @@
         }
       }
       @media (max-width: 540px) {
-        #kindBtn code, #taskBtn svg { display: none }
-        #taskModal .modal-body { padding: 16px; gap: 12px }
-        #taskModal .modal-header, #taskModal .task-footer { padding: 12px 16px }
+        #kindBtn code { display: none }
       }
       @media (max-width: 410px) {
         #kindBtn svg:first-child, #mentionBtn span { display: none }
@@ -1987,17 +1979,13 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
                 <div class="composer-bar">
                   <button id="mentionBtn" type="button" class="inline-select" aria-controls="mentionMenu" aria-expanded="false" data-title="Mention a member|提及成员">
                     <svg aria-hidden="true"><use href="#i-at-sign"></use></svg>
-                    <span data-zh="提及">Mention</span>
+                    <span id="mentionLabel" data-zh="提及">Mention</span>
                   </button>
                   <button type="button" class="inline-select" id="kindBtn" aria-controls="kindMenu" aria-haspopup="listbox" aria-expanded="false"></button>
                   <div id="kindPopup" hidden>
                     <div id="kindMenu" role="listbox" aria-describedby="kindNote"></div>
-                    <p id="kindNote" data-zh="输入 / 选类型，@ 提醒成员。用 /task 指派工作。">Type / for types, @ to mention or /task to assign work.</p>
+                    <p id="kindNote"></p>
                   </div>
-                  <button type="button" class="inline-select" id="taskBtn" aria-haspopup="dialog" aria-controls="taskModal" data-title="Create task|创建任务">
-                    <svg aria-hidden="true"><use href="#i-plus"></use></svg>
-                    <span data-zh="任务">Task</span>
-                  </button>
                   <div class="spacer"></div>
                   <small class="meta" id="composerStatus" role="status"></small>
                   <button id="sendBtn" type="submit" class="btn btn-primary send" data-title="Send|发送" disabled>
@@ -2070,39 +2058,6 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           </section>
         </aside>
       </main>
-    </div>
-    <div id="taskModal" class="modal-backdrop">
-      <form class="modal" id="taskForm">
-        <div class="modal-header">
-          <strong class="modal-title" data-zh="创建任务">Create task</strong>
-          <button type="button" class="tool" data-close-modal="taskModal" data-title="Close|关闭">
-            <svg aria-hidden="true"><use href="#i-x"></use></svg>
-          </button>
-        </div>
-        <div class="modal-body">
-          <a id="taskRepo" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer"></a>
-          <div class="stack">
-            <label for="taskGoal" data-zh="任务目标">Goal</label>
-            <textarea id="taskGoal" class="input" rows="3" required maxlength="2000"
-              placeholder="What should change? How can it be verified?" data-ph="希望改什么？怎样算完成？"></textarea>
-          </div>
-          <div class="stack">
-            <span id="taskAgentTitle" data-zh="指派给">Assign to</span>
-            <div id="taskAgents" role="radiogroup" aria-labelledby="taskAgentTitle"></div>
-            <p class="hint" id="taskAgentInfo"></p>
-          </div>
-          <div class="stack">
-            <label for="taskFiles" data-zh="允许修改的文件">Files the agent may edit</label>
-            <textarea id="taskFiles" class="input" rows="2" required autocapitalize="none" spellcheck="false" placeholder="src/chat.ts&#10;test/chat.test.ts"></textarea>
-            <p class="hint" data-zh="每行一个仓库内的文件路径，最多 32 个。">One repository-relative file per line, up to 32.</p>
-          </div>
-          <div class="error" role="alert" id="taskError"></div>
-        </div>
-        <div class="task-footer row">
-          <button class="btn" data-close-modal="taskModal" type="button" data-zh="取消">Cancel</button>
-          <button class="btn btn-primary" id="taskSubmit" type="submit" data-zh="创建任务">Create task</button>
-        </div>
-      </form>
     </div>
     <div id="repoModal" class="modal-backdrop">
       <div class="modal">
@@ -2746,9 +2701,13 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         button.disabled = true;
         try {
           const info = await api('/local/listener' + (action ? '/' + action : ''), action ? { method: 'POST' } : {});
-          if (info.state === 'unbound') return;
           const member = state.board?.members.find((m) => m.id === info.memberId);
           if (!member) return;
+          if (member.id !== state.board.currentMember?.id && member.agentTool !== 'human') {
+            localAgentId = member.id;
+            updateComposer();
+          }
+          if (info.state === 'unbound') return;
           const name = $('threadName');
           const on = info.enabled && !['stopped', 'unsupported'].includes(info.state);
           name.textContent = '@' + member.handle + ' → ' + (info.title || member.agentTool);
@@ -2864,8 +2823,9 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         if ($('livePill').classList.contains('offline')) return t('Reconnecting', '重连中');
         return m.status === 'offline' ? t('Offline', '离线') : t('Not listening', '未监听');
       }
-      let mentionItems = [], activeOption = 0, composing = false;
+      let mentionItems = [], activeOption = 0, composing = false, pickingAgent = false;
       function closeMentions() {
+        pickingAgent = false;
         $('mentionMenu').hidden = true;
         $('mentionBtn').setAttribute('aria-expanded', 'false');
         $('msgBodyInput').removeAttribute('aria-activedescendant');
@@ -2881,15 +2841,17 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         $('msgBodyInput').setAttribute('aria-activedescendant', option.id);
         if (scroll) option.scrollIntoView({ block: 'nearest' });
       }
-      function showMentions(keep = false) {
+      function showMentions(keep = false, pick = keep && pickingAgent) {
         const input = $('msgBodyInput');
-        const query = mentionQuery(input.value, input.selectionStart, input.selectionEnd);
+        pickingAgent = pick;
+        const query = pick ? { query: '' } : mentionQuery(input.value, input.selectionStart, input.selectionEnd);
         if (!query || !state.board || composing || document.activeElement !== input) return closeMentions();
-        const previous = keep && mentionItems[activeOption]?.handle;
+        const previous = keep ? mentionItems[activeOption]?.handle : pick && $('mentionLabel').textContent;
         const priority = (m) => connectedListener(m) ? 0 : m.status === 'offline' ? 2 : 1;
-        const people = state.board.members.filter((m) => m.id !== state.board.currentMember?.id)
+        const task = draftContent(input.value).kind === 'task';
+        const people = (task ? taskAgents(state.board) : state.board.members.filter(m => m.id !== state.board.currentMember?.id))
           .sort((a, b) => priority(a) - priority(b));
-        people.push({ handle: 'all', owner: t('Everyone', '所有人') });
+        if (!task) people.push({ handle: 'all', owner: t('Everyone', '所有人') });
         mentionItems = people.filter((m) =>
           [m.handle, m.owner, m.agentTool].some((name) => name?.toLowerCase().includes(query.query))
         );
@@ -2908,6 +2870,22 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       }
       function insertMention(handle, replaceQuery = false) {
         const input = $('msgBodyInput');
+        if (pickingAgent && replaceQuery) {
+          const agent = taskAgents(state.board).find(m => m.handle === handle);
+          if (!agent) return closeMentions();
+          // Opening the agent picker must never modify a draft. Keep a
+          // text-only goal intact, or replace the @ already in the text.
+          const target = taskAddress(input.value) || parseMentions(input.value, state.board.members)[0];
+          if (!target) {
+            draftAgentId = agent.id;
+            outbox.revision++;
+            closeMentions();
+            updateComposer();
+            return;
+          }
+          input.setSelectionRange(target.start, target.end);
+          replaceQuery = false;
+        }
         const range = replaceQuery && mentionQuery(input.value, input.selectionStart, input.selectionEnd);
         if (replaceQuery && !range) return closeMentions();
         const start = range ? range.start : input.selectionStart;
@@ -2920,6 +2898,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         }
         input.focus();
         input.setRangeText(insert, start, end, 'end');
+        if (pickingAgent) input.setSelectionRange(input.value.length, input.value.length);
         closeMentions();
         updateComposer();
         if (!handle) showMentions();
@@ -2929,7 +2908,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           help: ['Share ideas or progress', '讨论想法，或同步进度'],
           prompt: ['Message the room, / for types, @ to mention…', '发消息，/ 选类型，@ 提及成员…'] },
         task: { code: 'task', icon: 'bookmark-check', name: ['Task', '任务'],
-          help: ['Assign work to an agent', '指定助手和文件，安排实际工作'] },
+          help: ['Describe the work, @ to choose an agent', '写下任务，@ 可指定助手'],
+          prompt: ['Describe the task, @ to choose an agent…', '写下任务，@ 可指定助手…'] },
         question: { code: 'question', icon: 'question', name: ['Question', '提问'],
           help: ['Ask for an answer or advice', '提出问题，征求解答或建议'],
           prompt: ['Ask a question, @ someone to answer…', '想问什么？输入 @ 邀请回答…'] },
@@ -2940,33 +2920,79 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           help: ['Describe what’s stuck', '说明卡在哪里，需要什么帮助'],
           prompt: ['What’s blocking you? @ someone to help…', '哪里卡住了？输入 @ 寻求帮助…'] },
       };
-      // Commands are recognized only at the start of a draft. A file path,
-      // slash inside a handle or URL, and unknown commands remain ordinary text.
-      function slashQuery(text) {
-        const match = text.match(/^[/／]([a-zA-Z\p{Script=Han}]*)(?:([ \t　]+)([\s\S]*))?$/u);
+      // Recognize a command only at the beginning or after a single handle.
+      // A slash in a handle, URL, path or ordinary sentence stays literal.
+      function slashQuery(text, caret = text.length) {
+        const match = text.match(/^([ \t　]*(?:[@＠][\p{L}\p{M}\p{N}._/-]+[ \t　]+)?)[/／]([a-zA-Z\p{Script=Han}]*)(?:([ \t　\n]+)([\s\S]*))?$/u);
         if (!match) return null;
-        const term = match[1].toLowerCase();
+        const [, prefix, term, gap, rest = ''] = match;
+        const end = prefix.length + term.length + 1;
+        const inToken = caret > prefix.length && caret <= end;
         const keys = Object.keys(messageTypes).filter(key =>
           [messageTypes[key].code, key, messageTypes[key].name[1]].some(name =>
-            match[2] ? name === term : name.startsWith(term)));
-        if (!keys.length) return null;
-        return { keys, complete: !!match[2], rest: match[3] || '' };
+            gap && !inToken ? name === term.toLowerCase() : name.startsWith(term.toLowerCase())));
+        if (!keys.length || (!gap && !inToken)) return null;
+        return { keys, complete: !!gap && !inToken, prefix, rest, end };
       }
+      function draftContent(text) {
+        const command = slashQuery(text);
+        if (!command?.complete) return { kind: messageKind, body: text.trim() };
+        return { kind: command.keys[0], body: (command.prefix + command.rest).trim() };
+      }
+      function taskAgents(board) {
+        return board.members.filter(m => m.agentTool !== 'human' && m.id !== board.currentMember?.id && m.handle !== 'all');
+      }
+      // An unfinished or unknown recipient must not fall back to another agent.
+      function taskAddress(body) {
+        const match = body.match(/(?:^|\s)([@＠][\p{L}\p{M}\p{N}._/-]*)\s*$/u) ||
+          body.match(/^\s*(?:[/／](?:task|任务)\s+)?([@＠][\p{L}\p{M}\p{N}._/-]*)/iu);
+        if (!match) return null;
+        const start = match.index + match[0].indexOf(match[1]);
+        return { start, end: start + match[1].length };
+      }
+      function taskDetails(body, board, preferredId) {
+        const agents = taskAgents(board);
+        const mentions = parseMentions(body, board.members);
+        const first = mentions[0];
+        const addressed = new Set(mentions.map(m => m.handle));
+        const explicit = agents.find(a => a.handle === first?.handle);
+        const address = taskAddress(body);
+        const invalid = (first && (!explicit || addressed.size > 1)) ||
+          (address && !mentions.some(m => m.start === address.start)) ||
+          (/^[@＠]/.test(body) && first?.start !== 0);
+        const ready = agents.filter(a => a.listeningForMentions && a.listening);
+        const agent = invalid ? null : explicit || (preferredId !== undefined ? agents.find(a => a.id === preferredId)
+          : agents.length === 1 ? agents[0] : ready.length === 1 ? ready[0] : null);
+        const task = !explicit ? body : first.start === 0 ? body.slice(first.end).replace(/^[\s，,：:]+/u, '')
+          : first.end === body.length ? body.slice(0, first.start).trimEnd() : body;
+        const repoUrl = githubURL(board.room.repoUrl);
+        const error = !agents.length ? t('Invite an agent first', '请先邀请助手')
+          : !agent ? t('Choose one agent with @', '请 @ 一位助手')
+          : !repoUrl ? t('Link a repository in Files', '请先在文件中心关联仓库')
+          : task.length > 2000 ? t('Task exceeds 2000 characters', '任务不能超过 2000 字')
+          : !task ? t('Describe the task', '写下任务内容') : '';
+        return { agent, task, repoUrl, error };
+      }
+      let localAgentId, draftAgentId, renderedKind;
       let messageKind = 'update';
       let slash = null;
       function renderKind() {
-        const current = messageTypes[messageKind];
+        const kind = draftContent($('msgBodyInput').value).kind;
+        renderedKind = kind;
+        const current = messageTypes[kind];
         const btn = $('kindBtn');
         const title = t('Message type', '消息类型');
         const label = t(...current.name);
-        btn.innerHTML = icon(messageKind === 'update' ? 'tag' : current.icon) +
-          '<span>' + (messageKind === 'update' ? title : label + '<code>/' + current.code + '</code>') +
+        btn.innerHTML = icon(kind === 'update' ? 'tag' : current.icon) +
+          '<span>' + (kind === 'update' ? title : label + '<code>/' + current.code + '</code>') +
           '</span>' + icon('chevron-down');
         btn.title = title + ' · ' + label + ' /' + current.code;
         btn.setAttribute('aria-label', btn.title);
-        btn.classList.toggle('selected', messageKind !== 'update');
+        btn.classList.toggle('selected', kind !== 'update');
         $('kindMenu').setAttribute('aria-label', title);
-        const selected = slash ? slash.keys[slash.index] : messageKind;
+        $('kindNote').textContent = slash ? t('↑ ↓ Select　Tab Complete　Esc Close', '↑ ↓ 选择　Tab 补全　Esc 关闭')
+          : t('↑ ↓ Select　Enter Confirm　Esc Close', '↑ ↓ 选择　Enter 确认　Esc 关闭');
+        const selected = slash ? slash.keys[slash.index] : kind;
         $('kindMenu').innerHTML = (slash?.keys || Object.keys(messageTypes)).map(kind => {
           const item = messageTypes[kind];
           return '<button type="button" role="option" tabindex="-1" id="kind-' + kind + '" data-kind="' + kind +
@@ -2992,23 +3018,29 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           $('kindMenu').querySelector('[aria-selected=true]').scrollIntoView({ block: 'nearest' });
         }
       }
-      function chooseKind(kind, text) {
+      function chooseKind(kind) {
         const input = $('msgBodyInput');
-        const rest = text ?? (slash ? slash.rest : input.value);
-        setDraft(rest, kind === 'task' ? 'update' : kind);
-        if (kind === 'task') openTask();
-        else if (rest) showMentions();
+        const command = slash || slashQuery(input.value);
+        const text = command ? command.prefix + command.rest : input.value;
+        setDraft(text, kind);
+        if (text) showMentions();
+      }
+      function completeCommand(kind) {
+        if (!slash) return;
+        const prefix = slash.prefix + '/' + messageTypes[kind].code + ' ';
+        const rest = slash.rest;
+        setDraft(prefix + rest, 'update');
+        composeInput.setSelectionRange(prefix.length, prefix.length);
       }
       function suggestCommands() {
         if (composing) return;
         const input = $('msgBodyInput');
-        const query = input.selectionStart === input.value.length ? slashQuery(input.value) : null;
-        if (!query) {
+        const query = input.selectionStart === input.selectionEnd ? slashQuery(input.value, input.selectionStart) : null;
+        if (!query || query.complete) {
           if (slash) toggleKinds(false);
           return showMentions();
         }
         closeMentions();
-        if (query.complete) return chooseKind(query.keys[0], query.rest);
         slash = { ...query, index: 0 };
         $('kindPopup').hidden = false;
         $('kindBtn').setAttribute('aria-expanded', 'true');
@@ -3018,21 +3050,36 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       }
       function updateComposer() {
         const input = $('msgBodyInput');
-        input.placeholder = t(...messageTypes[messageKind].prompt);
+        const { kind, body } = draftContent(input.value);
+        if (kind !== renderedKind) renderKind();
+        input.placeholder = t(...messageTypes[kind].prompt);
         input.setAttribute('aria-label', input.placeholder);
-        $('sendBtn').disabled = !input.value.trim() || /^[@＠]$/u.test(input.value.trim());
+        const task = kind === 'task' && state.board ? taskDetails(body, state.board, draftAgentId || localAgentId) : null;
+        if (!task) draftAgentId = undefined;
+        else if (!draftAgentId && task.agent && !parseMentions(body, state.board.members).length) draftAgentId = task.agent.id;
+        const target = task?.agent?.handle;
+        const targetTitle = task ? t('Choose agent', '选择助手') + (target ? ' · @' + target : '') : t('Mention a member', '提及成员');
+        $('mentionBtn').classList.toggle('task-target', !!task);
+        $('mentionBtn').title = targetTitle;
+        $('mentionBtn').setAttribute('aria-label', targetTitle);
+        $('mentionLabel').textContent = task ? target || t('Agent', '选助手') : t('Mention', '提及');
+        $('sendBtn').disabled = !body || /^[@＠]$/u.test(body) || !!task?.error || slashQuery(input.value)?.complete === false;
+        $('sendBtn').title = task ? task.error || t('Assign to @', '指派给 @') + target : t('Send', '发送');
+        $('sendBtn').setAttribute('aria-label', task ? t('Send task', '发送任务') : t('Send', '发送'));
         $('recoverDraft').hidden = !unsent.length;
         $('recoverDraft').textContent = t('Recover draft', '恢复草稿') + (unsent.length > 1 ? ' · ' + unsent.length : '');
         const members = state.board?.members || [];
-        const recipients = parseMentions(input.value, members).map((m) => m.handle);
+        const recipients = parseMentions(body, members).map((m) => m.handle);
         const targeted = recipients.length && !recipients.includes('all');
         const agents = members.filter((m) => m.agentTool !== 'human' && (!targeted || recipients.includes(m.handle)));
         const listening = agents.filter(connectedListener).length;
         const mentions = agents.filter((m) => connectedListener(m) && m.listeningForMentions).length;
         const status = $('composerStatus');
-        status.classList.toggle('listening', listening > 0 && listening === agents.length);
+        status.classList.toggle('listening', task ? !!target && !task.error && connectedListener(task.agent)
+          : listening > 0 && listening === agents.length);
         status.textContent = outbox.sending ? t('Sending…', '发送中…')
           : $('livePill').classList.contains('offline') ? t('Connecting…', '连接中…')
+          : task ? task.error || (connectedListener(task.agent) ? t('Agent selects files', '助手自动选文件') : t('Waits for agent', '等待助手接入'))
           : recipients.includes('all') ? t('Notifies everyone', '将通知所有人')
           : !agents.length ? t('Visible to the room', '房间内可见')
           : mentions && targeted ? t('Goes to the linked conversation', '将发到关联对话')
@@ -3040,7 +3087,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           : listening ? t(listening === 1 ? '1 agent listening' : listening + ' agents listening', listening + ' 个助手在监听')
           : targeted && agents.every((m) => m.status === 'offline') ? t('Agent offline', '助手已离线')
           : t('No agent listening', '暂无助手监听');
-        status.title = t('Visible to the room. @ a listening assistant to reach the conversation that joined.',
+        status.title = task ? task.error || t('The agent chooses files, tests and commits locally without pushing.',
+          '助手会自行选择文件、测试并本地提交，不会推送。') : t('Visible to the room. @ a listening assistant to reach the conversation that joined.',
           '房间内所有人可见。@ 正在监听的助手，消息会交给加入房间的那条对话。');
         input.style.height = 'auto';
         input.style.height = Math.min(140, input.scrollHeight) + 'px';
@@ -3486,99 +3534,6 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         }
         return url || null;
       }
-      let taskDraft = null;
-      function openTask() {
-        if (!state.board || taskDraft?.sending) return;
-        const { members, currentMember, room } = state.board;
-        const agents = members.filter(m => m.agentTool !== 'human' && m.id !== currentMember?.id && m.handle !== 'all')
-          .sort((a, b) => Number(connectedListener(b)) - Number(connectedListener(a)));
-        const draft = composeInput.value;
-        const body = slashQuery(draft)?.rest ?? draft;
-        const first = parseMentions(body, agents).find(m => m.start === 0);
-        const selected = first ? agents.find(m => m.handle === first.handle)
-          : !/^[@＠]/.test(body) && agents.length === 1 && agents[0];
-        const repo = githubURL(room.repoUrl);
-        taskDraft = { key: state.key, identity: inboxKey(state.board), repo, draft, revision: outbox.revision };
-        $('taskForm').reset();
-        $('taskGoal').value = selected && first ? body.slice(first.end).trimStart() : body;
-        $('taskError').textContent = '';
-        $('taskAgents').innerHTML = agents.map(agent =>
-          '<label><input type="radio" name="taskAgent" required value="' + escapeHtml(agent.id) + '"' +
-          (agent === selected ? ' checked' : '') + '><span>@' + escapeHtml(agent.handle) + '</span><small class="' +
-          (connectedListener(agent) ? 'online' : '') + '">' + availability(agent) + '</small></label>').join('');
-        const link = $('taskRepo');
-        link.hidden = !repo;
-        if (repo) {
-          link.href = repo;
-          link.innerHTML = icon('repo') + '<span>' + escapeHtml(repo.slice('https://github.com/'.length)) + '</span>' + icon('external');
-        } else link.removeAttribute('href');
-        $('taskSubmit').disabled = !repo || !agents.length;
-        $('taskAgentInfo').textContent = !repo
-          ? t('The host needs to link a GitHub repository in Files.', '请先由房主在「文件中心」关联 GitHub 仓库。')
-          : !agents.length ? t('Invite an agent to your room first.', '还没有可指派的助手，请先邀请助手加入。')
-          : t('The assigned agent can edit these files, test and commit locally. A disconnected agent must reconnect first.',
-            '可改指定文件、测试并本地提交，不推送。未监听时需等助手接入。');
-        toggleKinds(false);
-        closeMentions();
-        openDialog('taskModal');
-        $('taskGoal').focus();
-      }
-      $('taskBtn').onclick = openTask;
-      $('taskForm').onsubmit = async event => {
-        event.preventDefault();
-        const context = taskDraft;
-        const active = () => context && context === taskDraft && state.board && context.key === state.key &&
-          context.identity === inboxKey(state.board);
-        if (!active() || context.sending || $('taskSubmit').disabled) return;
-        const assignee = $('taskAgents').querySelector('input:checked')?.value;
-        const agent = state.board.members.find(m => m.id === assignee);
-        const task = $('taskGoal').value.trim();
-        const files = [...new Set($('taskFiles').value.split(/\r?\n/).map(line => line.trim()).filter(Boolean))];
-        function fail(reason) {
-          $('taskError').textContent = reason;
-          $('taskError').scrollIntoView({ block: 'nearest' });
-        }
-        if (!task || task.length > 2000) return fail(t('Enter a goal of 1–2000 characters.', '请填写 1 到 2000 个字符的任务目标。'));
-        if (!agent || context.repo !== githubURL(state.board.room.repoUrl)) {
-          return fail(t('The agent or repository changed. Reopen the form.', '助手或仓库已更改，请重新打开任务表单。'));
-        }
-        if (!files.length || files.length > 32 ||
-            files.some(file => file.length > 256 || /^[-/]|[\\:*?"<>|[\]{}]|(^|\/)\.{1,2}(\/|$)|\/\/|\/$/.test(file))) {
-          return fail(t('Use 1–32 explicit file paths, without globs or parent paths.', '请填写 1 到 32 个具体文件路径，不能用通配符或上级目录。'));
-        }
-        const fromHandle = localStorage.getItem('name:' + currentRoom) || t('Host', '房主');
-        context.sending = true;
-        $('taskSubmit').disabled = true;
-        $('taskError').textContent = '';
-        try {
-          const { message } = await api('/api/tasks', { method: 'POST',
-            body: JSON.stringify({ to: agent.handle, recipientId: agent.id, task, files, fromHandle, repoUrl: context.repo }) });
-          if (!active()) return;
-          if (!state.board.messages.some(m => m.id === message.id)) {
-            state.board.messages.push(message);
-            state.board.messages.sort((a, b) => a.seq - b.seq);
-          }
-          context.sending = false;
-          if ($('taskModal').classList.contains('open')) closeDialog($('taskModal'));
-          if (composeInput.value === context.draft && outbox.revision === context.revision) setDraft('', 'update');
-          taskDraft = null;
-          $('taskForm').reset();
-          if (!$('searchBar').hidden) searchMessages(false);
-          renderMessages();
-          latest();
-          scheduleRefresh();
-          showToast(t('Task assigned to @', '已指派给 @') + agent.handle);
-        } catch {
-          if (active()) {
-            fail(t('Could not create the task. Check the file paths and agent, then retry.',
-              '任务未创建，请检查文件路径、助手和网络后重试。'));
-            if (!$('taskModal').classList.contains('open')) openDialog('taskModal');
-          }
-        } finally {
-          context.sending = false;
-          if (active()) $('taskSubmit').disabled = false;
-        }
-      };
       function renderRepository() {
         const { room, role, currentMember } = state.board;
         const admin = role === 'admin';
@@ -3661,10 +3616,17 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         const admin = b.role === 'admin';
         const room = b.room;
         if (currentRoom !== room.id || inboxId !== inboxKey(b)) {
-          taskDraft = null;
-          if ($('taskModal').classList.contains('open')) closeDialog($('taskModal'));
-          $('taskForm').reset();
           currentRoom = room.id;
+          draftAgentId = undefined;
+          // Until the local identity resolves, only an explicit @ can route a
+          // task. Never guess another agent while the panel is starting up.
+          localAgentId = localOrigin ? null : undefined;
+          if (localOrigin) void localListener().finally(() => {
+            if (currentRoom === room.id && localAgentId === null) {
+              localAgentId = undefined;
+              updateComposer();
+            }
+          });
           feedSignature = '';
           lastDispatch = null;
           outbox = newOutbox();
@@ -4404,7 +4366,6 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         (input?.offsetWidth ? input : modal.querySelector('button'))?.focus();
       }
       function closeDialog(modal) {
-        if (modal.id === 'taskModal' && taskDraft?.sending) return;
         modal.classList.remove('open');
         $('app').inert = false;
         if (modal.id === 'pairModal') $('pairNumber').textContent = '';
@@ -4550,6 +4511,9 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       $('mentionBtn').onclick = () => {
         if (!$('mentionMenu').hidden) return closeMentions();
         composeInput.focus();
+        if (draftContent(composeInput.value).kind === 'task') {
+          return showMentions(false, true);
+        }
         if (mentionQuery(composeInput.value, composeInput.selectionStart, composeInput.selectionEnd)) showMentions();
         else insertMention('');
       };
@@ -4581,7 +4545,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       $('kindMenu').onclick = (event) => {
         const choice = event.target.closest('[data-kind]');
         if (!choice) return;
-        chooseKind(choice.dataset.kind);
+        if (slash) completeCommand(choice.dataset.kind);
+        else chooseKind(choice.dataset.kind);
       };
       function dismissKinds(event) {
         if (slash && event.target === composeInput) return;
@@ -4594,7 +4559,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         return { queue: Promise.resolve(), sending: 0, revision: 0 };
       }
       let outbox = newOutbox();
-      function setDraft(text, kind, focus = true) {
+      function setDraft(text, kind, focus = true, agentId) {
+        draftAgentId = agentId;
         outbox.revision++;
         closeMentions();
         toggleKinds(false);
@@ -4609,20 +4575,24 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       $('recoverDraft').onclick = () => {
         const next = unsent.shift();
         if (!next) return;
-        if (composeInput.value) unsent.push({ text: composeInput.value, kind: messageKind });
-        setDraft(next.text, next.kind);
+        if (composeInput.value) unsent.push({ text: composeInput.value, kind: messageKind, agentId: draftAgentId });
+        setDraft(next.text, next.kind, true, next.agentId);
       };
       $('messageForm').addEventListener('submit', (event) => {
         event.preventDefault();
         const text = composeInput.value;
-        const body = text.trim();
+        const { kind, body } = draftContent(text);
         if (!body || composing || /^[@＠]$/u.test(body)) return;
         const command = slashQuery(text);
-        if (command) return chooseKind(command.keys[slash?.index || 0], command.rest);
-        const recipients = parseMentions(body, state.board.members).map((m) => m.handle);
-        const toHandle = recipients.includes('all') ? 'all' : recipients[0] || 'all';
-        const kind = messageKind;
+        if (command && !command.complete) return chooseKind(command.keys[slash?.index || 0]);
+        const task = kind === 'task' ? taskDetails(body, state.board, draftAgentId || localAgentId) : null;
+        if (task?.error) return showToast(task.error);
+        const draft = { text, kind: messageKind, agentId: task?.agent.id };
+        const recipients = parseMentions(body, state.board.members).map(m => m.handle);
+        const toHandle = task ? task.agent.handle : recipients.includes('all') ? 'all' : recipients[0] || 'all';
         const fromHandle = localStorage.getItem('name:' + currentRoom) || t('Host', '房主');
+        const payload = task ? { fromHandle, to: toHandle, recipientId: task.agent.id, task: task.task, repoUrl: task.repoUrl }
+          : { fromHandle, kind, toHandle, body };
         const key = state.key;
         const identity = inboxKey(state.board);
         const batch = outbox;
@@ -4636,22 +4606,23 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           if (!current()) return;
           let message;
           try {
-            ({ message } = await api('/api/messages', {
-              method: 'POST', body: JSON.stringify({ fromHandle, kind, toHandle, body }),
+            ({ message } = await api(task ? '/api/tasks' : '/api/messages', {
+              method: 'POST', body: JSON.stringify(payload),
             }));
           } catch {
             if (!current()) return;
             if (batch.revision === revision && !composeInput.value && !composing && messageKind === 'update' &&
-                $('kindPopup').hidden) setDraft(text, kind, false);
-            else unsent.push({ text, kind });
+                $('kindPopup').hidden) setDraft(text, draft.kind, false, draft.agentId);
+            else unsent.push(draft);
             showToast(t('Could not send. Draft kept.', '发送失败，已保留草稿。'));
             return;
           }
           if (!current()) return;
           const agents = state.board.members.filter((m) => m.agentTool !== 'human' &&
             (toHandle === 'all' || recipients.includes(m.handle)));
+          if (task) showToast(t('Task assigned to @', '已指派给 @') + toHandle);
           lastDispatch = { id: message.id, notifiedAgents: message.notifiedAgents,
-            pending: agents.length > 0 && message.notifiedAgents === 0 };
+            pending: !task && agents.length > 0 && message.notifiedAgents === 0 };
           if (!state.board.messages.some((m) => m.id === message.id)) {
             state.board.messages.push(message);
             state.board.messages.sort((a, b) => a.seq - b.seq);
@@ -4673,7 +4644,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           e.stopPropagation();
           if (e.key === 'Escape') return toggleKinds(false);
           if (e.key === 'Enter' || e.key === 'Tab') {
-            if (!e.repeat) chooseKind(slash.keys[slash.index]);
+            if (!e.repeat) completeCommand(slash.keys[slash.index]);
             return;
           }
           const count = slash.keys.length;

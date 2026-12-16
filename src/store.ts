@@ -894,11 +894,16 @@ export class ChannelStore {
   }
 
   assignmentStatus(member: Member, sourceId: string) {
+    return this.assignmentProgress(member, sourceId).status;
+  }
+
+  assignmentProgress(member: Member, sourceId: string) {
     const row = this.db.prepare(
-      "SELECT kind FROM messages WHERE room_id = ? AND from_member_id = ? AND reply_to = ? " +
+      "SELECT kind, related_scopes_json FROM messages WHERE room_id = ? AND from_member_id = ? AND reply_to = ? " +
       "AND kind IN ('task_working', 'task_blocked', 'task_done') ORDER BY seq DESC LIMIT 1"
     ).get(member.roomId, member.id, sourceId);
-    return row ? String(row.kind) : 'pending';
+    return { status: row ? String(row.kind) : 'pending',
+      scopes: row ? JSON.parse(String(row.related_scopes_json)) as string[] : [] };
   }
 
   // Use the addressees captured at send time, including secondary mentions.
@@ -1198,6 +1203,7 @@ export class ChannelStore {
       onlyForMe?: boolean;
       mentionsOnly?: boolean;
       includeAssignments?: boolean;
+      includeTextAssignments?: boolean;
       signal?: AbortSignal;
     }
   ): Promise<{ events: ChannelEvent[]; latestSeq: number; timedOut: boolean;
@@ -1221,7 +1227,11 @@ export class ChannelStore {
       if (notice?.seq === ev.seq) return true;
       if (mentionsOnly) {
         const request = ev.payload.assignment as { recipient?: string } | undefined;
-        if (options.includeAssignments && ev.type === 'message' && request?.recipient === member.id) return true;
+        if (options.includeAssignments && ev.type === 'message' && request?.recipient === member.id) {
+          // Older listeners would treat a missing file list as an invalid job.
+          const message = ev.payload.message as Message;
+          return !!options.includeTextAssignments || message.relatedScopes.length > 0;
+        }
         return this.addressedMessage(member, ev) !== null;
       }
       if (ev.type === 'message') {

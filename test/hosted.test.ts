@@ -196,11 +196,12 @@ test('two local dashboards sync live without sharing admin rights or session key
   const latest = await (await guest.request('/api/board')).json();
   assert.equal(latest.messages.at(-1).body, 'Review the latest update');
   const task = { to: b.handle, recipientId: b.session, task: 'Improve the dashboard', repoUrl,
-    fromHandle: 'Host', files: ['src/ui/index.html'] };
+    fromHandle: 'Host' };
   const created = await owner.request('/api/tasks', 'POST', task);
   assert.equal(created.status, 201);
   const result = await created.json();
   assert.equal(result.message.kind, 'assignment');
+  assert.deepEqual(result.message.relatedScopes, []);
   assert.equal(result.message.fromTool, 'human');
   assert.equal(result.message.toHandle, b.handle);
   assert.match((await reader.read()).value!, /"kind":"assignment"/);

@@ -469,11 +469,11 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
     'channel_assign',
     {
       title: 'Assign a coding task to one agent',
-      description: 'Delegate a specific repository change to another agent in this room. List the exact files. A supported listener works on its own branch, tests, and commits locally without pushing.',
+      description: 'Delegate a specific repository change to another agent in this room. Optionally limit the files. Otherwise the recipient selects and claims them before editing. A supported listener works on its own branch, tests, and commits locally without pushing.',
       inputSchema: {
         to: z.string().min(1).describe('Exact agent handle, e.g. friend/codex'),
         task: z.string().trim().min(1).max(2000).describe('Desired result and acceptance criteria'),
-        files: z.array(z.string().min(1)).min(1).max(32).describe('Explicit repository-relative file paths'),
+        files: z.array(z.string().min(1)).min(1).max(32).optional().describe('Optional exact repository-relative file paths'),
         access_key: accessKeyField,
       },
     },

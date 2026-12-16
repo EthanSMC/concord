@@ -619,6 +619,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             onlyForMe,
             mentionsOnly,
             includeAssignments: reqUrl.searchParams.get('include_assignments') === 'true',
+            includeTextAssignments: reqUrl.searchParams.get('include_text_assignments') === 'true',
             signal: controller.signal,
           });
           if (!res.destroyed) sendJson(res, 200, mentionsOnly ? { ...resWait, mentionsOnly } : resWait);

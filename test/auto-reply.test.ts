@@ -479,6 +479,7 @@ test('an assigned agent works in its own Git branch, tests real edits, commits l
     assert.equal(job.threadId, env.CODEX_THREAD_ID);
     assert.equal(job.input[1].name, 'concord-task');
     assert.match(readFileSync(job.input[1].path, 'utf8'), /task-finish REF/);
+    assert.match(readFileSync(job.input[1].path, 'utf8'), /task-scope REF/);
     assert.doesNotMatch(job.input[0].text, /sum.mjs|accessKey|task-start|mem_/);
     assert.equal((await call('inbox', source.seq)).unavailable, true);
     assert.equal((await call('task-start', source.seq, { ...env, CODEX_THREAD_ID: randomUUID() })).unavailable, true);
@@ -522,6 +523,46 @@ test('an assigned agent works in its own Git branch, tests real edits, commits l
     await until(() => store.assignmentStatus(member, mismatch.message.id) === 'task_blocked', 'repository mismatch');
     assert.equal(deliveries().length, 1);
     assert.equal(store.listActiveClaims(room.id).length, 0);
+
+    // A pre-upgrade listener already advanced past a normal mention and
+    // a text assignment it could not handle. Resume only the skipped job.
+    await run(['pause', receiver.session], env, home, url);
+    await until(() => !existsSync(lock), 'old listener stopped');
+    store.updateRoom(room.id, { repoUrl: 'https://github.com/Example/demo' });
+    store.postMessage(room.id, { fromHandle: 'host', fromTool: 'human', body: '@' + receiver.handle + ' old chat' });
+    const assigned = await fetch(url + '/api/tasks', {
+      method: 'POST', headers: { Authorization: 'Bearer ' + room.adminToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ to: receiver.handle, task: 'Fix the addition' }),
+    });
+    assert.equal(assigned.status, 201);
+    const goal = await assigned.json();
+    const cursor = join(dirname(receiver.sessionFile), receiver.session + '.cursor.json');
+    writeFileSync(cursor, JSON.stringify({ cursor: store.getLatestEventSeq(room.id) }));
+    await run(['listen', receiver.session], env, home, url);
+    await until(() => deliveries().length === 2, 'missed goal reached the linked conversation');
+    assert.equal(deliveries()[1].input[1].name, 'concord-task');
+    const plan = await call('task-start', goal.seq);
+    assert.equal(plan.status, 'choose_files');
+    assert.equal(plan.worktree, undefined);
+    assert.equal(plan.untrustedSpecification, 'Fix the addition');
+    assert.ok(plan.candidates.includes('sum.mjs'));
+    assert.equal(store.listActiveClaims(room.id).length, 0);
+    const select = (file: string) => run(['task-scope', String(goal.seq)], env, home, url,
+      Readable.from([JSON.stringify([file])]));
+    const started = await select('sum.mjs');
+    assert.equal(started.status, 'task_working');
+    assert.equal((await select('sum.mjs')).worktree, started.worktree);
+    await assert.rejects(select('sum.test.mjs'), /already fixed/);
+    assert.deepEqual(store.listActiveClaims(room.id).map(c => c.scope), ['sum.mjs']);
+    writeFileSync(join(started.worktree, 'sum.mjs'), 'export const sum = (a, b) => a + b;\n');
+    const completed = await call('task-finish', goal.seq);
+    assert.equal(completed.status, 'task_done');
+    assert.equal(completed.pushed, false);
+    assert.equal(git(main, 'rev-parse', 'HEAD'), initial);
+    assert.equal(git(main, 'rev-parse', started.branch), completed.commit);
+    assert.equal(store.listActiveClaims(room.id).length, 0);
+    assert.equal(deliveries().length, 2);
+    assert.ok(JSON.parse(readFileSync(cursor, 'utf8')).textCursor >= goal.seq);
   } finally {
     panel.close();
     await run(['pause', receiver.session], env, home, url);

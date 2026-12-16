@@ -18,7 +18,7 @@ function fixture(t: TestContext) {
   return { store, room, sender, receiver, human, other, spec };
 }
 
-test('only a typed assignment to one other agent with explicit files can enter the work queue', async t => {
+test('only a typed assignment to one other agent can enter the work queue', async t => {
   const { store, room, sender, receiver, human, other, spec } = fixture(t);
   assert.throws(() => assignTask(store, { ...human, revokedAt: new Date().toISOString() }, spec), /active room/);
   for (const to of [sender.handle, 'all', '@all', human.handle, 'no-such-person']) {
@@ -50,6 +50,36 @@ test('only a typed assignment to one other agent with explicit files can enter t
   assert.equal(assignedTask(store, receiver, seq)!.valid, false);
   assert.throws(() => updateTask(store, receiver, seq, { action: 'start' }), /no longer valid/);
   assert.deepEqual(store.listActiveClaims(room.id), []);
+});
+
+test('a goal-only assignment stays pending until the intended agent claims a fixed, valid file list', async t => {
+  const { store, room, human, receiver, spec } = fixture(t);
+  const before = store.getLatestEventSeq(room.id);
+  const { seq } = assignTask(store, human, { to: spec.to, task: spec.task });
+  const opts = { sinceSeq: before, mentionsOnly: true, includeAssignments: true, timeoutSeconds: 0.5 };
+  const stop = new AbortController();
+  const old = store.waitForEvents(receiver, { ...opts, signal: stop.signal });
+  stop.abort();
+  assert.deepEqual((await old).events, []);
+  assert.deepEqual((await store.waitForEvents(receiver, { ...opts, includeTextAssignments: true })).events.map(e => e.seq), [seq]);
+  const job = () => assignedTask(store, receiver, seq)!;
+  assert.equal(job().needsFiles, true);
+  const start = (files?: string[]) => updateTask(store, receiver, seq, { action: 'start', files });
+  for (const paths of [undefined, [], ['../other'], ['.env'], ['src/*']]) assert.throws(() => start(paths), /filenames/);
+  const finish = { action: 'finish', commit: 'c'.repeat(40) };
+  assert.throws(() => updateTask(store, receiver, seq, finish), /commit/);
+  assert.deepEqual(store.listActiveClaims(room.id), []);
+  assert.equal(start(spec.files)?.status, 'task_working');
+  assert.equal(job().needsFiles, false);
+  assert.deepEqual(job().message.relatedScopes, spec.files);
+  assert.deepEqual(job().claims.map(c => c.scope), spec.files);
+  assert.equal(start(spec.files)?.status, 'task_working');
+  assert.throws(() => start(['new.txt']), /already set/);
+  assert.equal(updateTask(store, receiver, seq, finish)?.status, 'task_done');
+  assert.deepEqual(job().message.relatedScopes, spec.files);
+  assert.deepEqual(store.listActiveClaims(room.id), []);
+  const fixed = assignTask(store, human, spec);
+  assert.throws(() => updateTask(store, receiver, fixed.seq, { action: 'start', files: ['new.txt'] }), /already set/);
 });
 
 test('assignment state follows active file claims and never releases unrelated work', t => {
@@ -124,6 +154,14 @@ test('MCP assignments use the same authenticated state as REST and chat cannot s
     assert.equal(store.listActiveClaims(room.id).length, 0);
     const summary = await client.callTool({ name: 'channel_board', arguments: {} });
     assert.match(JSON.stringify(summary.content), /ffffffffffff/);
+    const goal = await client.callTool({ name: 'channel_assign', arguments: { to: spec.to, task: spec.task } });
+    assert.ok(!goal.isError);
+    const route = 'agent/tasks/' + store.getLatestEventSeq(room.id);
+    assert.equal((await (await call(route, receiver.token)).json()).needsFiles, true);
+    assert.equal((await call(route, sender.token, { action: 'start', files: spec.files })).status, 404);
+    assert.equal((await call(route, receiver.token, { action: 'start' })).status, 400);
+    assert.equal((await call(route, receiver.token, { action: 'start', files: spec.files })).status, 200);
+    assert.equal((await call(route, receiver.token, finish)).status, 200);
   } finally {
     await client.close();
     await server.stop();

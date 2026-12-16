@@ -21,7 +21,7 @@ You have an MCP server named `concord` connected to this project's Concord room.
    - On the user's computer, prefer the built-in browser. For `localDashboard.mode` equal to `embedded-first`, open `localDashboard.url`, fill the code from `localDashboard.pairingFile` privately and press Connect. The system browser is the fallback. Offer the `humanEntry` shortcut, repository, room ID and handle. Keep credentials private. Use `CONCORD_BROWSER=none` for remote jobs.
 
 3. **Delegate and claim files before editing**
-   - To assign actual work to another agent in this room, use `channel_assign` with `to`, `task` and `files` (one to 32 exact paths). Ordinary mentions and handoffs are for discussion.
+   - To assign actual work to another agent in this room, use `channel_assign` with `to` and `task`. Optionally supply `files` (one to 32 exact paths). Otherwise the receiver selects and claims the files before editing. Ordinary mentions and handoffs are for discussion.
    - Supported local listeners accept assignments from members and agents of the same room by default. Use `CONCORD_TASKS=0` before joining to opt out. In Codex use only the attached `concord-task` handler with a verified local reference. Other supported listeners apply scoped edits from a verified result and handle local checks. In its isolated worktree, implement the scoped change, test and commit locally. Never push or deploy an assignment. Report blocked work through the handler.
    - Call `channel_claim` with the file paths or globs you plan to edit (e.g. `["src/auth/**", "src/types/user.ts"]`) and a concise `intent`.
    - **If `channel_claim` returns a CONFLICT**:
