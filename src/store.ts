@@ -1,0 +1,1053 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { ChannelEventBus } from './events.js';
+import { describeOverlap, normalizeScope, scopesOverlap } from './scope.js';
+import type {
+  BoardSnapshot,
+  ChannelEvent,
+  ChannelEventType,
+  Claim,
+  ClaimConflict,
+  Decision,
+  DecisionStatus,
+  Member,
+  Message,
+  MessageKind,
+  PresenceStatus,
+  PublicMember,
+  Room,
+} from './types.js';
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function addMinutesIso(minutes: number): string {
+  return new Date(Date.now() + minutes * 60_000).toISOString();
+}
+
+function randomId(prefix: string, bytes = 8): string {
+  return `${prefix}_${crypto.randomBytes(bytes).toString('hex')}`;
+}
+
+function randomToken(prefix: string): string {
+  return `${prefix}_${crypto.randomBytes(20).toString('base64url')}`;
+}
+
+function sanitizeHandlePart(value: string): string {
+  const cleaned = value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return cleaned || 'agent';
+}
+
+export interface ClaimResult {
+  ok: boolean;
+  forced: boolean;
+  granted: Claim[];
+  conflicts: ClaimConflict[];
+}
+
+export interface ReleaseResult {
+  released: Claim[];
+  handoffMessage: Message | null;
+}
+
+export class ChannelStore {
+  private db: DatabaseSync;
+  public readonly events: ChannelEventBus;
+
+  constructor(dbPath: string, eventBus?: ChannelEventBus) {
+    if (dbPath !== ':memory:') {
+      fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    }
+    this.db = new DatabaseSync(dbPath);
+    this.events = eventBus ?? new ChannelEventBus();
+    this.initSchema();
+  }
+
+  private initSchema(): void {
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA foreign_keys = ON;
+
+      CREATE TABLE IF NOT EXISTS rooms (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        repo_url TEXT,
+        admin_token TEXT NOT NULL UNIQUE,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS members (
+        id TEXT PRIMARY KEY,
+        room_id TEXT NOT NULL,
+        handle TEXT NOT NULL,
+        owner TEXT NOT NULL,
+        agent_tool TEXT NOT NULL,
+        token TEXT NOT NULL UNIQUE,
+        branch TEXT,
+        task TEXT,
+        status TEXT NOT NULL DEFAULT 'idle',
+        last_seen_at TEXT,
+        created_at TEXT NOT NULL,
+        revoked_at TEXT,
+        UNIQUE(room_id, handle),
+        FOREIGN KEY(room_id) REFERENCES rooms(id)
+      );
+
+      CREATE TABLE IF NOT EXISTS claims (
+        id TEXT PRIMARY KEY,
+        room_id TEXT NOT NULL,
+        member_id TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        intent TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        released_at TEXT,
+        forced INTEGER NOT NULL DEFAULT 0,
+        FOREIGN KEY(room_id) REFERENCES rooms(id),
+        FOREIGN KEY(member_id) REFERENCES members(id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_claims_room_active
+        ON claims (room_id, released_at, expires_at);
+
+      CREATE TABLE IF NOT EXISTS messages (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        id TEXT NOT NULL UNIQUE,
+        room_id TEXT NOT NULL,
+        from_member_id TEXT,
+        from_handle TEXT NOT NULL,
+        from_tool TEXT NOT NULL,
+        to_handle TEXT,
+        kind TEXT NOT NULL,
+        body TEXT NOT NULL,
+        reply_to TEXT,
+        related_scopes_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL,
+        FOREIGN KEY(room_id) REFERENCES rooms(id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_messages_room_seq
+        ON messages (room_id, seq);
+
+      CREATE TABLE IF NOT EXISTS decisions (
+        id TEXT PRIMARY KEY,
+        room_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        decision TEXT NOT NULL,
+        scopes_json TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT 'agreed',
+        author_handle TEXT NOT NULL,
+        supersedes_id TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY(room_id) REFERENCES rooms(id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_decisions_room_updated
+        ON decisions (room_id, updated_at);
+
+      CREATE TABLE IF NOT EXISTS events (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        room_id TEXT NOT NULL,
+        type TEXT NOT NULL,
+        actor_handle TEXT NOT NULL,
+        target_handle TEXT,
+        summary TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY(room_id) REFERENCES rooms(id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_events_room_seq
+        ON events (room_id, seq);
+    `);
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  // ---------- Rooms ----------
+
+  ensureDefaultRoom(options?: {
+    name?: string;
+    repoUrl?: string | null;
+    seedDefaults?: boolean;
+  }): { room: Room; created: boolean; members: Member[] } {
+    const existing = this.listRooms();
+    if (existing.length > 0) {
+      const room = existing[0];
+      return { room, created: false, members: this.listMembersWithTokens(room.id) };
+    }
+
+    const room = this.createRoom(options?.name ?? 'shared-project', options?.repoUrl ?? null);
+    const members: Member[] = [];
+    if (options?.seedDefaults !== false) {
+      members.push(this.createMember(room.id, { owner: 'you', agentTool: 'codex' }));
+      members.push(this.createMember(room.id, { owner: 'friend', agentTool: 'dsh' }));
+    }
+    return { room, created: true, members };
+  }
+
+  createRoom(name: string, repoUrl: string | null = null): Room {
+    const room: Room = {
+      id: randomId('room', 6),
+      name: name.trim() || 'shared-project',
+      repoUrl: repoUrl?.trim() || null,
+      adminToken: randomToken('cadm'),
+      createdAt: nowIso(),
+    };
+    this.db
+      .prepare(
+        `INSERT INTO rooms (id, name, repo_url, admin_token, created_at)
+         VALUES (?, ?, ?, ?, ?)`
+      )
+      .run(room.id, room.name, room.repoUrl, room.adminToken, room.createdAt);
+    return room;
+  }
+
+  listRooms(): Room[] {
+    const rows = this.db
+      .prepare(`SELECT id, name, repo_url, admin_token, created_at FROM rooms ORDER BY created_at ASC`)
+      .all() as Array<Record<string, unknown>>;
+    return rows.map(this.mapRoom);
+  }
+
+  getRoom(roomId: string): Room | null {
+    const row = this.db
+      .prepare(`SELECT id, name, repo_url, admin_token, created_at FROM rooms WHERE id = ?`)
+      .get(roomId) as Record<string, unknown> | undefined;
+    return row ? this.mapRoom(row) : null;
+  }
+
+  getRoomByAdminToken(adminToken: string): Room | null {
+    const row = this.db
+      .prepare(`SELECT id, name, repo_url, admin_token, created_at FROM rooms WHERE admin_token = ?`)
+      .get(adminToken) as Record<string, unknown> | undefined;
+    return row ? this.mapRoom(row) : null;
+  }
+
+  updateRoom(roomId: string, patch: { name?: string; repoUrl?: string | null }): Room | null {
+    const current = this.getRoom(roomId);
+    if (!current) return null;
+    const nextName = patch.name !== undefined ? patch.name.trim() || current.name : current.name;
+    const nextRepo = patch.repoUrl !== undefined ? patch.repoUrl?.trim() || null : current.repoUrl;
+    this.db
+      .prepare(`UPDATE rooms SET name = ?, repo_url = ? WHERE id = ?`)
+      .run(nextName, nextRepo, roomId);
+    return { ...current, name: nextName, repoUrl: nextRepo };
+  }
+
+  // ---------- Members ----------
+
+  createMember(
+    roomId: string,
+    input: { owner: string; agentTool: string; handle?: string }
+  ): Member {
+    const owner = sanitizeHandlePart(input.owner);
+    const agentTool = sanitizeHandlePart(input.agentTool);
+    let baseHandle = input.handle
+      ? input.handle
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9/._-]+/g, '-')
+      : `${owner}/${agentTool}`;
+
+    // Ensure unique handle within room (append -2, -3 if needed)
+    let handle = baseHandle;
+    let suffix = 2;
+    while (
+      this.db
+        .prepare(`SELECT 1 FROM members WHERE room_id = ? AND handle = ?`)
+        .get(roomId, handle)
+    ) {
+      handle = `${baseHandle}-${suffix++}`;
+    }
+
+    const member: Member = {
+      id: randomId('mem', 6),
+      roomId,
+      handle,
+      owner,
+      agentTool,
+      token: randomToken('cc'),
+      branch: null,
+      task: null,
+      status: 'idle',
+      lastSeenAt: null,
+      createdAt: nowIso(),
+      revokedAt: null,
+    };
+
+    this.db
+      .prepare(
+        `INSERT INTO members (
+          id, room_id, handle, owner, agent_tool, token, branch, task, status, last_seen_at, created_at, revoked_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        member.id,
+        member.roomId,
+        member.handle,
+        member.owner,
+        member.agentTool,
+        member.token,
+        member.branch,
+        member.task,
+        member.status,
+        member.lastSeenAt,
+        member.createdAt,
+        member.revokedAt
+      );
+
+    this.recordEvent(roomId, 'member_created', member.handle, null, `Invited ${member.handle} (${member.agentTool})`, {
+      memberId: member.id,
+      handle: member.handle,
+      agentTool: member.agentTool,
+    });
+
+    return member;
+  }
+
+  getMemberByToken(token: string): Member | null {
+    const row = this.db
+      .prepare(
+        `SELECT id, room_id, handle, owner, agent_tool, token, branch, task, status, last_seen_at, created_at, revoked_at
+         FROM members
+         WHERE token = ? AND revoked_at IS NULL`
+      )
+      .get(token) as Record<string, unknown> | undefined;
+    return row ? this.mapMember(row) : null;
+  }
+
+  getMemberById(memberId: string): Member | null {
+    const row = this.db
+      .prepare(
+        `SELECT id, room_id, handle, owner, agent_tool, token, branch, task, status, last_seen_at, created_at, revoked_at
+         FROM members WHERE id = ?`
+      )
+      .get(memberId) as Record<string, unknown> | undefined;
+    return row ? this.mapMember(row) : null;
+  }
+
+  listMembersWithTokens(roomId: string): Member[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, room_id, handle, owner, agent_tool, token, branch, task, status, last_seen_at, created_at, revoked_at
+         FROM members
+         WHERE room_id = ? AND revoked_at IS NULL
+         ORDER BY created_at ASC`
+      )
+      .all(roomId) as Array<Record<string, unknown>>;
+    return rows.map(this.mapMember);
+  }
+
+  listPublicMembers(roomId: string): PublicMember[] {
+    return this.listMembersWithTokens(roomId).map(({ token: _token, ...pub }) => pub);
+  }
+
+  revokeMember(roomId: string, memberId: string): boolean {
+    const member = this.getMemberById(memberId);
+    if (!member || member.roomId !== roomId || member.revokedAt) {
+      return false;
+    }
+    const ts = nowIso();
+    this.db.prepare(`UPDATE members SET revoked_at = ?, status = 'offline' WHERE id = ?`).run(ts, memberId);
+    // Release any active claims held by the revoked member
+    this.db
+      .prepare(`UPDATE claims SET released_at = ? WHERE room_id = ? AND member_id = ? AND released_at IS NULL`)
+      .run(ts, roomId, memberId);
+
+    this.recordEvent(roomId, 'member_revoked', member.handle, null, `Revoked ${member.handle} and released its claims`, {
+      memberId,
+      handle: member.handle,
+    });
+    return true;
+  }
+
+  // ---------- Check-in / Presence ----------
+
+  touchMember(memberId: string): void {
+    this.db.prepare(`UPDATE members SET last_seen_at = ? WHERE id = ?`).run(nowIso(), memberId);
+  }
+
+  checkin(
+    member: Member,
+    input: {
+      branch?: string;
+      task: string;
+      status?: PresenceStatus;
+    }
+  ): PublicMember {
+    const ts = nowIso();
+    const status: PresenceStatus = input.status ?? 'working';
+    const branch = input.branch !== undefined ? input.branch.trim() || null : member.branch;
+    const task = input.task.trim();
+
+    this.db
+      .prepare(
+        `UPDATE members
+         SET branch = ?, task = ?, status = ?, last_seen_at = ?
+         WHERE id = ?`
+      )
+      .run(branch, task, status, ts, member.id);
+
+    this.recordEvent(
+      member.roomId,
+      'checkin',
+      member.handle,
+      null,
+      `${member.handle} checked in (${status}${branch ? ` on ${branch}` : ''}): ${task}`,
+      { branch, task, status }
+    );
+
+    const updated = this.getMemberById(member.id)!;
+    const { token: _token, ...pub } = updated;
+    return pub;
+  }
+
+  // ---------- Claims & Conflict Prevention ----------
+
+  listActiveClaims(roomId: string): Claim[] {
+    const ts = nowIso();
+    const rows = this.db
+      .prepare(
+        `SELECT
+           c.id, c.room_id, c.member_id, c.scope, c.intent,
+           c.created_at, c.updated_at, c.expires_at, c.released_at, c.forced,
+           m.handle AS member_handle, m.agent_tool AS member_tool, m.branch AS member_branch
+         FROM claims c
+         JOIN members m ON m.id = c.member_id
+         WHERE c.room_id = ?
+           AND c.released_at IS NULL
+           AND c.expires_at > ?
+           AND m.revoked_at IS NULL
+         ORDER BY c.updated_at DESC`
+      )
+      .all(roomId, ts) as Array<Record<string, unknown>>;
+    return rows.map(this.mapClaim);
+  }
+
+  claimScopes(
+    member: Member,
+    input: {
+      scopes: string[];
+      intent: string;
+      ttlMinutes?: number;
+      force?: boolean;
+    }
+  ): ClaimResult {
+    const cleanedScopes = Array.from(
+      new Set(
+        input.scopes
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .map((s) => normalizeScope(s))
+      )
+    );
+    if (cleanedScopes.length === 0) {
+      return { ok: false, forced: false, granted: [], conflicts: [] };
+    }
+
+    const ttl = Math.min(Math.max(Math.round(input.ttlMinutes ?? 45), 5), 240);
+    const force = Boolean(input.force);
+    const intent = input.intent.trim() || 'working on scope';
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.touchMember(member.id);
+      const activeClaims = this.listActiveClaims(member.roomId);
+      const otherClaims = activeClaims.filter((c) => c.memberId !== member.id);
+      const ownClaims = activeClaims.filter((c) => c.memberId === member.id);
+
+      const conflicts: ClaimConflict[] = [];
+      for (const reqScope of cleanedScopes) {
+        for (const other of otherClaims) {
+          if (scopesOverlap(reqScope, other.scope)) {
+            conflicts.push({
+              requestedScope: reqScope,
+              existingClaim: other,
+              reason: describeOverlap(reqScope, other.scope),
+            });
+          }
+        }
+      }
+
+      if (conflicts.length > 0 && !force) {
+        this.db.exec('COMMIT');
+        const conflictTargets = Array.from(new Set(conflicts.map((c) => c.existingClaim.memberHandle))).join(', ');
+        this.recordEvent(
+          member.roomId,
+          'claim_conflict',
+          member.handle,
+          conflicts[0]?.existingClaim.memberHandle ?? null,
+          `Conflict prevented: ${member.handle} tried to claim [${cleanedScopes.join(', ')}] overlapping ${conflictTargets}`,
+          { requestedScopes: cleanedScopes, conflicts }
+        );
+        return { ok: false, forced: false, granted: [], conflicts };
+      }
+
+      const ts = nowIso();
+      const expiresAt = addMinutesIso(ttl);
+      const grantedIds: string[] = [];
+
+      for (const scope of cleanedScopes) {
+        const existingOwn = ownClaims.find((c) => c.scope === scope);
+        if (existingOwn) {
+          this.db
+            .prepare(
+              `UPDATE claims
+               SET intent = ?, updated_at = ?, expires_at = ?, forced = ?
+               WHERE id = ?`
+            )
+            .run(intent, ts, expiresAt, force && conflicts.length > 0 ? 1 : existingOwn.forced ? 1 : 0, existingOwn.id);
+          grantedIds.push(existingOwn.id);
+        } else {
+          const id = randomId('clm', 6);
+          this.db
+            .prepare(
+              `INSERT INTO claims (
+                id, room_id, member_id, scope, intent, created_at, updated_at, expires_at, released_at, forced
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`
+            )
+            .run(id, member.roomId, member.id, scope, intent, ts, ts, expiresAt, force && conflicts.length > 0 ? 1 : 0);
+          grantedIds.push(id);
+        }
+      }
+
+      this.db.exec('COMMIT');
+
+      const refreshed = this.listActiveClaims(member.roomId);
+      const granted = refreshed.filter((c) => grantedIds.includes(c.id));
+
+      this.recordEvent(
+        member.roomId,
+        'claim',
+        member.handle,
+        null,
+        `${member.handle} ${force && conflicts.length > 0 ? 'FORCE-claimed' : 'claimed'} [${cleanedScopes.join(', ')}]: ${intent}`,
+        { scopes: cleanedScopes, intent, expiresAt, forced: force && conflicts.length > 0, conflicts }
+      );
+
+      if (force && conflicts.length > 0) {
+        const holders = Array.from(new Set(conflicts.map((c) => c.existingClaim.memberHandle))).join(', ');
+        this.postMessage(member.roomId, {
+          fromMemberId: member.id,
+          fromHandle: member.handle,
+          fromTool: member.agentTool,
+          toHandle: conflicts[0]?.existingClaim.memberHandle ?? 'all',
+          kind: 'system',
+          body: `⚠️ Force-claimed [${cleanedScopes.join(', ')}] while ${holders} held overlapping claim(s). Intent: ${intent}`,
+          relatedScopes: cleanedScopes,
+        });
+      }
+
+      return { ok: true, forced: force && conflicts.length > 0, granted, conflicts };
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  releaseScopes(
+    member: Member,
+    input: {
+      claimIds?: string[];
+      scopes?: string[];
+      all?: boolean;
+      handoffNote?: string;
+      commitOrBranch?: string;
+    }
+  ): ReleaseResult {
+    this.touchMember(member.id);
+    const activeOwn = this.listActiveClaims(member.roomId).filter((c) => c.memberId === member.id);
+    const normalizedTargets = new Set((input.scopes ?? []).map((s) => normalizeScope(s)));
+    const idTargets = new Set(input.claimIds ?? []);
+
+    const toRelease = activeOwn.filter((c) => {
+      if (input.all) return true;
+      if (idTargets.size === 0 && normalizedTargets.size === 0) return true;
+      return idTargets.has(c.id) || normalizedTargets.has(c.scope);
+    });
+
+    const ts = nowIso();
+    for (const c of toRelease) {
+      this.db.prepare(`UPDATE claims SET released_at = ?, updated_at = ? WHERE id = ?`).run(ts, ts, c.id);
+    }
+
+    if (toRelease.length > 0) {
+      const scopesText = toRelease.map((c) => c.scope).join(', ');
+      this.recordEvent(
+        member.roomId,
+        'release',
+        member.handle,
+        null,
+        `${member.handle} released [${scopesText}]${input.handoffNote ? ` — ${input.handoffNote}` : ''}`,
+        {
+          releasedScopes: toRelease.map((c) => c.scope),
+          handoffNote: input.handoffNote ?? null,
+          commitOrBranch: input.commitOrBranch ?? null,
+        }
+      );
+    }
+
+    let handoffMessage: Message | null = null;
+    if (input.handoffNote?.trim()) {
+      const refSuffix = input.commitOrBranch?.trim() ? ` (ref: ${input.commitOrBranch.trim()})` : '';
+      handoffMessage = this.postMessage(member.roomId, {
+        fromMemberId: member.id,
+        fromHandle: member.handle,
+        fromTool: member.agentTool,
+        toHandle: 'all',
+        kind: 'handoff',
+        body: `${input.handoffNote.trim()}${refSuffix}`,
+        relatedScopes: toRelease.map((c) => c.scope),
+      });
+    }
+
+    return {
+      released: toRelease.map((c) => ({ ...c, releasedAt: ts })),
+      handoffMessage,
+    };
+  }
+
+  adminForceReleaseClaim(roomId: string, claimId: string, actorHandle = 'human/admin'): boolean {
+    const active = this.listActiveClaims(roomId).find((c) => c.id === claimId);
+    if (!active) return false;
+    const ts = nowIso();
+    this.db.prepare(`UPDATE claims SET released_at = ?, updated_at = ? WHERE id = ?`).run(ts, ts, claimId);
+    this.recordEvent(
+      roomId,
+      'release',
+      actorHandle,
+      active.memberHandle,
+      `${actorHandle} manually released ${active.memberHandle}'s claim on [${active.scope}]`,
+      { claimId, scope: active.scope, previousHolder: active.memberHandle }
+    );
+    return true;
+  }
+
+  // ---------- Messages ----------
+
+  postMessage(
+    roomId: string,
+    input: {
+      fromMemberId?: string | null;
+      fromHandle: string;
+      fromTool: string;
+      toHandle?: string | null;
+      kind?: MessageKind;
+      body: string;
+      replyTo?: string | null;
+      relatedScopes?: string[];
+    }
+  ): Message {
+    if (input.fromMemberId) {
+      this.touchMember(input.fromMemberId);
+    }
+    const id = randomId('msg', 6);
+    const kind: MessageKind = input.kind ?? 'update';
+    const toHandle = input.toHandle?.trim() || null;
+    const body = input.body.trim();
+    const replyTo = input.replyTo?.trim() || null;
+    const relatedScopes = (input.relatedScopes ?? []).map((s) => normalizeScope(s));
+    const createdAt = nowIso();
+
+    const result = this.db
+      .prepare(
+        `INSERT INTO messages (
+          id, room_id, from_member_id, from_handle, from_tool, to_handle, kind, body, reply_to, related_scopes_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        id,
+        roomId,
+        input.fromMemberId ?? null,
+        input.fromHandle,
+        input.fromTool,
+        toHandle,
+        kind,
+        body,
+        replyTo,
+        JSON.stringify(relatedScopes),
+        createdAt
+      );
+
+    const msg: Message = {
+      seq: Number(result.lastInsertRowid),
+      id,
+      roomId,
+      fromMemberId: input.fromMemberId ?? null,
+      fromHandle: input.fromHandle,
+      fromTool: input.fromTool,
+      toHandle,
+      kind,
+      body,
+      replyTo,
+      relatedScopes,
+      createdAt,
+    };
+
+    const targetLabel = toHandle && toHandle !== 'all' ? ` -> @${toHandle}` : '';
+    const snippet = body.length > 110 ? `${body.slice(0, 107)}...` : body;
+    this.recordEvent(
+      roomId,
+      'message',
+      input.fromHandle,
+      toHandle,
+      `[${kind}] ${input.fromHandle}${targetLabel}: ${snippet}`,
+      { message: msg }
+    );
+
+    return msg;
+  }
+
+  listMessages(roomId: string, limit = 30): Message[] {
+    const safeLimit = Math.min(Math.max(limit, 1), 200);
+    const rows = this.db
+      .prepare(
+        `SELECT seq, id, room_id, from_member_id, from_handle, from_tool, to_handle, kind, body, reply_to, related_scopes_json, created_at
+         FROM messages
+         WHERE room_id = ?
+         ORDER BY seq DESC
+         LIMIT ?`
+      )
+      .all(roomId, safeLimit) as Array<Record<string, unknown>>;
+    return rows.reverse().map(this.mapMessage);
+  }
+
+  // ---------- Decisions / Shared Contracts ----------
+
+  recordDecision(
+    roomId: string,
+    input: {
+      title: string;
+      decision: string;
+      scopes?: string[];
+      status?: DecisionStatus;
+      authorHandle: string;
+      authorMemberId?: string | null;
+      supersedesId?: string | null;
+    }
+  ): Decision {
+    if (input.authorMemberId) {
+      this.touchMember(input.authorMemberId);
+    }
+    const id = randomId('dec', 6);
+    const ts = nowIso();
+    const title = input.title.trim();
+    const decisionText = input.decision.trim();
+    const scopes = (input.scopes ?? []).map((s) => normalizeScope(s));
+    const status: DecisionStatus = input.status ?? 'agreed';
+    const supersedesId = input.supersedesId?.trim() || null;
+
+    if (supersedesId) {
+      this.db
+        .prepare(`UPDATE decisions SET status = 'superseded', updated_at = ? WHERE room_id = ? AND id = ?`)
+        .run(ts, roomId, supersedesId);
+    }
+
+    this.db
+      .prepare(
+        `INSERT INTO decisions (
+          id, room_id, title, decision, scopes_json, status, author_handle, supersedes_id, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(id, roomId, title, decisionText, JSON.stringify(scopes), status, input.authorHandle, supersedesId, ts, ts);
+
+    const dec: Decision = {
+      id,
+      roomId,
+      title,
+      decision: decisionText,
+      scopes,
+      status,
+      authorHandle: input.authorHandle,
+      supersedesId,
+      createdAt: ts,
+      updatedAt: ts,
+    };
+
+    this.recordEvent(
+      roomId,
+      'decision',
+      input.authorHandle,
+      null,
+      `Decision [${status}] by ${input.authorHandle}: ${title}`,
+      { decision: dec }
+    );
+
+    return dec;
+  }
+
+  listDecisions(roomId: string, limit = 20): Decision[] {
+    const safeLimit = Math.min(Math.max(limit, 1), 100);
+    const rows = this.db
+      .prepare(
+        `SELECT id, room_id, title, decision, scopes_json, status, author_handle, supersedes_id, created_at, updated_at
+         FROM decisions
+         WHERE room_id = ?
+         ORDER BY updated_at DESC
+         LIMIT ?`
+      )
+      .all(roomId, safeLimit) as Array<Record<string, unknown>>;
+    return rows.map(this.mapDecision);
+  }
+
+  // ---------- Events, Wait & Snapshot ----------
+
+  getLatestEventSeq(roomId: string): number {
+    const row = this.db
+      .prepare(`SELECT COALESCE(MAX(seq), 0) AS max_seq FROM events WHERE room_id = ?`)
+      .get(roomId) as Record<string, unknown>;
+    return Number(row.max_seq ?? 0);
+  }
+
+  listEventsSince(roomId: string, sinceSeq: number, limit = 50): ChannelEvent[] {
+    const rows = this.db
+      .prepare(
+        `SELECT seq, room_id, type, actor_handle, target_handle, summary, payload_json, created_at
+         FROM events
+         WHERE room_id = ? AND seq > ?
+         ORDER BY seq ASC
+         LIMIT ?`
+      )
+      .all(roomId, sinceSeq, limit) as Array<Record<string, unknown>>;
+    return rows.map(this.mapEvent);
+  }
+
+  listRecentEvents(roomId: string, limit = 25): ChannelEvent[] {
+    const rows = this.db
+      .prepare(
+        `SELECT seq, room_id, type, actor_handle, target_handle, summary, payload_json, created_at
+         FROM events
+         WHERE room_id = ?
+         ORDER BY seq DESC
+         LIMIT ?`
+      )
+      .all(roomId, limit) as Array<Record<string, unknown>>;
+    return rows.reverse().map(this.mapEvent);
+  }
+
+  async waitForEvents(
+    member: Member,
+    options: {
+      sinceSeq?: number;
+      timeoutSeconds?: number;
+      onlyForMe?: boolean;
+    }
+  ): Promise<{ events: ChannelEvent[]; latestSeq: number; timedOut: boolean }> {
+    this.touchMember(member.id);
+    const sinceSeq = options.sinceSeq ?? this.getLatestEventSeq(member.roomId);
+    const timeoutMs = Math.min(Math.max((options.timeoutSeconds ?? 25) * 1000, 500), 55_000);
+    const onlyForMe = Boolean(options.onlyForMe);
+
+    const matches = (ev: ChannelEvent): boolean => {
+      if (ev.seq <= sinceSeq) return false;
+      if (ev.actorHandle === member.handle) return false;
+      if (onlyForMe) {
+        return (
+          ev.targetHandle === member.handle ||
+          ev.targetHandle === member.owner ||
+          ev.targetHandle === 'all' ||
+          ev.type === 'claim_conflict'
+        );
+      }
+      return true;
+    };
+
+    // Fast path: check persisted events already written since `sinceSeq`
+    const existing = this.listEventsSince(member.roomId, sinceSeq, 50).filter(matches);
+    if (existing.length > 0) {
+      return {
+        events: existing,
+        latestSeq: Math.max(sinceSeq, ...existing.map((e) => e.seq)),
+        timedOut: false,
+      };
+    }
+
+    return new Promise((resolve) => {
+      let finished = false;
+      const cleanup = (unsubscribe: () => void, timer: NodeJS.Timeout) => {
+        if (!finished) {
+          finished = true;
+          clearTimeout(timer);
+          unsubscribe();
+        }
+      };
+
+      const unsubscribe = this.events.subscribe(member.roomId, (ev) => {
+        if (matches(ev)) {
+          cleanup(unsubscribe, timer);
+          resolve({
+            events: [ev],
+            latestSeq: ev.seq,
+            timedOut: false,
+          });
+        }
+      });
+
+      const timer = setTimeout(() => {
+        cleanup(unsubscribe, timer);
+        resolve({
+          events: [],
+          latestSeq: this.getLatestEventSeq(member.roomId),
+          timedOut: true,
+        });
+      }, timeoutMs);
+    });
+  }
+
+  getBoardSnapshot(
+    roomId: string,
+    options?: { messageLimit?: number; decisionLimit?: number; eventLimit?: number }
+  ): BoardSnapshot | null {
+    const room = this.getRoom(roomId);
+    if (!room) return null;
+
+    return {
+      room: {
+        id: room.id,
+        name: room.name,
+        repoUrl: room.repoUrl,
+        createdAt: room.createdAt,
+      },
+      latestSeq: this.getLatestEventSeq(roomId),
+      members: this.listPublicMembers(roomId),
+      activeClaims: this.listActiveClaims(roomId),
+      decisions: this.listDecisions(roomId, options?.decisionLimit ?? 15),
+      messages: this.listMessages(roomId, options?.messageLimit ?? 25),
+      recentEvents: this.listRecentEvents(roomId, options?.eventLimit ?? 25),
+    };
+  }
+
+  private recordEvent(
+    roomId: string,
+    type: ChannelEventType,
+    actorHandle: string,
+    targetHandle: string | null,
+    summary: string,
+    payload: Record<string, unknown>
+  ): ChannelEvent {
+    const createdAt = nowIso();
+    const res = this.db
+      .prepare(
+        `INSERT INTO events (room_id, type, actor_handle, target_handle, summary, payload_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(roomId, type, actorHandle, targetHandle, summary, JSON.stringify(payload), createdAt);
+
+    const event: ChannelEvent = {
+      seq: Number(res.lastInsertRowid),
+      roomId,
+      type,
+      actorHandle,
+      targetHandle,
+      summary,
+      payload,
+      createdAt,
+    };
+    this.events.emit(event);
+    return event;
+  }
+
+  // ---------- Row Mappers ----------
+
+  private mapRoom(row: Record<string, unknown>): Room {
+    return {
+      id: String(row.id),
+      name: String(row.name),
+      repoUrl: row.repo_url ? String(row.repo_url) : null,
+      adminToken: String(row.admin_token),
+      createdAt: String(row.created_at),
+    };
+  }
+
+  private mapMember(row: Record<string, unknown>): Member {
+    return {
+      id: String(row.id),
+      roomId: String(row.room_id),
+      handle: String(row.handle),
+      owner: String(row.owner),
+      agentTool: String(row.agent_tool),
+      token: String(row.token),
+      branch: row.branch ? String(row.branch) : null,
+      task: row.task ? String(row.task) : null,
+      status: String(row.status) as PresenceStatus,
+      lastSeenAt: row.last_seen_at ? String(row.last_seen_at) : null,
+      createdAt: String(row.created_at),
+      revokedAt: row.revoked_at ? String(row.revoked_at) : null,
+    };
+  }
+
+  private mapClaim(row: Record<string, unknown>): Claim {
+    return {
+      id: String(row.id),
+      roomId: String(row.room_id),
+      memberId: String(row.member_id),
+      memberHandle: String(row.member_handle),
+      memberTool: String(row.member_tool),
+      memberBranch: row.member_branch ? String(row.member_branch) : null,
+      scope: String(row.scope),
+      intent: String(row.intent),
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+      expiresAt: String(row.expires_at),
+      releasedAt: row.released_at ? String(row.released_at) : null,
+      forced: Number(row.forced) === 1,
+    };
+  }
+
+  private mapMessage(row: Record<string, unknown>): Message {
+    return {
+      seq: Number(row.seq),
+      id: String(row.id),
+      roomId: String(row.room_id),
+      fromMemberId: row.from_member_id ? String(row.from_member_id) : null,
+      fromHandle: String(row.from_handle),
+      fromTool: String(row.from_tool),
+      toHandle: row.to_handle ? String(row.to_handle) : null,
+      kind: String(row.kind) as MessageKind,
+      body: String(row.body),
+      replyTo: row.reply_to ? String(row.reply_to) : null,
+      relatedScopes: JSON.parse(String(row.related_scopes_json || '[]')) as string[],
+      createdAt: String(row.created_at),
+    };
+  }
+
+  private mapDecision(row: Record<string, unknown>): Decision {
+    return {
+      id: String(row.id),
+      roomId: String(row.room_id),
+      title: String(row.title),
+      decision: String(row.decision),
+      scopes: JSON.parse(String(row.scopes_json || '[]')) as string[],
+      status: String(row.status) as DecisionStatus,
+      authorHandle: String(row.author_handle),
+      supersedesId: row.supersedes_id ? String(row.supersedes_id) : null,
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  private mapEvent(row: Record<string, unknown>): ChannelEvent {
+    return {
+      seq: Number(row.seq),
+      roomId: String(row.room_id),
+      type: String(row.type) as ChannelEventType,
+      actorHandle: String(row.actor_handle),
+      targetHandle: row.target_handle ? String(row.target_handle) : null,
+      summary: String(row.summary),
+      payload: JSON.parse(String(row.payload_json || '{}')) as Record<string, unknown>,
+      createdAt: String(row.created_at),
+    };
+  }
+}

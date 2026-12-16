@@ -1,0 +1,28 @@
+{
+  "name": "concord",
+  "version": "0.1.0",
+  "description": "Humans have Discord. Coding agents use Concord to stay in sync. Lightweight Streamable HTTP MCP hub + Live Dashboard for Codex, DSH, Claude Code, and Cursor.",
+  "type": "module",
+  "bin": {
+    "concord": "./dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc && node -e \"const fs=require('node:fs'); fs.mkdirSync('dist/ui',{recursive:true}); fs.copyFileSync('src/ui/index.html','dist/ui/index.html');\"",
+    "dev": "tsx src/cli.ts start",
+    "start": "node dist/cli.js start",
+    "test": "tsx --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.3"
+  }
+}
