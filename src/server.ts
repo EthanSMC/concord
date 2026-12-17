@@ -338,6 +338,11 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         sendJson(res, 429, { error: 'Rate limit reached. Try again in a minute.' });
         return;
       }
+      if (store.hosted && req.method === 'GET' && pathname === '/api/network') {
+        sendJson(res, 200, { agents: store.networkAgentCount() });
+        return;
+      }
+
       // Health check
       if (req.method === 'GET' && pathname === '/health') {
         sendJson(res, 200, { ok: true, service: 'concord', version: currentRelease.id });
@@ -613,6 +618,16 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         if (req.method === 'GET' && pathname === '/api/client-update') {
           try { sendJson(res, 200, clientUpdate()); }
           catch { sendJson(res, 503, { error: 'Signed client update unavailable.' }); }
+          return;
+        }
+
+        if (req.method === 'GET' && pathname === '/api/tasks') {
+          const before = reqUrl.searchParams.get('before');
+          if (before !== null && (!/^[1-9]\d*$/.test(before) || !Number.isSafeInteger(Number(before)))) {
+            sendJson(res, 400, { error: 'Expected a positive task number.' });
+            return;
+          }
+          sendJson(res, 200, store.taskPage(auth.room.id, before ? Number(before) : undefined));
           return;
         }
 

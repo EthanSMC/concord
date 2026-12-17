@@ -72,6 +72,7 @@ export function assignedTask(store: ChannelStore, member: Member, seq: number) {
 
 export const blockReasons = {
   disabled: '接收方已关闭自动接单',
+  delivery: '未能送入助手对话',
   repository: '本机仓库与文件中心不一致，或指派已失效',
   conflict: '文件已被认领',
   workspace: '未能建立独立工作目录',
@@ -93,6 +94,10 @@ export function updateTask(store: ChannelStore, member: Member, seq: number, inp
       replyTo: message.id, toHandle: message.fromHandle, body, relatedScopes: relatedScopes ?? message.relatedScopes,
     });
   if (status === 'task_done' || status === 'task_blocked') return { status };
+  if (input.action === 'queued') {
+    if (task.valid && status === 'pending') store.markQueued(member, message.id);
+    return { status };
+  }
   if (input.action === 'start') {
     if (!task.valid) throw new InputError('This assignment is no longer valid.');
     if (input.files !== undefined && !task.needsFiles) {

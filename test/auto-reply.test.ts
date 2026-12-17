@@ -241,10 +241,17 @@ function fakeCodex(home: string) {
     "   const log = " + JSON.stringify(log) + ";",
     "   if (!q.id) return;",
     "   if (q.method === 'thread/queue/add') {",
+    "     fs.appendFileSync(log + '.attempts', q.params.clientUserMessageId+'\\n');",
+    "     if (fs.existsSync(log + '.reject')) process.exit(1);",
     "     if (fs.existsSync(log + '.fail')) { fs.unlinkSync(log + '.fail'); process.exit(1); }",
     "     fs.appendFileSync(log, JSON.stringify({args, env:Object.keys(process.env), ...q.params})+'\\n');",
     "     console.log(JSON.stringify({id:q.id, result:{queuedSubmission:{id:'queued'}}}));",
     "   } else if (q.method === 'thread/resume') {",
+    "     if (fs.existsSync(log + '.resume-fail')) {",
+    "       fs.unlinkSync(log + '.resume-fail');",
+    "       return console.log(JSON.stringify({id:q.id, error:{message:'try again'}}));",
+    "     }",
+    "     fs.appendFileSync(log + '.resumes', q.params.threadId+'\\n');",
     "     console.log(JSON.stringify({id:q.id, error:{message:'already has an active writer'}}));",
     "   } else console.log(JSON.stringify({id:q.id, result:q.method === 'thread/read' ?",
     "     {thread:{id:q.params.threadId,name:'Private thread'}} : {}}));",
@@ -253,7 +260,11 @@ function fakeCodex(home: string) {
   ].join('\n'), { mode: 0o700 });
   const deliveries = () => !existsSync(log) ? [] :
     readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-  return { cli, deliveries, failOnce: () => writeFileSync(log + '.fail', '') };
+  return { cli, deliveries, failOnce: () => writeFileSync(log + '.fail', ''),
+    failResume: () => writeFileSync(log + '.resume-fail', ''),
+    resumes: () => readFileSync(log + '.resumes', 'utf8').trim().split('\n'),
+    rejectAll: () => writeFileSync(log + '.reject', ''),
+    attempts: () => readFileSync(log + '.attempts', 'utf8').trim().split('\n') };
 }
 
 test('creating a room listens in the creating conversation by default and respects an explicit opt-out',
@@ -463,7 +474,7 @@ test('two conversations sharing a checkout receive only their own mentions and r
 test('an assigned agent works in its own Git branch, tests real edits, commits locally and never pushes',
   { skip: process.platform === 'win32' && 'test transport uses a POSIX shebang' }, async t => {
   const { home, url, room, store } = await setup(t);
-  const { cli, deliveries } = fakeCodex(home);
+  const { cli, deliveries, attempts, failOnce, failResume, resumes, rejectAll } = fakeCodex(home);
   const main = join(home, 'demo');
   mkdirSync(main);
   const git = (dir: string, ...args: string[]) => execFileSync('git',
@@ -502,9 +513,22 @@ test('an assigned agent works in its own Git branch, tests real edits, commits l
     assert.equal(receiver.fileCenter.checkout, 'matches');
     assert.equal(receiver.listener.tasksEnabled, true);
     assert.ok(existsSync(join(home, '.codex/skills/concord-task/SKILL.md')));
+    failOnce();
     const source = await assign('Correct the addition in sum.mjs');
     await until(() => deliveries().length === 1, 'assignment reached bound conversation');
+    // No simulated model or manual task-start call has run yet.
+    assert.equal(store.assignmentStatus(member, source.message.id), 'task_working');
+    assert.deepEqual(store.listActiveClaims(room.id).map(c => c.scope), ['sum.mjs']);
     const job = deliveries()[0];
+    assert.deepEqual(attempts(), [job.clientUserMessageId, job.clientUserMessageId]);
+    assert.equal(store.listMessages(room.id).filter(m => m.kind === 'task_working').length, 1);
+    const cards = async (query = '') => fetch(panel.url + '/api/tasks' + query,
+      { headers: { Authorization: 'Bearer ' + localKey } });
+    const currentCard = (await (await cards()).json()).tasks[0];
+    assert.equal(currentCard.seq, source.seq);
+    assert.equal(currentCard.status, 'task_working');
+    assert.equal((await (await cards('?before=' + source.seq)).json()).tasks.length, 0);
+    assert.equal((await cards('?before=1&other=1')).status, 404);
     assert.equal(job.threadId, env.CODEX_THREAD_ID);
     assert.equal(job.input[1].name, 'concord-task');
     assert.match(readFileSync(job.input[1].path, 'utf8'), /task-finish REF/);
@@ -567,9 +591,15 @@ test('an assigned agent works in its own Git branch, tests real edits, commits l
     const goal = await assigned.json();
     const cursor = join(dirname(receiver.sessionFile), receiver.session + '.cursor.json');
     writeFileSync(cursor, JSON.stringify({ cursor: store.getLatestEventSeq(room.id) }));
+    failResume();
     await run(['listen', receiver.session], env, home, url);
     await until(() => deliveries().length === 2, 'missed goal reached the linked conversation');
     assert.equal(deliveries()[1].input[1].name, 'concord-task');
+    assert.match(deliveries()[1].input[0].text, /先选择并认领/);
+    await until(() => store.taskPage(room.id).tasks[0].queued, 'queue receipt without claiming unknown files');
+    assert.deepEqual(resumes(), [env.CODEX_THREAD_ID, env.CODEX_THREAD_ID]);
+    assert.equal(deliveries().length, 2);
+    assert.equal(store.taskPage(room.id).tasks[0].status, 'pending');
     const plan = await call('task-start', goal.seq);
     assert.equal(plan.status, 'choose_files');
     assert.equal(plan.worktree, undefined);
@@ -592,6 +622,15 @@ test('an assigned agent works in its own Git branch, tests real edits, commits l
     assert.equal(store.listActiveClaims(room.id).length, 0);
     assert.equal(deliveries().length, 2);
     assert.ok(JSON.parse(readFileSync(cursor, 'utf8')).textCursor >= goal.seq);
+    rejectAll();
+    const unavailable = await assign('Check the failed submission');
+    await until(() => store.assignmentStatus(member, unavailable.message.id) === 'task_blocked', 'delivery failed');
+    const failed = store.taskPage(room.id).tasks[0];
+    assert.equal(failed.updates.at(-1)?.body, '未能送入助手对话');
+    assert.equal(store.listActiveClaims(room.id).length, 0);
+    assert.equal(attempts().length, 6);
+    assert.equal(new Set(attempts().slice(-3)).size, 1);
+    assert.equal(deliveries().length, 2);
   } finally {
     panel.close();
     await run(['pause', receiver.session], env, home, url);

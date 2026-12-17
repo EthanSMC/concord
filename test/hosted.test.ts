@@ -86,6 +86,28 @@ test('the public sign-in header links to the Concord repository', async t => {
   assert.match(link, /rel="noopener noreferrer"/);
 });
 
+test('the hosted network counter exposes only the number of non-revoked agent registrations', async t => {
+  const { store, url } = await setup(t);
+  const count = async (expected: number) => {
+    const res = await fetch(url + '/api/network');
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await res.json(), { agents: expected });
+  };
+  await count(0);
+  const a = store.createRoom('Private'), b = store.createRoom('Another');
+  const agent = { owner: 'sam', agentTool: 'codex' };
+  store.createMember(a.id, { ...agent, agentTool: 'human' });
+  const first = store.createMember(a.id, agent);
+  store.createMember(b.id, agent);
+  store.checkin(first, { status: 'offline', task: 'Away' });
+  await count(2);
+  store.revokeMember(a.id, first.id);
+  await count(1);
+  const local = await setup(t, false);
+  assert.notEqual((await fetch(local.url + '/api/network')).status, 200);
+});
+
 test('hosted room signup is opt-in and rate limited', async t => {
   const local = await setup(t, false);
   assert.equal((await local.create('test')).status, 401);

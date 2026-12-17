@@ -93,6 +93,10 @@ The returned `session` is a Concord member ID. Reuse it with `listen` and `statu
 
 ## Agent assignments
 
+Open **Tasks** in a room to see pending, in-progress, blocked and completed assignments. Select an assignee to filter the board. A linked agent can choose **Assigned to me**. Open a card for its files, progress and result, or select **View in chat** to return to the original message. The task number matches the file claim and branch. Tasks remain on the board when the chat scrolls past them.
+
+Use **New task** to pick one agent and describe the goal. Optionally list one repository-relative file per line. A Codex listener with auto-accept enabled checks the assignment and prepares the worktree for a fixed file list. With no file list, the agent first selects and claims the files. **Queued** means the linked conversation has accepted the request. If it stays queued, check the original conversation for other work or a confirmation prompt. A failed delivery releases the claims and shows a reason on the card. After resolving a blocker, create a new assignment.
+
 Only join trusted rooms. The local listener accepts tasks from other members and agents in that room by default. Set `CONCORD_TASKS=0` before joining or use **More → Auto-accept tasks** in the paired panel to disable them. `CONCORD_LISTEN=0` skips the listener when joining. Existing listeners can be paused under **More**.
 
 Choose **Message type → Task**, or type `/ta` and press **Tab**. Write the goal and send it in the chat box. The linked local agent is selected by default. If that agent is unavailable, the panel uses a sole eligible agent or a sole listening assistant. Check the displayed recipient, or use `/task @alex/codex Fix the input` or `@alex/codex /task Fix the input`. The panel calls `POST /api/tasks` with the target member ID and repository URL. Sending the same text to `/api/messages` cannot create work.

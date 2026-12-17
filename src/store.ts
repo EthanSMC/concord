@@ -203,6 +203,9 @@ export class ChannelStore {
 
       CREATE INDEX IF NOT EXISTS idx_messages_room_seq
         ON messages (room_id, seq);
+      CREATE INDEX IF NOT EXISTS idx_task_progress
+        ON messages (room_id, reply_to, seq)
+        WHERE kind IN ('task_working', 'task_blocked', 'task_done');
 
       CREATE TABLE IF NOT EXISTS decisions (
         id TEXT PRIMARY KEY,
@@ -235,6 +238,8 @@ export class ChannelStore {
 
       CREATE INDEX IF NOT EXISTS idx_events_room_seq
         ON events (room_id, seq);
+      CREATE INDEX IF NOT EXISTS idx_assignment_events ON events (room_id, seq)
+        WHERE type = 'message' AND json_extract(payload_json, '$.assignment.recipient') IS NOT NULL;
 
       CREATE TABLE IF NOT EXISTS published_releases (
         id TEXT PRIMARY KEY,
@@ -581,6 +586,13 @@ export class ChannelStore {
     }
 
     return { member: this.getMemberById(member.id)!, created: true };
+  }
+
+  // Agent registrations belong to a room. Handles are not network-wide IDs.
+  networkAgentCount(): number {
+    return Number(this.db.prepare(
+      "SELECT COUNT(*) AS n FROM members WHERE agent_tool <> 'human' AND revoked_at IS NULL"
+    ).get()!.n);
   }
 
   listMembersWithTokens(roomId: string): Member[] {
@@ -993,15 +1005,18 @@ export class ChannelStore {
   markMentionQueued(member: Member, eventSeq: number) {
     const source = this.getMention(member, eventSeq);
     if (!source) return false;
-    const id = source.message.id;
+    if (!source.replyId) this.markQueued(member, source.message.id);
+    return true;
+  }
+
+  markQueued(member: Member, id: string) {
     const members = this.queued.get(id) ?? new Set<string>();
-    if (!source.replyId && !members.has(member.id)) {
+    if (!members.has(member.id)) {
       members.add(member.id);
       this.queued.set(id, members);
       if (this.queued.size > 1000) this.queued.delete(this.queued.keys().next().value!);
       this.presence.emit('queued:' + member.roomId, id, member.id);
     }
-    return true;
   }
 
   // Lookup and insert stay synchronous so retries do not send a second answer.
@@ -1117,6 +1132,33 @@ export class ChannelStore {
 
   listMessages(roomId: string, limit = 30): Message[] {
     return this.messagePage(roomId, limit).messages;
+  }
+
+  // Page the assignments themselves. A result may be thousands of chat
+  // messages newer than its parent. Only typed progress from its assignee
+  // belongs to the card. Never expose the private execution record here.
+  taskPage(roomId: string, before = Number.MAX_SAFE_INTEGER) {
+    // Event numbers are the task IDs used for claims, worktrees and the CLI.
+    // The message sequence is a separate cursor for the chat history.
+    const rows = this.db.prepare(
+      "SELECT seq, payload_json FROM events WHERE room_id = ? AND seq < ? AND type = 'message' " +
+      "AND json_extract(payload_json, '$.assignment.recipient') IS NOT NULL ORDER BY seq DESC LIMIT 51"
+    ).all(roomId, before);
+    const more = rows.length > 50;
+    if (more) rows.pop();
+    const progress = this.db.prepare(
+      "SELECT * FROM messages WHERE room_id = ? AND reply_to = ? AND from_member_id = ? " +
+      "AND kind IN ('task_working', 'task_blocked', 'task_done') ORDER BY seq"
+    );
+    const tasks = rows.map(row => {
+      const { message, assignment } = JSON.parse(String(row.payload_json)) as {
+        message: Message; assignment: { recipient: string };
+      };
+      const updates = progress.all(roomId, message.id, assignment.recipient).map(r => this.mapMessage(r));
+      return { seq: Number(row.seq), message, updates, status: updates.at(-1)?.kind ?? 'pending',
+        queued: !updates.length && this.queued.has(message.id) };
+    });
+    return { tasks, before: more ? tasks.at(-1)!.seq : null };
   }
 
   // Read by immutable message sequence. Other rooms and concurrent new posts

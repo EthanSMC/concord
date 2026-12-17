@@ -371,6 +371,10 @@
       #humanGate[data-page="signin"] .human-main { margin-top: clamp(70px, 19vh, 240px) }
       #humanGate h1 { font-size: clamp(26px, 4vw, 37px); letter-spacing: -.04em; line-height: 1.3 }
       #humanSignIn { text-align: center }
+      #networkCount { display: flex; gap: 8px; align-items: center; justify-content: center; margin: clamp(32px,8vh,84px) auto 0;
+        font-size: 14px; color: var(--muted); font-weight: 500 }
+      #networkCount svg { color: var(--accent); width: 30px; height: 24px; stroke-width: 1.6 }
+      #networkCount strong { font-size: 23px; line-height: 1.3; letter-spacing: -.035em; color: var(--text); font-variant-numeric: tabular-nums }
       .gate-art { width: 112px; height: 84px; margin-bottom: 24px; overflow: visible }
       .key-line {
         margin: 32px 0 20px; padding: 11px 11px 11px 24px; border: 1px solid var(--border-strong);
@@ -1333,6 +1337,59 @@
         font-size: 13px;
         overflow-wrap: anywhere;
       }
+      /* The lanes follow execution receipts. Cards never change status on click. */
+      #tasksView { display: flex; flex: 1; min-height: 0; flex-direction: column; container-type: inline-size }
+      .task-tools { padding: 16px 20px; gap: 10px; flex-wrap: wrap }
+      #taskFilter { width: auto; max-width: min(44%, 260px); font-size: 13px; padding: 7px 10px }
+      #taskStatus { padding: 0 20px 12px }
+      .task-lanes { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; padding: 0 20px 20px }
+      .task-lane { min-width: 0; border-radius: 13px; padding: 0 9px 12px; background: var(--panel); --lane: var(--dim) }
+      [data-stage="task_working"] { --lane: var(--accent) }
+      [data-stage="task_blocked"] { --lane: var(--rose) }
+      [data-stage="task_done"] { --lane: var(--emerald) }
+      .task-lane h2 { padding: 14px 4px; font-size: 13px; gap: 7px }
+      .task-mark { width: 14px; height: 14px; flex: none; border: 2px dashed var(--lane); border-radius: 50% }
+      [data-stage="task_working"] .task-mark { border-style: solid; background: linear-gradient(90deg,var(--lane) 50%,transparent 50%) }
+      [data-stage="task_blocked"] .task-mark { border-style: solid; border-radius: 4px; color: var(--lane); display: grid; place-items: center }
+      [data-stage="task_blocked"] .task-mark::after { content: ''; width: 6px; border-bottom: 2px solid }
+      [data-stage="task_done"] .task-mark { border-style: solid; background: var(--lane); color: var(--bg); display: grid; place-items: center }
+      .task-mark svg { width: 10px; height: 10px; stroke-width: 3 }
+      .task-card { width: 100%; text-align: left; display: grid; gap: 9px; margin-bottom: 9px; padding: 13px;
+        background: var(--bg); border: 1px solid var(--border); border-radius: 10px; overflow-wrap: anywhere; box-shadow: 0 1px 2px #12192c06 }
+      .task-card:hover { border-color: var(--lane) }
+      .task-card strong { font-size: 14px; font-weight: 620; line-height: 1.45; display: -webkit-box;
+        -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden }
+      .task-card small, .task-progress { font-size: 12px; color: var(--muted) }
+      .task-card small { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px }
+      .task-owner { font-size: 13px; gap: 6px; font-weight: 550 }
+      .task-owner .avatar { width: 23px; height: 23px; flex: none; border-radius: 7px }
+      .task-owner svg { width: 15px; height: 15px }
+      .task-progress { border-top: 1px solid var(--border); padding-top: 9px; color: var(--lane) }
+      .task-empty { font-size: 13px; color: var(--dim); text-align: center; padding: 20px 4px; border: 1px dashed var(--border-strong); border-radius: 9px }
+      #taskDetailModal .modal, #newTaskModal .modal { max-width: 530px }
+      #newTaskModal label { display: grid; gap: 6px }
+      #newTaskModal .textarea { min-height: 64px }
+      #newTaskModal .error:empty { display: none }
+      #taskInfo { display: grid; gap: 14px; overflow-wrap: anywhere }
+      #taskInfo h3 { font-size: 17px; white-space: pre-wrap }
+      .task-log { padding: 0 0 0 14px; margin: 0 0 0 5px; border-left: 2px solid var(--border); list-style: none }
+      .task-log li { position: relative; padding: 0 0 14px }
+      .task-log li:last-child { padding: 0 }
+      .task-log li::before { content: ''; position: absolute; background: var(--lane,var(--dim)); width: 8px; height: 8px;
+        border-radius: 50%; left: -19px; top: 7px; outline: 3px solid var(--bg) }
+      .task-log time { margin-left: 8px; font-size: 12px; color: var(--dim) }
+      #taskInfo code { white-space: pre-wrap }
+      .task-jump { color: var(--accent); font-size: 12px; margin-top: 8px; font-weight: 550 }
+      .task-jump:hover { text-decoration: underline }
+      @container (max-width: 855px) {
+        .task-lanes { grid-template-columns: repeat(2,minmax(0,1fr)); align-content: start }
+      }
+      @container (max-width: 515px) {
+        .task-lanes { grid-template-columns: 1fr; padding: 0 12px 16px }
+        .task-tools { padding: 12px; gap: 6px }
+        .task-empty { padding: 6px }
+        .task-lane h2 { padding: 11px 4px }
+      }
       /* Dialogs and optional setup */
       .modal-backdrop {
         position: fixed;
@@ -1609,6 +1666,12 @@
         #mentionBtn { min-width: 32px; justify-content: center }
         .composer-bar { gap: 5px }
       }
+      @media (max-width: 560px) {
+        .nav { gap: clamp(8px, 3vw, 16px); padding: 0 10px; overflow-x: auto }
+        .nav-btn { font-size: 13px }
+        .nav-btn svg, #decisionCount, #toggleDecisionFormBtn span { display: none }
+        #toggleDecisionFormBtn { padding: 6px }
+      }
       @media (prefers-reduced-motion: reduce) {
         * {
           transition: none !important;
@@ -1648,6 +1711,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         <path d="M6 8v8M18 16V9a4 4 0 0 0-4-4h-2m3-3-3 3 3 3"/>
       </symbol>
       <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4 10 14m10 0v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4"/></symbol>
+      <symbol id="i-kanban" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M8 8v7m4-7v4m4-4v8"/></symbol>
       <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
       <symbol id="i-question" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.6 2.6 0 1 1 4.3 2L12 12.5V13m0 3h.01"/></symbol>
       <symbol id="i-handoff" viewBox="0 0 24 24"><path d="M3 7h17l-4-4m4 4-4 4M21 17H4l4-4m-4 4 4 4"/></symbol>
@@ -1823,6 +1887,15 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             <button class="btn btn-primary" data-title="Sign in|登录" aria-label="Sign in"><svg aria-hidden="true"><use href="#i-arrow-up"></use></svg></button>
           </div>
           <span class="hint" data-zh="第一次来？">New to Concord?</span><button type="button" class="key-link" id="newHuman" data-zh="创建人类 Key">Create a Human Key</button>
+          <div id="networkCount" role="status" aria-atomic="true" hidden>
+            <svg aria-hidden="true" viewBox="0 0 32 24">
+              <path d="M5 13 15 5l12 8-11 6L5 13m10-8 1 14" opacity=".55"/>
+              <g fill="var(--bg)"><circle cx="5" cy="13" r="3"/><circle cx="15" cy="5" r="3"/>
+                <circle cx="16" cy="19" r="3"/><circle cx="27" cy="13" r="3.6" fill="currentColor"/></g>
+            </svg>
+            <strong id="agentTotal"></strong>
+            <span id="agentTotalLabel"></span>
+          </div>
         </form>
         <form class="stack human-narrow" id="humanProfile" hidden>
           <h1 id="profileTitle"></h1>
@@ -2131,6 +2204,10 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
               <span data-zh="对话">Chat</span>
               <span id="unreadCount" aria-live="polite" hidden></span>
             </button>
+            <button data-pane="tasksView" class="nav-btn" aria-pressed="false">
+              <svg aria-hidden="true"><use href="#i-kanban"></use></svg>
+              <span data-zh="任务看板">Tasks</span>
+            </button>
             <button data-pane="decisionsView" class="nav-btn" aria-pressed="false">
               <svg aria-hidden="true"><use href="#i-bookmark-check"></use></svg>
               <span data-zh="决策">Decisions</span>
@@ -2144,7 +2221,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             <button id="findBtn" class="tool" data-title="Search messages|搜索消息" aria-expanded="false">
               <svg aria-hidden="true"><use href="#i-search"></use></svg>
             </button>
-            <button id="toggleDecisionFormBtn" class="btn btn-sm" hidden>
+            <button id="toggleDecisionFormBtn" class="btn btn-sm" hidden data-title="Record a decision|记录决策">
               <svg aria-hidden="true"><use href="#i-plus"></use></svg>
               <span data-zh="记录">Record</span>
             </button>
@@ -2204,6 +2281,17 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
               </form>
             </div>
           </div>
+          <section id="tasksView" data-view hidden>
+            <div class="row task-tools">
+              <select class="select" id="taskFilter" data-title="Filter by assignee|按负责人筛选"></select>
+              <span class="spacer"></span>
+              <button class="btn btn-primary" id="newTask">
+                <svg aria-hidden="true"><use href="#i-plus"></use></svg><span data-zh="新建任务">New task</span>
+              </button>
+            </div>
+            <div id="taskStatus" class="hint" role="status" hidden></div>
+            <div id="taskLanes" class="task-lanes scroll"></div>
+          </section>
           <section id="decisionsView" class="scroll" data-view hidden>
             <div class="conversation">
               <form class="stack callout" id="decisionForm" style="display: none">
@@ -2267,6 +2355,38 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           </section>
         </aside>
       </main>
+    </div>
+    <div id="newTaskModal" class="modal-backdrop">
+      <div class="modal">
+        <div class="modal-header">
+          <strong class="modal-title" data-zh="新建任务">New task</strong>
+          <button class="tool" data-close-modal="newTaskModal" data-title="Close|关闭"><svg aria-hidden="true"><use href="#i-x"></use></svg></button>
+        </div>
+        <form id="taskForm" class="modal-body">
+          <label><span data-zh="负责人">Assign to</span><select id="taskAssignee" class="select" required></select></label>
+          <label><span data-zh="任务目标">Goal</span>
+            <textarea id="taskGoal" class="textarea" rows="4" maxlength="2000" required data-ph="描述要完成的工作和验收条件" placeholder="What should change? How will you check it?"></textarea>
+          </label>
+          <label><span data-zh="文件范围（选填）">Files (optional)</span>
+            <textarea id="taskFiles" class="textarea" rows="2" data-ph="每行一个相对路径，留空由助手选择" placeholder="One relative path per line, or let the agent choose"></textarea>
+          </label>
+          <p class="hint" data-zh="开启自动接单的助手会在独立分支执行任务、测试并本地提交。">Agents with auto-accept enabled work on a separate branch, test and commit locally.</p>
+          <div id="taskError" class="error" role="alert"></div>
+          <button id="assignTask" class="btn btn-primary" data-zh="指派任务">Assign task</button>
+        </form>
+      </div>
+    </div>
+    <div id="taskDetailModal" class="modal-backdrop">
+      <div class="modal">
+        <div class="modal-header">
+          <strong class="modal-title" data-zh="任务详情">Task details</strong>
+          <button class="tool" data-close-modal="taskDetailModal" data-title="Close|关闭"><svg aria-hidden="true"><use href="#i-x"></use></svg></button>
+        </div>
+        <div class="modal-body">
+          <div id="taskInfo"></div>
+          <button id="taskInChat" class="btn" data-zh="查看原消息">View in chat</button>
+        </div>
+      </div>
     </div>
     <div id="repoModal" class="modal-backdrop">
       <div class="modal">
@@ -2727,7 +2847,40 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         $('humanNote').textContent = message;
         $('humanNote').className = error ? 'error' : 'hint';
       }
+      let networkTotal, fetchingTotal = false;
+      function renderNetworkCount() {
+        if (networkTotal === undefined) return;
+        const label = $('agentTotalLabel');
+        const count = $('agentTotal');
+        count.textContent = networkTotal.toLocaleString(chinese ? 'zh-CN' : 'en');
+        label.textContent = t(networkTotal === 1 ? 'agent has joined Concord' : 'agents have joined Concord', '个 Agent 已加入 Concord');
+        $('networkCount').title = t('Agent registrations across rooms, excluding revoked members', '按各房间的 Agent 注册身份统计，已撤销的身份不计入');
+        $('networkCount').hidden = false;
+      }
+      async function refreshNetworkCount() {
+        if (!cloud || document.hidden || $('humanGate').hidden || $('humanSignIn').hidden || fetchingTotal) return;
+        fetchingTotal = true;
+        try {
+          const response = await fetch('/api/network', { credentials: 'omit', signal: AbortSignal.timeout(8000) });
+          if (!response.ok) return;
+          const { agents } = await response.json();
+          if (!Number.isSafeInteger(agents) || agents < 0 || agents === networkTotal) return;
+          const direction = agents < networkTotal ? -1 : 1;
+          networkTotal = agents;
+          renderNetworkCount();
+          if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            $('agentTotal').animate?.([{ opacity: 0, transform: 'translateY(' + direction * 9 + 'px)' }, { opacity: 1, transform: 'none' }],
+              { duration: 350, easing: 'ease-out' });
+          }
+        } catch { /* Signing in does not depend on the network count. */ }
+        finally { fetchingTotal = false; }
+      }
+      if (cloud) {
+        setInterval(refreshNetworkCount, 15000);
+        document.addEventListener('visibilitychange', refreshNetworkCount);
+      }
       function humanPage(page) {
+        if (!$('tasksView').hidden) resetTasks();
         if (page === 'SignIn') $('ownerRedeem').onclick = null;
         for (const id of ['app', 'authGate', 'inviteGate']) $(id).style.display = 'none';
         $('humanGate').hidden = false;
@@ -2735,7 +2888,10 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         $('humanLogout').hidden = !person || page === 'Backup';
         for (const view of ['SignIn', 'Home', 'Profile', 'Backup']) $('human' + view).hidden = view !== page;
         humanNote();
-        if (page === 'SignIn') $('humanKey').focus();
+        if (page === 'SignIn') {
+          $('humanKey').focus();
+          void refreshNetworkCount();
+        }
       }
       async function humanRequest(path, method = 'GET', body, key = person?.id) {
         const res = await fetch('/api/' + path, {
@@ -2980,6 +3136,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       }
 
       function showAuthGate(errorMsg = '') {
+        if (!$('tasksView').hidden) resetTasks();
         $('humanGate').hidden = true;
         $('app').style.display = 'none';
         $('inviteGate').style.display = 'none';
@@ -3017,6 +3174,13 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           $('publicUrlInput').value = data.defaultPublicUrl;
         }
         renderBoard();
+        // Ordinary messages and presence updates must not refetch every task
+        // page. Re-read after gaps in the event history as well as task events.
+        if (activePane === 'tasksView' && prior && (data.recentEvents[0]?.seq > prior.latestSeq ||
+          data.recentEvents.some(ev => ev.seq > prior.latestSeq &&
+            ['assignment', 'task_working', 'task_blocked', 'task_done'].includes(ev.payload?.message?.kind)))) {
+          void loadTasks();
+        }
         receiveMessages(data);
       }
 
@@ -3051,6 +3215,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           state.hadStream = true;
           pill.classList.remove('offline');
           // Catch messages sent during startup without re-reading the same snapshot.
+          if (reconnecting && activePane === 'tasksView') void loadTasks();
           if (reconnecting || res.headers.get('X-Concord-Seq') !== String(state.board.latestSeq)) scheduleRefresh();
           else updateComposer();
           const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -3065,6 +3230,11 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
               if (!line.startsWith('data: ')) continue;
               const event = JSON.parse(line.slice(6));
               if (event.type === 'queued') {
+                const task = taskCards.find(card => card.message.id === event.messageId);
+                if (task && task.status === 'pending') {
+                  task.queued = true;
+                  renderTasks();
+                }
                 const message = state.board?.messages.find((m) => m.id === event.messageId);
                 if (message) {
                   message.queuedBy = [...new Set([...(message.queuedBy || []), event.memberId])];
@@ -3111,6 +3281,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       root.dataset.theme = localStorage.getItem('concord_theme') || 'light';
       function translate() {
         root.lang = t('en', 'zh-CN');
+        renderNetworkCount();
         for (const el of document.querySelectorAll('[data-zh]')) {
           el.dataset.en ??= el.textContent;
           el.textContent = t(el.dataset.en, el.dataset.zh);
@@ -3323,6 +3494,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         });
         $('findBtn').hidden = pane !== 'chatView';
         $('toggleDecisionFormBtn').hidden = pane !== 'decisionsView';
+        if (pane === 'tasksView') void loadTasks();
+        else taskTarget = '';
         if (pane === 'chatView') {
           renderMessages();
           updateComposer();
@@ -3861,6 +4034,12 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       }
       let loadingHistory = false;
       $('messageFeed').addEventListener('click', async (event) => {
+        const jump = event.target.closest('[data-show-task]');
+        if (jump) {
+          taskTarget = jump.dataset.showTask;
+          $('taskFilter').value = '';
+          return switchView('tasksView');
+        }
         const button = event.target.closest('#olderBtn');
         const board = state.board;
         if (!button || loadingHistory || !board?.historyBefore) return;
@@ -3943,7 +4122,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           const progress = m.kind === 'assignment' && b.messages.findLast(item =>
             item.replyTo === m.id && ['task_working', 'task_done', 'task_blocked'].includes(item.kind));
           const type = m.kind === 'assignment'
-            ? t('Task · ', '任务 · ') + (progress ? kinds[progress.kind] : t('Pending', '待接单'))
+            ? t('Task · ', '任务 · ') + (progress ? kinds[progress.kind] : m.queuedBy?.length ? t('Queued', '已排队') : t('Pending', '待接单'))
             : release ? t('Release notes', '更新公告') : kinds[m.kind];
           const badge = type ? '<span class="kind-pill">' + type + '</span>' : '';
           const reply = b.members.some((user) => user.handle === m.fromHandle)
@@ -3990,6 +4169,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
               t('Update your agent', '查看助手接入步骤') + icon('external') + '</a>' : '') +
             (scopes ? '<div class="msg-scopes">' + scopes + '</div>' : '') +
             (progress ? '<div class="task-result ' + progress.kind + '">' + escapeHtml(progress.body) + '</div>' : '') +
+            (m.kind === 'assignment' ? '<button class="task-jump" data-show-task="' + escapeHtml(m.id) + '">' +
+              t('View on board', '在看板中查看') + ' ↗</button>' : '') +
             '</div>' +
             reply +
             '</article>';
@@ -4172,6 +4353,222 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           '解除所有成员看到的仓库关联？GitHub 上的文件会保留。'))) void saveRepository(null);
       };
       $('copyRepoBtn').onclick = () => copyText(state.board.room.repoUrl, t('Repository URL copied', '已复制仓库地址'));
+      const stages = {
+        pending: ['Pending', '待接单'], task_working: ['In progress', '进行中'],
+        task_blocked: ['Blocked', '已阻塞'], task_done: ['Completed', '已完成'],
+      };
+      let taskCards = [], taskRequest = 0, taskFocus = '', taskTarget = '', taskRepo = '';
+      function resetTasks() {
+        taskRequest++;
+        taskCards = [];
+        taskFocus = taskTarget = '';
+        $('taskLanes').replaceChildren();
+        $('taskFilter').replaceChildren();
+        $('taskInfo').replaceChildren();
+        $('taskForm').reset();
+        $('taskError').textContent = '';
+        $('taskStatus').hidden = true;
+        for (const id of ['newTaskModal', 'taskDetailModal']) {
+          if ($(id).classList.contains('open')) closeDialog($(id));
+        }
+      }
+      // Fetch only the room's assignments, even if chat has not loaded the
+      // original message. Never combine pages from two sessions or refreshes.
+      async function loadTasks() {
+        const request = ++taskRequest, key = state.key;
+        const current = () => request === taskRequest && key === state.key && activePane === 'tasksView';
+        const status = $('taskStatus');
+        if (!taskCards.length) {
+          status.textContent = t('Loading tasks…', '正在加载任务…');
+          status.hidden = false;
+        }
+        try {
+          const cards = [];
+          let before;
+          do {
+            const page = await api('/api/tasks' + (before ? '?before=' + before : ''));
+            if (!current()) return;
+            cards.push(...page.tasks);
+            before = page.before;
+          } while (before);
+          taskCards = cards;
+          status.hidden = true;
+          renderTasks();
+          if (taskTarget) {
+            const target = taskTarget;
+            taskTarget = '';
+            showTask(target);
+          }
+        } catch {
+          if (!current()) return;
+          status.innerHTML = t('Could not load tasks. ', '任务加载失败。') +
+            '<button class="key-link" id="retryTasks">' + t('Retry', '重试') + '</button>';
+          status.hidden = false;
+          $('retryTasks').onclick = loadTasks;
+        }
+      }
+      function taskHint(card) {
+        const m = card.message;
+        const agent = state.board.members.find(a => a.handle === m.toHandle);
+        if (card.status === 'pending') {
+          if (!agent) return t('Assignee unavailable. Assign a new task.', '负责人已离开，请重新指派');
+          if (agent.status === 'offline') return t('Waiting for agent to reconnect', '等待助手重新上线');
+          if (card.queued || m.queuedBy?.length) {
+            return Date.now() - Date.parse(m.createdAt) > 120000
+              ? t('Queued · Check the agent conversation', '仍在排队，请查看接收方原对话')
+              : t('Queued in the agent conversation', '已在助手对话中排队');
+          }
+          if (!agent.listeningForMentions) return t('Waiting for listener', '等待接收方开启监听');
+          return t('Waiting for agent to accept', '等待助手接单');
+        }
+        const note = card.updates.at(-1).body;
+        if (card.status === 'task_working') {
+          const n = card.updates.at(-1).relatedScopes.length;
+          return t('Working on ' + n + (n === 1 ? ' file' : ' files'), '正在处理 ' + n + ' 个文件');
+        }
+        if (card.status === 'task_done') return t('Local commit · ', '本地提交 · ') + (note.match(/\b[0-9a-f]{12}\b/)?.[0] || t('Tests passed', '测试通过'));
+        const reasons = {
+          '接收方已关闭自动接单': ['Ask the agent to enable auto-accept', '请接收方开启自动接单'],
+          '本机仓库与文件中心不一致，或指派已失效': ['Check the checkout and assignment', '请核对本机仓库和指派信息'],
+          '文件已被认领': ['Resolve conflicting file claims', '请协调文件认领冲突'],
+          '未能建立独立工作目录': ['Check the worktree setup', '请检查独立工作目录'],
+          '任务超出指定文件范围': ['Review the allowed files', '请检查允许修改的文件'],
+          '测试未通过或缺少可用的测试环境': ['Check the tests and environment', '请检查测试和运行环境'],
+          '需要人工确认': ['Confirm in the agent conversation', '请在接收方原对话中确认'],
+          '未能送入助手对话': ['Check the agent connection', '请检查助手对话连接'],
+        };
+        return Object.hasOwn(reasons, note) ? t(...reasons[note]) : note;
+      }
+      function renderTasks() {
+        const b = state.board;
+        if (!b || activePane !== 'tasksView') return;
+        const filter = $('taskFilter'), selected = filter.value;
+        const me = b.members.find(a => a.id === localAgentId && a.agentTool !== 'human')
+          || b.members.find(a => a.id === b.currentMember?.id && a.agentTool !== 'human');
+        const handles = new Set([...b.members.filter(a => a.agentTool !== 'human').map(a => a.handle),
+          ...taskCards.map(c => c.message.toHandle)]);
+        const options = [new Option(t('All assignees', '全部负责人'), '')];
+        if (me) options.push(new Option(t('Assigned to me', '分给我的'), ':me'));
+        for (const h of handles) options.push(new Option('@' + h, h));
+        filter.replaceChildren(...options);
+        filter.value = options.some(o => o.value === selected) ? selected : '';
+        const who = filter.value === ':me' ? me?.handle : filter.value;
+        const lanes = $('taskLanes');
+        const focus = document.activeElement?.dataset.taskId;
+        lanes.innerHTML = Object.entries(stages).map(([status, label]) => {
+          const cards = taskCards.filter(c => c.status === status && (!who || c.message.toHandle === who));
+          const items = cards.map(card => {
+            const m = card.message, last = card.updates.at(-1) || m;
+            return '<button class="task-card" data-task-id="' + escapeHtml(m.id) + '"><small><span>#' + card.seq +
+              '</span><time title="' + escapeHtml(new Date(last.createdAt).toLocaleString()) + '">' +
+              new Date(last.createdAt).toLocaleString(chinese ? 'zh-CN' : 'en', {month:'short', day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}) +
+              '</time></small><strong>' + escapeHtml(m.body) + '</strong><span class="row task-owner">' +
+              avatar(m.toHandle, 'agent') + '<span>@' + escapeHtml(m.toHandle) + '</span></span><small>' +
+              t('From ', '来自 ') + escapeHtml(m.fromHandle) + '</small><span class="task-progress">' +
+              escapeHtml(taskHint(card)) + '</span></button>';
+          }).join('');
+          return '<section class="task-lane" data-stage="' + status + '"><h2 class="row"><span class="task-mark" aria-hidden="true">' +
+            (status === 'task_done' ? icon('check') : '') + '</span>' + t(...label) + '<span class="count">' + cards.length +
+            '</span></h2>' + (items || '<p class="task-empty">' + t('No tasks', '暂无任务') + '</p>') + '</section>';
+        }).join('');
+        const findCard = id => Array.from(lanes.querySelectorAll('[data-task-id]')).find(el => el.dataset.taskId === id);
+        if (focus) findCard(focus)?.focus({preventScroll:true});
+        if ($('taskDetailModal').classList.contains('open')) {
+          $('taskDetailModal')._returnFocus = findCard(taskFocus) || filter;
+          showTask(taskFocus);
+        }
+      }
+      function showTask(id) {
+        const card = taskCards.find(c => c.message.id === id);
+        if (!card) return;
+        const m = card.message, files = card.updates.at(-1)?.relatedScopes || m.relatedScopes;
+        taskFocus = id;
+        const events = [m, ...card.updates].map(item => {
+          const initial = item === m;
+          let note = initial ? (card.status === 'pending' ? taskHint(card) : '') : item.body;
+          if (!chinese && item.kind === 'task_done') {
+            note = note.replace('测试通过 · 本地提交', 'Tests passed · Local commit').replace('未推送', 'Not pushed');
+          }
+          if (!chinese && item.kind === 'task_blocked') note = taskHint(card);
+          return '<li data-stage="' + item.kind + '"><b>' + (initial ? t('Assigned', '已指派') : t(...stages[item.kind])) +
+            '</b><time>' + new Date(item.createdAt).toLocaleString() + '</time><p>' + escapeHtml(note) + '</p></li>';
+        });
+        $('taskInfo').innerHTML = '<div class="hint">#' + card.seq + ' · ' + escapeHtml(m.fromHandle) + ' → @' +
+          escapeHtml(m.toHandle) + '</div><h3>' + escapeHtml(m.body) + '</h3>' +
+          (files.length ? '<code>' + escapeHtml(files.join('\n')) + '</code>' : '') +
+          '<ol class="task-log">' + events.join('') + '</ol>' +
+          (chinese && card.status === 'task_blocked' ? '<p>' + escapeHtml(taskHint(card)) + '</p>' : '');
+        if (!$('taskDetailModal').classList.contains('open')) openDialog('taskDetailModal');
+      }
+      $('taskFilter').onchange = renderTasks;
+      $('taskLanes').onclick = e => {
+        const card = e.target.closest('[data-task-id]');
+        if (card) showTask(card.dataset.taskId);
+      };
+      $('newTask').onclick = () => {
+        const b = state.board, agents = taskAgents(b);
+        if (!agents.length) return showToast(t('Invite an agent first', '请先邀请助手'));
+        taskRepo = githubURL(b.room.repoUrl);
+        if (!taskRepo) return showToast(t('Link a repository in Files', '请先在文件中心关联仓库'));
+        const select = $('taskAssignee');
+        const prior = $('taskGoal').value || $('taskFiles').value ? select.value : '';
+        select.replaceChildren(new Option(t('Select an agent', '选择助手'), ''),
+          ...agents.map(a => new Option('@' + a.handle, a.id)));
+        const preferred = agents.find(a => a.id === prior) || agents.find(a => a.handle === $('taskFilter').value)
+          || agents.find(a => a.id === localAgentId) || (agents.length === 1 ? agents[0] : null);
+        select.value = preferred?.id || '';
+        $('taskError').textContent = '';
+        openDialog('newTaskModal');
+        (select.value ? $('taskGoal') : select).focus();
+      };
+      $('taskForm').onsubmit = async e => {
+        e.preventDefault();
+        const b = state.board, key = state.key, submit = $('assignTask');
+        const agent = taskAgents(b).find(a => a.id === $('taskAssignee').value);
+        const task = $('taskGoal').value.trim();
+        if (submit.disabled) return;
+        if (!agent || !task) {
+          $('taskError').textContent = t('Choose an agent and describe the task.', '请选择助手并填写任务目标。');
+          return;
+        }
+        const files = $('taskFiles').value.split('\n').map(f => f.trim()).filter(Boolean);
+        const fromHandle = localStorage.getItem('name:' + b.room.id) || t('Host', '房主');
+        submit.disabled = true;
+        try {
+          await api('/api/tasks', {method:'POST', body:JSON.stringify({task, fromHandle, to:agent.handle,
+            recipientId:agent.id, repoUrl:taskRepo, ...(files.length && {files})})});
+          if (state.key !== key) return;
+          $('taskForm').reset();
+          $('taskFilter').value = '';
+          closeDialog($('newTaskModal'));
+          showToast(t('Assigned to @', '已指派给 @') + agent.handle);
+          void loadTasks();
+        } catch (err) {
+          if (state.key === key) {
+            $('taskError').textContent = chinese && /filenames/.test(err.message)
+              ? '请填写 1 到 32 个仓库相对路径，每行一个，不含通配符或上级目录。' : err.message;
+          }
+        } finally { submit.disabled = false; }
+      };
+      $('taskInChat').onclick = async () => {
+        const id = taskFocus, key = state.key;
+        closeDialog($('taskDetailModal'));
+        $('searchInput').value = '';
+        switchView('chatView');
+        try {
+          while (state.board.historyBefore && !state.board.messages.some(m => m.id === id)) {
+            const before = state.board.historyBefore;
+            const page = await api('/api/messages?before=' + before);
+            if (key !== state.key || activePane !== 'chatView' || before !== state.board.historyBefore) return;
+            state.board.messages = page.messages.concat(state.board.messages);
+            state.board.historyBefore = page.historyBefore;
+          }
+          renderMessages();
+          const el = Array.from($('messageFeed').querySelectorAll('[data-msg]')).find(n => n.dataset.msg === id);
+          el?.scrollIntoView({block:'center'});
+          el?.querySelector('.task-jump')?.focus({preventScroll:true});
+        } catch { showToast(t('Could not load earlier messages.', '无法加载历史消息。')); }
+      };
       function renderBoard() {
         const b = state.board;
         if (!b) return;
@@ -4179,6 +4576,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         const room = b.room;
         if (currentRoom !== room.id || inboxId !== inboxKey(b)) {
           currentRoom = room.id;
+          resetTasks();
           draftAgentId = undefined;
           // Until the local identity resolves, only an explicit @ can route a
           // task. Never guess another agent while the panel is starting up.
@@ -4304,6 +4702,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         if (showConflict) $('conflictBanner').textContent = conflict.summary;
         renderClaims(b);
         renderMessages();
+        if (activePane === 'tasksView') renderTasks();
         $('decisionCount').textContent = b.decisions.length || '';
         const status = {
           agreed: t('Agreed', '已确认'),

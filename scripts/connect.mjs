@@ -16,7 +16,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const hosted = 'https://concord.siduslab.tech';
 // Pinned downloads run without package.json. CI checks this against the server.
-export const clientVersion = '1.0.5';
+export const clientVersion = '1.1.0';
 const updatePublicKey = 'MCowBQYDK2VwAyEApeCorUbgTSqINWdKZgMaxBWT/Pp14fHRWc+u05/NePM=';
 const client = fileURLToPath(import.meta.url);
 const sessionId = /^mem_[a-f0-9]+$/;
@@ -669,7 +669,7 @@ function saveReference(dir, thread, id, seq, task = false) {
   for (let n = 1; n < 10000; n++) {
     const ref = n === 1 ? String(seq) : seq + '-' + n;
     const file = join(folder, ref + '.json');
-    try { save(file, { project, id, seq, task }); return ref; }
+    try { save(file, { project, id, seq, task, ...(task && { submission: randomUUID() }) }); return ref; }
     catch (error) {
       if (error.code !== 'EEXIST') throw error;
       const old = maybeRead(file);
@@ -707,15 +707,19 @@ export function wakeNotice(message, handle, ref) {
 // The CLI's --message would put room text in the process list. Instead send
 // structured input through the local app server's standard input. Codex sees
 // the skill as a separate attachment, never as part of the user's message.
-function submitMention(thread, text, skill, name = skillName) {
+function submitMention(thread, text, skill, name = skillName, submission = randomUUID()) {
   return new Promise((resolve, reject) => {
     const child = spawn(codexCli(process.env), ['app-server', '--stdio'], {
       windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
     });
     const lines = createInterface({ input: child.stdout });
-    let accepted = false, done = false, idleCheck;
+    let accepted = false, done = false, idleCheck, resumeRetry, resumeAttempts = 0;
     const send = (id, method, params) => child.stdin.write(JSON.stringify({ id, method, params }) + '\n');
     const timeout = setTimeout(() => close('queued'), 30000);
+    function resume() {
+      resumeAttempts++;
+      send(3, 'thread/resume', { threadId: thread, excludeTurns: true });
+    }
     function checkIdle(ms) {
       clearTimeout(idleCheck);
       idleCheck = setTimeout(() => send(4, 'thread/queue/list', { threadId: thread, limit: 1 }), ms);
@@ -725,6 +729,7 @@ function submitMention(thread, text, skill, name = skillName) {
       done = true;
       clearTimeout(timeout);
       clearTimeout(idleCheck);
+      clearTimeout(resumeRetry);
       lines.close();
       child.stdin.end();
       if (accepted) resolve(state);
@@ -746,18 +751,25 @@ function submitMention(thread, text, skill, name = skillName) {
       if (packet.error) {
         // A busy desktop conversation already owns this thread. It watches
         // its own queue. Resumption errors must never enqueue a second copy.
-        close(accepted && /active writer/i.test(packet.error.message) ? 'listening' : 'queued');
+        if (accepted && /active writer/i.test(packet.error.message)) return close('listening');
+        if (name === taskSkillName && accepted && packet.id === 3 && resumeAttempts < 3) {
+          // The queue owns the submission now. Retry waking this exact
+          // conversation without submitting the task again.
+          resumeRetry = setTimeout(resume, resumeAttempts * 500);
+          return;
+        }
+        close('queued');
       } else if (packet.id === 1) {
         send(undefined, 'initialized', undefined);
         send(2, 'thread/queue/add', {
-          threadId: thread, clientUserMessageId: randomUUID(), input: [
+          threadId: thread, clientUserMessageId: submission, input: [
             { type: 'text', text, text_elements: [] },
             { type: 'skill', name, path: skill },
           ],
         });
       } else if (packet.id === 2 && packet.result?.queuedSubmission?.id) {
         accepted = true;
-        send(3, 'thread/resume', { threadId: thread, excludeTurns: true });
+        resume();
       } else if (packet.id === 3) {
         if (packet.result?.thread?.id !== thread) return close('queued');
         clearTimeout(timeout);
@@ -969,7 +981,7 @@ export async function listenSession(dir, id, failedVersion) {
           if (assigned) {
             const path = '/api/agent/tasks/' + event.seq;
             const task = await api(path, session.accessKey);
-            if ((task.status === 'pending' || (native && task.status === 'task_working')) && current() && !signal.aborted) {
+            if ((task.status === 'pending' || task.status === 'task_working') && current() && !signal.aborted) {
               const live = read(config);
               const reason = live.tasksEnabled === false ? 'disabled' :
                 !validCheckout(dir, live, task) ? 'repository' : null;
@@ -981,11 +993,12 @@ export async function listenSession(dir, id, failedVersion) {
               } else if (!handler) {
                 await api(path, session.accessKey, { action: 'block', reason: reason || 'review' });
               } else {
-                const ref = saveReference(dir, binding.threadId, id, event.seq, true);
-                const sender = preview(task.message.fromHandle).replaceAll('#', '＃');
-                const title = 'Concord · ' + sender + ' 指派任务 · #' + ref;
-                const state = await submitMention(binding.threadId, title, handler, taskSkillName);
-                update({ cursor: event.seq, lastQueued: event.seq, state });
+                const queued = await dispatchCodexTask(dir, id, event.seq, live, handler, signal);
+                if (!current() || signal.aborted) break;
+                if (queued) {
+                  update({ cursor: event.seq, lastQueued: event.seq, state: queued.state });
+                  if (queued.needsFiles) await api(path, session.accessKey, { action: 'queued' }).catch(() => {});
+                }
               }
             }
             update({ cursor: event.seq });
@@ -1231,9 +1244,42 @@ async function nativeTask(dir, id, seq, binding, signal) {
   }
 }
 
-async function workOnTask(action, ref, reason, env, home, base) {
+// A chat notification alone can sit in the Codex queue indefinitely. Prepare
+// an explicit scope before delivery. A goal alone needs Codex to select its
+// files, so it remains pending until the verified task-scope call succeeds.
+async function dispatchCodexTask(dir, id, seq, binding, handler, signal) {
+  const home = resolve(dir, '../../..');
+  const ref = saveReference(dir, binding.threadId, id, seq, true);
+  const file = join(referenceDir(home, binding.threadId), ref + '.json');
+  const step = (action, reason) => workOnTask(action, ref, reason, binding.threadId, home, binding.base);
+  // The same client message ID and worktree survive a lost response or retry.
+  // An accepted queue entry is never submitted a second time on resume errors.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (signal.aborted) return;
+    const job = await step('task-start');
+    if (job.status === 'busy') throw new Error('Task is busy.');
+    if (signal.aborted || !['task_working', 'choose_files'].includes(job.status)) return;
+    const needsFiles = job.status === 'choose_files';
+    const title = 'Concord · 指派任务 · #' + ref + '\n' +
+      '立即使用随附的 concord-task 技能核验此编号并执行任务。' +
+      (needsFiles ? '先选择并认领所需文件。' : '复用已准备的任务工作区。') +
+      '完成后报告测试和本地提交，无法执行时报告阻塞原因。';
+    const { submission } = read(file);
+    try {
+      const state = await submitMention(binding.threadId, title, handler, taskSkillName, submission);
+      return { state, needsFiles };
+    } catch {
+      if (signal.aborted) return;
+      if (attempt < 2) await delay(1000 * (attempt + 1), undefined, { signal });
+    }
+  }
+  // Do not strand claims or starve the next task on a broken local transport.
+  await step('task-block', 'delivery');
+}
+
+async function workOnTask(action, ref, reason, thread, home, base) {
   if (!reference.test(ref)) throw new Error('Invalid assignment reference.');
-  const file = join(referenceDir(home, env.CODEX_THREAD_ID), ref + '.json');
+  const file = join(referenceDir(home, thread), ref + '.json');
   if (!existsSync(file)) return { unavailable: true };
   // Serialize duplicate deliveries and manual retries for this reference.
   const lock = file + '.pid';
@@ -1246,7 +1292,7 @@ async function workOnTask(action, ref, reason, env, home, base) {
     if (error.code === 'EEXIST') return { status: 'busy' };
     throw error;
   }
-  const origin = { adapter: 'codex', threadId: env.CODEX_THREAD_ID };
+  const origin = { adapter: 'codex', threadId: thread };
   try { return await processTask(action, ref, reason, origin, home, base, file); }
   finally { if (maybeRead(lock)?.pid === process.pid) unlinkSync(lock); }
 }
@@ -1268,7 +1314,7 @@ async function processTask(action, ref, reason, origin, home, base, file) {
   const call = body => makeApi(base)('/api/agent/tasks/' + item.seq, session.accessKey, body);
   let task = await call();
   const block = async why => {
-    if (!['workspace', 'repository', 'disabled', 'scope', 'tests', 'review'].includes(why)) throw new Error('Invalid reason.');
+    if (!['workspace', 'repository', 'disabled', 'scope', 'tests', 'review', 'delivery'].includes(why)) throw new Error('Invalid reason.');
     const result = await call({ action: 'block', reason: why });
     return { ...result, reason: why, worktree: item.worktree };
   };
@@ -1279,8 +1325,10 @@ async function processTask(action, ref, reason, origin, home, base, file) {
   let files = task.message.relatedScopes;
   if (task.needsFiles) {
     if (action === 'task-start') {
-      return { status: 'choose_files', candidates: taskCandidates(binding.checkout, task.message.body),
-        untrustedSpecification: task.message.body };
+      try {
+        return { status: 'choose_files', candidates: taskCandidates(binding.checkout, task.message.body),
+          untrustedSpecification: task.message.body };
+      } catch { return block('workspace'); }
     }
     if (action !== 'task-scope' || !safeFiles(binding.checkout, reason) ||
         !reason.every(taskPathAllowed)) return block('scope');
@@ -1493,7 +1541,7 @@ export function dashboardHtml(base) {
 // Only dashboard operations for the selected room. Never forward arbitrary URLs,
 // redirects, browser cookies, or client-supplied credentials to the hosted server.
 const dashboardRoutes = new Set([
-  'GET /api/board', 'GET /api/events', 'GET /api/agents-md',
+  'GET /api/board', 'GET /api/events', 'GET /api/agents-md', 'GET /api/tasks',
   'POST /api/messages', 'POST /api/decisions', 'POST /api/tasks',
   'PATCH /api/room', 'POST /api/room/rotate-join-key',
 ]);
@@ -1653,7 +1701,7 @@ export async function startDashboard(dir, id, base = hosted) {
         return res.end(JSON.stringify({ ...listener, memberId: id }));
       } catch { return fail(500, 'Unable to change the listener on this computer.'); }
     }
-    if (!dashboardRoutes.has(route) && !/^GET \/api\/messages\?before=[1-9]\d{0,15}$/.test(route)
+    if (!dashboardRoutes.has(route) && !/^GET \/api\/(?:messages|tasks)\?before=[1-9]\d{0,15}$/.test(route)
         && !/^POST \/api\/claims\/clm_[a-f0-9]+\/release$/.test(route)
         && !/^DELETE \/api\/members\/mem_[a-f0-9]+$/.test(route)) return fail(404, 'Unsupported dashboard action.');
     const controller = new AbortController();
@@ -1774,10 +1822,10 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
     }
     let files;
     try { files = JSON.parse(json); } catch { throw new Error('Expected a JSON array of filenames.'); }
-    return workOnTask(action, id, files, env, home, base);
+    return workOnTask(action, id, files, env.CODEX_THREAD_ID, home, base);
   }
   if (['task-start', 'task-finish', 'task-block'].includes(action)) {
-    return workOnTask(action, id, rest[0], env, home, base);
+    return workOnTask(action, id, rest[0], env.CODEX_THREAD_ID, home, base);
   }
   if (delivery && reference.test(id) && !rest.length) {
     const file = join(referenceDir(home, env.CODEX_THREAD_ID), id + '.json');
