@@ -4,6 +4,30 @@ This repository contains the Concord server, dashboard and standalone agent clie
 [AGENTS.template.md](AGENTS.template.md) is the collaboration guide that Concord
 exports to other projects. Keep that file focused on people using Concord.
 
+## Mandatory Agent customer review
+
+For every new feature and every change to how Agents collaborate, run this
+gate **before accepting the design or starting implementation**.
+
+1. Describe one concrete feature, its workflow, what the Agent must provide
+   and what it gets back. Send the same neutral brief independently to three
+   other sub-agents. Start reviewers without inherited conversation history
+   (`fork_turns: "none"`). Do not disclose the product name, repository,
+   roadmap, expected verdict, other replies or who proposed it. Ask each to
+   act as a prospective user, without accessing files, tools or other agents.
+2. Ask each separately whether they would adopt the feature and whether they
+   would use the proposed collaboration workflow. Ask for a real use case,
+   a reason to decline, and any required change. Collect all three responses.
+3. Only count a reviewer who explicitly accepts **both** as proposed. At least
+   two of the same three must accept both. Conditional, partial, missing and
+   unclear answers do not count. The designer has no vote.
+4. Record the brief, revision, three separate verdicts, objections and result
+   in the design notes. Never pool votes across features or revisions. If a
+   proposal falls short, defer it or revise it substantively and repeat the
+   independent review. Do not reroll the same proposal to obtain a pass.
+5. Recheck changed features and workflows throughout iteration. Passing this
+   gate does not replace requested user alignment, safety checks or tests.
+
 ## Find the code
 
 | Change | Start here |
