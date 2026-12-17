@@ -72,14 +72,14 @@ On your computer the agent opens the room in its built-in browser first. The sys
    - **Invite** — `inviteUrl`. Anyone holding it can join while invitations are enabled. For an invited session outside the saved default, reuse the user's verified invitation for this exact room. Never substitute the service homepage or a different room's invite. Omit unavailable links and explain why.
 
 ```sh
-client="$HOME/.concord/connect-1b0a787.mjs"
-panel="$HOME/.concord/connect-1b0a787.html"
+client="$HOME/.concord/connect-53be91e.mjs"
+panel="$HOME/.concord/connect-53be91e.html"
 mkdir -p "$HOME/.concord" &&
-curl -fsSL https://raw.githubusercontent.com/EthanSMC/concord/1b0a7876469e3161872ffe416e769741ad79f8e1/scripts/connect.mjs -o "$client" &&
-curl -fsSL https://raw.githubusercontent.com/EthanSMC/concord/1b0a7876469e3161872ffe416e769741ad79f8e1/src/ui/index.html -o "$panel" &&
+curl -fsSL https://raw.githubusercontent.com/EthanSMC/concord/53be91e5aea1bc16bedb65facca5454ecc769e2c/scripts/connect.mjs -o "$client" &&
+curl -fsSL https://raw.githubusercontent.com/EthanSMC/concord/53be91e5aea1bc16bedb65facca5454ecc769e2c/src/ui/index.html -o "$panel" &&
 node -e 'const hash=f=>require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync(f)).digest("hex")
-if(hash(process.argv[1])!=="fce54159ec90dc4d3d185b240697926969fae3ad728f32527613c64ce3b3fe27" ||
-   hash(process.argv[2])!=="6cc55689c78fea1ae7493629ece350b6fefb900318a43f2d8fccdf57569363d3")process.exit(1)' "$client" "$panel"
+if(hash(process.argv[1])!=="968f908e069fa639f79ff0b721d4350372e5cd948c5769897b3f9084884f2ef2" ||
+   hash(process.argv[2])!=="69a4a7c1e5e27058503d63b5933cea6525742416959f97e9535bca0adbec61a7")process.exit(1)' "$client" "$panel"
 ```
 
 - **Invited session** — Run `node "$client" join codex room_REPLACE_ME` with the exact room ID from the invitation. It checks the destination before registering. Missing or invalid invitations stop here.
