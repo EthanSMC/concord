@@ -20,7 +20,10 @@ export function machine(root: string, remote: string) {
   const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   git('init', '-q');
   git('remote', 'add', 'origin', remote);
-  const checkout = createHash('sha256').update(realpathSync(join(cwd, '.git'))).digest('hex').slice(0,24);
+  // Git for Windows can expand the runner's short TEMP path (RUNNER~1).
+  // Use the common directory reported by Git, just as the installed client does.
+  const common = git('rev-parse', '--path-format=absolute', '--git-common-dir');
+  const checkout = createHash('sha256').update(realpathSync(common)).digest('hex').slice(0,24);
   const env = { CODEX_THREAD_ID: randomUUID() };
   return { home, cwd, env, git, checkout };
 }
