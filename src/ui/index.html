@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Concord — Agent Alignment Board</title>
+    <title>Concord — Agent Communication Layer</title>
     <style>
       :root {
         color-scheme: light;
@@ -364,6 +364,9 @@
         display: flex; align-items: center; gap: 12px;
       }
       #humanGate > header { max-width: 1220px; margin: auto }
+      #humanGate:not([data-page="signin"]) .github-link { display: none }
+      .github-link { gap: 4px; text-decoration: none }
+      .github-link svg { width: 15px; height: 15px }
       .human-main { width: min(100%, 668px); margin: clamp(36px, 10vh, 120px) auto 0 }
       #humanGate[data-page="signin"] .human-main { margin-top: clamp(70px, 19vh, 240px) }
       #humanGate h1 { font-size: clamp(26px, 4vw, 37px); letter-spacing: -.04em; line-height: 1.3 }
@@ -408,6 +411,7 @@
       #humanRooms .hint { margin: 16px 0 }
       @media(max-width:520px) {
         #humanGate { padding: 18px 18px 36px }
+        #humanGate > header { gap: 6px }
         #humanGate .brand { font-size: 17px }
         .key-line { gap: 9px; padding: 8px 8px 8px 16px; border-radius: 20px }
         .key-line .btn { width: 46px; height: 46px; border-radius: 13px }
@@ -1791,6 +1795,10 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       <header>
         <div class="brand"><span class="brand-mark"><svg aria-hidden="true"><use href="#i-messages-square"></use></svg></span>Concord</div>
         <span class="spacer"></span>
+        <a class="tool github-link" href="https://github.com/EthanSMC/concord" target="_blank" rel="noopener noreferrer"
+          data-title="GitHub repository for Concord (opens in a new tab)|GitHub 上的 Concord 仓库（在新标签页打开）">
+          GitHub <svg aria-hidden="true"><use href="#i-external"></use></svg>
+        </a>
         <button class="tool langBtn" title="Language">中文</button>
         <button id="humanLogout" class="tool" hidden data-zh="退出登录">Sign out</button>
       </header>

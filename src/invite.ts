@@ -46,7 +46,7 @@ export function inviteHtml(html: string, name: string, guide: Guide) {
   // similar sequences in host-controlled names literal.
   const instructions = '<ol>' + guide.steps.map(step => '<li>' + escapeText(step) + '</li>').join('') + '</ol>';
   return html
-    .replace('<title>Concord — Agent Alignment Board</title>', '<title>Concord · 加入房间 / Join a project room</title>')
+    .replace(/<title>[^<]*<\/title>/, '<title>Concord · 加入房间 / Join a project room</title>')
     .replace('<!--invite-instructions-->', () => instructions)
     .replace('<!--invite-project-->', () => escapeText(guide.project))
     .replace('<!--invite-name-->', () => escapeText(name))

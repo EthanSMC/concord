@@ -16,7 +16,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const hosted = 'https://concord.siduslab.tech';
 // Pinned downloads run without package.json. CI checks this against the server.
-export const clientVersion = '1.0.4';
+export const clientVersion = '1.0.5';
 const updatePublicKey = 'MCowBQYDK2VwAyEApeCorUbgTSqINWdKZgMaxBWT/Pp14fHRWc+u05/NePM=';
 const client = fileURLToPath(import.meta.url);
 const sessionId = /^mem_[a-f0-9]+$/;
