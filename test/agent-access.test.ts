@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
+import { fileURLToPath } from 'node:url';
 import { test, type TestContext } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -15,6 +16,20 @@ import { runAccess as run, run as client } from '../scripts/connect.mjs';
 
 const origin = 'https://github.com/example/project';
 const drop = '.concord-agent-inbox-v1';
+
+test('the standalone client starts from a linked directory and reports missing enrollment without credentials', t => {
+  const root = mkdtempSync(join(tmpdir(), 'concord-linked-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const machineB = machine(root, origin);
+  const link = join(root, 'installed');
+  symlinkSync(fileURLToPath(new URL('../scripts/', import.meta.url)), link,
+    process.platform === 'win32' ? 'junction' : 'dir');
+  const reply = execFileSync(process.execPath, [join(link, 'connect.mjs'), 'discover', 'codex', '--wait', '0'], {
+    cwd: machineB.cwd, encoding: 'utf8',
+    env: { ...process.env, ...machineB.env, HOME: machineB.home, USERPROFILE: machineB.home },
+  });
+  assert.equal(JSON.parse(reply).state, 'proof_required');
+});
 
 function machine(root: string, remote: string) {
   const home = mkdtempSync(join(root, 'computer-'));

@@ -2632,7 +2632,15 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
   throw new Error('Use connect, join, human, links, dashboard, board, history, checkin, listen, status, pause, upd, inbox, reply, wait, claim, assign, task-start, task-scope, task-finish, task-block, post, release or finish.');
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+// Node may resolve a symlink in the main module URL while argv keeps the
+// caller's spelling (for example /var vs /private/var on a Mac).
+function invokedAsClient(entry) {
+  if (!entry) return false;
+  if (import.meta.url === pathToFileURL(resolve(entry)).href) return true;
+  try { return import.meta.url === pathToFileURL(realpathSync(entry)).href; }
+  catch { return false; }
+}
+if (invokedAsClient(process.argv[1])) {
   run(process.argv.slice(2), process.env, homedir()).then(async result => {
     if (!result) return;
     if (result.connected && result.sessionFile) {
