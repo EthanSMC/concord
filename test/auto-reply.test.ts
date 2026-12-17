@@ -261,6 +261,7 @@ test('creating a room listens in the creating conversation by default and respec
   const { home, url, store } = await setup(t);
   const { cli, deliveries } = fakeCodex(home);
   const env = { CODEX_THREAD_ID: randomUUID(), CODEX_APP_RUNTIME_CLI_PATH: cli, PATH: process.env.PATH };
+  await run(['human', 'new'], {}, home, url);
   const owner = await run(['connect', 'codex'], env, home, url);
   const listening = () => store.listPublicMembers(owner.roomId).some(m => m.id === owner.session && m.listeningForMentions);
   try {
@@ -270,6 +271,7 @@ test('creating a room listens in the creating conversation by default and respec
     await until(() => deliveries().length === 1, 'first mention in the new room');
     assert.equal(deliveries()[0].threadId, env.CODEX_THREAD_ID);
 
+    await run(['human', 'new'], {}, join(home, 'quiet'), url);
     const quiet = await run(['connect', 'codex'], { ...env, CONCORD_LISTEN: '0' }, join(home, 'quiet'), url);
     assert.notEqual(quiet.roomId, owner.roomId);
     assert.equal(quiet.connected, true);

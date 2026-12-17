@@ -26,6 +26,7 @@ async function setup(t: import('node:test').TestContext, hosted = true) {
   const create = (name: string) => fetch(url + '/api/rooms', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }),
   });
+  if (hosted) await run(['human', 'new'], {}, dir, url);
   return { store, url, dir, create };
 }
 
@@ -255,6 +256,7 @@ test('file center is opt-in, normalized, scoped to the room, and returned on inv
   }, join(dir, 'friend'), url);
   assert.equal(guest.fileCenter.commits, project + '/commits');
   assert.equal(guest.board.room.repoUrl, project);
+  await run(['human', 'new'], {}, join(dir, 'empty'), url);
   assert.equal((await run(['connect', 'test'], {}, join(dir, 'empty'), url)).fileCenter, null);
 });
 
@@ -307,7 +309,7 @@ test('explicit invite to a different room never opens the default room admin das
   const other = await run(['connect', 'codex'], { CONCORD_JOIN_KEY: room.joinToken }, dir, url);
   const panel = await localPanel(t, url, other);
   const privateLinks = await run(['links', other.session], { CONCORD_INVITE: url + '/invite/' + room.joinToken }, dir, url);
-  assert.deepEqual(privateLinks, { roomId: room.id, inviteUrl: url + '/invite/' + room.joinToken });
+  assert.deepEqual(privateLinks, { roomId: room.id, cloudLoginUrl: url + '/#login', inviteUrl: url + '/invite/' + room.joinToken });
   assert.equal((await run(['links', other.session], {}, dir, url)).inviteUrl, null);
   const board = await (await panel.request('/api/board')).json();
   assert.equal(board.role, 'member');
@@ -325,7 +327,7 @@ test('the owner can sign into the same room again without joining or exposing th
   const guestPanel = await localPanel(t, url, guest);
   const panel = await localPanel(t, url, creator);
   assert.doesNotMatch(JSON.stringify(creator), /clogin_|cadm_|cjoin_|cbrowser_/);
-  for (const term of ['listener.state', 'localDashboard.url', 'ownerLoginUrl', 'inviteUrl']) {
+  for (const term of ['listener.state', 'localDashboard.url', 'cloudLoginUrl', 'inviteUrl']) {
     assert.ok(creator.chatInstructions.includes(term));
   }
   assert.equal((await guestPanel.request('/local/owner-login', 'POST')).status, 403);
@@ -343,8 +345,11 @@ test('the owner can sign into the same room again without joining or exposing th
     ticket: new URLSearchParams(new URL(link).hash.slice(1)).get('owner'),
   }, {}, origin);
   const getLinks = () => run(['links', creator.session], {}, dir, url);
-  const first = await getLinks();
-  assert.equal(first.inviteUrl, guestLinks.inviteUrl);
+  const links = await getLinks();
+  assert.equal(links.inviteUrl, guestLinks.inviteUrl);
+  assert.equal(links.cloudLoginUrl, url + '/#login');
+  assert.equal(links.ownerLoginUrl, undefined);
+  const first = await (await panel.request('/local/owner-login', 'POST')).json();
   assert.ok(first.ownerLoginUrl.startsWith(url + '/#owner=clogin_'));
   assert.ok(first.expiresAt > Date.now() && first.expiresAt <= Date.now() + 10 * 60_000);
   assert.ok(!JSON.stringify(first).includes(room.adminToken));
@@ -372,7 +377,7 @@ test('the owner can sign into the same room again without joining or exposing th
   const rotate = await post('room/rotate-join-key', {}, headers);
   assert.equal(rotate.status, 200);
   assert.ok(!(await rotate.json()).room.adminToken);
-  assert.notEqual((await getLinks()).inviteUrl, first.inviteUrl);
+  assert.notEqual((await getLinks()).inviteUrl, links.inviteUrl);
   const change = await fetch(url + '/api/room', { method: 'PATCH', headers,
     body: JSON.stringify({ allowSelfRegister: false }) });
   assert.equal(change.status, 200);
@@ -381,7 +386,7 @@ test('the owner can sign into the same room again without joining or exposing th
   assert.equal((await board(headers)).status, 401);
   const later = await getLinks();
   assert.equal(later.inviteUrl, null);
-  assert.equal((await redeem(later.ownerLoginUrl)).status, 200);
+  assert.equal((await redeem((await (await panel.request('/local/owner-login', 'POST')).json()).ownerLoginUrl)).status, 200);
   assert.equal(store.listPublicMembers(room.id).length, 2);
 });
 

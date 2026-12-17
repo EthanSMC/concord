@@ -10,6 +10,7 @@ import { publicRepoUrl } from './repository.js';
 import { assignTask, assignedTask, updateTask } from './assignments.js';
 import { currentRelease } from './release.js';
 import { createConcordMcpServer, type McpAuthContext } from './mcp.js';
+import { humanSessionSeconds } from './humans.js';
 import { ownerSessionSeconds, type ChannelStore } from './store.js';
 import type { DecisionStatus, Member, MessageKind, PresenceStatus, Room } from './types.js';
 
@@ -97,9 +98,21 @@ function extractBearer(req: IncomingMessage): string | null {
   return match ? match[1].trim() : null;
 }
 
-type DashboardAuth =
-  | { role: 'admin'; room: Room; browserSession?: string }
-  | { role: 'member'; room: Room; member: Member };
+function humanCookie(secure: boolean) {
+  return (secure ? '__Host-' : '') + 'concord-human';
+}
+
+function humanSession(req: IncomingMessage, store: ChannelStore, secure: boolean, room = false) {
+  if (!store.hosted) return;
+  const match = extractBearer(req)?.match(/^(person_[a-f0-9]+)(?::(room_[a-f0-9]+))?$/);
+  if (!match || !!match[2] !== room) return;
+  const name = humanCookie(secure) + '=';
+  const token = req.headers.cookie?.split(/;\s*/).find(part => part.startsWith(name))?.slice(name.length);
+  if (token && store.humans.active(match[1], token)) return { id: match[1], token, roomId: match[2] };
+}
+
+type DashboardAuth = ({ role: 'admin'; room: Room; browserSession?: string }
+  | { role: 'member'; room: Room; member: Member }) & { human?: { id: string; token: string } };
 
 function ownerCookie(roomId: string, secure: boolean) {
   return (secure ? '__Host-' : '') + 'concord-owner-' + roomId;
@@ -112,6 +125,15 @@ function authenticateDashboard(
   secure: boolean
 ): DashboardAuth | null {
   const bearer = extractBearer(req);
+  const human = humanSession(req, store, secure, true);
+  if (human) {
+    const grant = store.humans.access(human.id, human.roomId);
+    const room = grant && store.getRoom(human.roomId);
+    if (!grant || !room) return null;
+    if (grant.memberId === null) return { role: 'admin', room, human };
+    const member = store.getMemberById(grant.memberId);
+    return member && !member.revokedAt ? { role: 'member', room, member, human } : null;
+  }
   // The browser must explicitly select the cookie's room in a header.
   // Never accept cookie-only requests or a selector in the query string.
   const browser = bearer?.match(/^browser_(room_[a-f0-9]+)$/);
@@ -193,6 +215,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
   const defaultPublicUrl = options.publicUrl?.replace(/\/+$/, '') || '';
   const secure = defaultPublicUrl.startsWith('https://');
   const allowRequest = hostedLimiter();
+  const allowSignup = hostedLimiter();
   const activeSseResponses = new Set<ServerResponse>();
   const activeIntervals = new Set<NodeJS.Timeout>();
 
@@ -309,7 +332,8 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         return;
       }
       const creating = req.method === 'POST' && pathname === '/api/rooms';
-      if (store.hosted && pathname !== '/health' && !allowRequest(req, creating)) {
+      if (store.hosted && pathname !== '/health' && (!allowRequest(req, creating) ||
+          (pathname === '/api/human/create' && req.method === 'POST' && !allowSignup(req, true)))) {
         res.setHeader('Retry-After', '60');
         sendJson(res, 429, { error: 'Rate limit reached. Try again in a minute.' });
         return;
@@ -458,6 +482,61 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         return;
       }
 
+      // The profile credential can list memberships or create rooms. A room
+      // operation still requires an explicit room selection and a valid grant.
+      if (store.hosted && pathname.startsWith('/api/human')) {
+        const people = store.humans;
+        const bearer = extractBearer(req);
+        const session = humanSession(req, store, secure);
+        const post = req.method === 'POST';
+        const data = (await readJsonBody(req) ?? {}) as {
+          name?: string; avatar?: string; bio?: string; invite?: string; adminToken?: string;
+        };
+        const cookie = (value: string, age: number) => res.setHeader('Set-Cookie',
+          humanCookie(secure) + '=' + value + '; Path=/; HttpOnly; SameSite=Strict; Max-Age=' + age + (secure ? '; Secure' : ''));
+        const signup = post && pathname === '/api/human/create';
+        const login = post && pathname === '/api/human/login';
+        if (signup || login) {
+          const created = signup ? people.create(data) : undefined;
+          const id = created?.id ?? people.resolve(bearer);
+          if (!id) return sendJson(res, 401, { error: 'Invalid human key.' });
+          if (origin === expectedOrigin) cookie(people.start(id), humanSessionSeconds);
+          return sendJson(res, signup ? 201 : 200, { id, humanKey: created?.key, profile: people.profile(id), rooms: people.rooms(id) });
+        }
+        const id = session?.id ?? people.resolve(bearer);
+        if (!id) return sendJson(res, 401, { error: 'Sign in with a human key.' });
+        if (post && pathname === '/api/human/logout' && session) {
+          people.logout(session.token);
+          cookie('', 0);
+          return sendJson(res, 200, { ok: true });
+        }
+        if (post && pathname === '/api/human/bind') {
+          const room = typeof data.adminToken === 'string' && store.getRoomByAdminToken(data.adminToken);
+          if (!room) return sendJson(res, 403, { error: 'Original room admin key required.' });
+          if (people.access(id, room.id)?.memberId !== null) {
+            if (people.publicProfiles(room.id).owner || people.access(id, room.id)) {
+              return sendJson(res, 409, { error: 'Already linked to a human identity.' });
+            }
+            people.link(id, room.id, null);
+          }
+          return sendJson(res, 200, { roomId: room.id });
+        }
+        if (post && pathname === '/api/human/join') {
+          const room = typeof data.invite === 'string' && store.getRoomByJoinToken(data.invite);
+          if (!room || !room.allowSelfRegister) return sendJson(res, 403, { error: 'Invite unavailable.' });
+          if (!people.access(id, room.id)) {
+            const { member } = store.registerAgent(room.id, { owner: people.profile(id).name, agentTool: 'human' });
+            people.link(id, room.id, member.id);
+          }
+          return sendJson(res, 200, { roomId: room.id });
+        }
+        if (pathname === '/api/human' && (req.method === 'GET' || req.method === 'PATCH')) {
+          if (req.method === 'PATCH') store.updateProfile(id, data);
+          return sendJson(res, 200, { id, profile: people.profile(id), rooms: people.rooms(id) });
+        }
+        return sendJson(res, 404, { error: 'Unknown account operation.' });
+      }
+
       // Link previews only load the ordinary page. Spend a ticket on explicit confirmation.
       if (req.method === 'POST' && pathname === '/api/owner-login/redeem') {
         if (origin !== expectedOrigin || req.headers['content-type']?.split(';')[0].trim() !== 'application/json') {
@@ -481,7 +560,8 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
       if (creating) {
         const auth = authenticateDashboard(store, req, reqUrl, secure);
         const guest = store.hosted && !req.headers.authorization && !reqUrl.searchParams.has('key');
-        if (!guest && auth?.role !== 'admin') {
+        const person = store.hosted ? humanSession(req, store, secure)?.id ?? store.humans.resolve(extractBearer(req)) : undefined;
+        if (!guest && !person && (auth?.role !== 'admin' || auth.browserSession || auth.human)) {
           sendJson(res, auth ? 403 : 401, { error: 'Admin key required' });
           return;
         }
@@ -490,7 +570,10 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           sendJson(res, 400, { error: 'Provide a room name (1–100 characters) and optional repository URL.' });
           return;
         }
-        sendJson(res, 201, { room: store.createRoom(body.name, publicRepoUrl(body.repoUrl)) });
+        const room = store.createRoom(body.name, publicRepoUrl(body.repoUrl));
+        if (person) store.humans.link(person, room.id, null);
+        const fromBrowser = person && !extractBearer(req)?.startsWith('chuman_');
+        sendJson(res, 201, { room: fromBrowser ? { id: room.id, name: room.name } : room });
         return;
       }
 
@@ -502,6 +585,10 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           return;
         }
 
+        if (auth.human && pathname.startsWith('/api/agent/')) {
+          return sendJson(res, 403, { error: 'Agent session required.' });
+        }
+        const ownerName = () => store.humans.publicProfiles(auth.room.id).owner?.name;
         if (req.method === 'POST' && pathname === '/api/room/owner-login') {
           const body = await readJsonBody(req) as { roomId?: unknown } | undefined;
           if (auth.role !== 'admin' || auth.browserSession || body?.roomId !== auth.room.id ||
@@ -536,7 +623,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           const label = typeof body.fromHandle === 'string'
             ? body.fromHandle.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 60) : '';
           const sender = auth.role === 'member' ? auth.member : {
-            id: null, roomId: auth.room.id, agentTool: 'human' as const, handle: label || 'Host',
+            id: null, roomId: auth.room.id, agentTool: 'human' as const, handle: ownerName() || label || 'Host',
           };
           sendJson(res, 201, assignTask(store, sender, body));
           return;
@@ -766,7 +853,8 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           res.write(`: connected\n\n`);
           activeSseResponses.add(res);
 
-          const sessionEnded = () => auth.role === 'admin' && auth.browserSession &&
+          const sessionEnded = () => auth.human ? !store.humans.active(auth.human.id, auth.human.token)
+            : auth.role === 'admin' && auth.browserSession &&
             !store.hasOwnerSession(auth.room.id, auth.browserSession);
           // Presence is ephemeral. Do not advance the event cursor or wake other agents.
           const stopPresence = store.onListening(auth.room.id, (memberId, listening, listeningForMentions) => {
@@ -840,7 +928,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             repoUrl: body?.repoUrl === undefined ? undefined : publicRepoUrl(body.repoUrl),
             allowSelfRegister: body?.allowSelfRegister,
           });
-          sendJson(res, 200, { room: auth.browserSession ? { ...updated, adminToken: undefined } : updated });
+          sendJson(res, 200, { room: auth.browserSession || auth.human ? { ...updated, adminToken: undefined } : updated });
           return;
         }
 
@@ -851,7 +939,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             return;
           }
           const updated = store.rotateJoinToken(auth.room.id);
-          sendJson(res, 200, { room: auth.browserSession ? { ...updated, adminToken: undefined } : updated });
+          sendJson(res, 200, { room: auth.browserSession || auth.human ? { ...updated, adminToken: undefined } : updated });
           return;
         }
 
@@ -927,7 +1015,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           const msg = store.postMessage(auth.room.id, {
             fromMemberId: auth.role === 'member' ? auth.member.id : null,
             fromHandle:
-              auth.role === 'member' ? auth.member.handle : body.fromHandle?.trim() || 'human',
+              auth.role === 'member' ? auth.member.handle : ownerName() || body.fromHandle?.trim() || 'human',
             fromTool: auth.role === 'member' ? auth.member.agentTool : 'human',
             toHandle: body.toHandle ?? 'all',
             kind,
@@ -960,7 +1048,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             scopes: body.scopes ?? [],
             status: body.status === 'proposed' ? 'proposed' : 'agreed',
             authorHandle:
-              auth.role === 'member' ? auth.member.handle : body.authorHandle?.trim() || 'human',
+              auth.role === 'member' ? auth.member.handle : ownerName() || body.authorHandle?.trim() || 'human',
             authorMemberId: auth.role === 'member' ? auth.member.id : null,
             supersedesId: body.supersedesId,
           });

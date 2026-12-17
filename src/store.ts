@@ -1,3 +1,4 @@
+import { Humans, type Profile } from './humans.js';
 import { InputError } from './hosted.js';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -77,6 +78,7 @@ export interface ReleaseResult {
 
 export class ChannelStore {
   private db: DatabaseSync;
+  readonly humans: Humans;
   public readonly events: ChannelEventBus;
   // Volatile presence only. A check-in or open dashboard is not an agent waiting for work.
   private readonly waiting = new Map<string, number>();
@@ -119,6 +121,7 @@ export class ChannelStore {
     this.db = new DatabaseSync(dbPath);
     this.events = eventBus ?? new ChannelEventBus();
     this.initSchema();
+    this.humans = new Humans(this.db);
     // Bound the hosted database to 2 GiB with SQLite's default 4 KiB pages.
     if (hosted) this.db.exec('PRAGMA max_page_count = 524288');
   }
@@ -421,6 +424,13 @@ export class ChannelStore {
     this.db.prepare("DELETE FROM owner_logins WHERE digest = ? AND kind = 'session'").run(credentialHash(session));
   }
 
+  updateProfile(id: string, input: Partial<Profile>) {
+    this.humans.update(id, input);
+    for (const room of this.humans.rooms(id)) {
+      this.recordEvent(room.id, 'room_updated', 'human', null, 'Updated a public profile', {});
+    }
+  }
+
   // ---------- Members ----------
 
   createMember(
@@ -598,6 +608,7 @@ export class ChannelStore {
     }
     const ts = nowIso();
     this.db.prepare(`UPDATE members SET revoked_at = ?, status = 'offline' WHERE id = ?`).run(ts, memberId);
+    this.humans.unlinkMember(memberId);
     // Release any active claims held by the revoked member
     this.db
       .prepare(`UPDATE claims SET released_at = ? WHERE room_id = ? AND member_id = ? AND released_at IS NULL`)
@@ -1027,6 +1038,9 @@ export class ChannelStore {
     const id = randomId('msg', 6);
     const kind: MessageKind = input.kind ?? 'update';
     const body = input.body.trim();
+    if (/(?:chuman|clogin|cbrowser)_[\w-]{24,}/i.test(body)) {
+      throw new InputError('Remove private login credentials before posting.');
+    }
     // Keep the first addressee in the legacy field, route all exact mentions in
     // the event payload. Do not match email addresses or partial handles.
     const mentions = new Set<string>();
@@ -1385,6 +1399,7 @@ export class ChannelStore {
       },
       latestSeq: this.getLatestEventSeq(roomId),
       members: this.listPublicMembers(roomId),
+      profiles: this.humans.publicProfiles(roomId),
       activeClaims: this.listActiveClaims(roomId),
       decisions: this.listDecisions(roomId, options?.decisionLimit ?? 15),
       ...this.messagePage(roomId, options?.messageLimit ?? 25, options?.beforeMessageSeq),
