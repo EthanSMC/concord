@@ -1,5 +1,6 @@
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { InputError } from './hosted.js';
+import type { admissionNotice } from './cloud-admission.js';
 import type { Member } from './types.js';
 
 export const briefSections = ['blockers', 'tasks', 'claims', 'decisions'] as const;
@@ -111,7 +112,8 @@ function sectionRows(db: DatabaseSync, member: Member, section: Section, now: st
   }));
 }
 
-export function readBrief(db: DatabaseSync, member: Member, latestSeq: number, query: BriefQuery = {}) {
+export function readBrief(db: DatabaseSync, member: Member, latestSeq: number, query: BriefQuery = {},
+  notice?: ReturnType<typeof admissionNotice>) {
   if (member.agentTool === 'human' || member.revokedAt) throw new InputError('An agent session is required.');
   const { section, before, ref } = query;
   if ((section !== undefined && !briefSections.some(s => s === section)) ||
@@ -122,6 +124,7 @@ export function readBrief(db: DatabaseSync, member: Member, latestSeq: number, q
   const chat = db.prepare(`SELECT seq FROM messages WHERE room_id=?
     AND kind IN ('update','question','handoff','blocker') ORDER BY seq DESC LIMIT 1`).get(member.roomId);
   const base = {
+    ...(notice && { pendingAdmissions: notice }),
     roomId: member.roomId, self: { id: member.id, handle: clean(member.handle), status: member.status },
     latestSeq, asOf, untrusted: true,
     // A hint to check for changes that exist only in conversation. Never

@@ -4,6 +4,7 @@ import type { z } from 'zod';
 import type { ChannelStore } from './store.js';
 import type { ChannelEvent, Member, Room } from './types.js';
 import { installAdmissionSchema } from './admission-schema.js';
+import { admissionNotice, CloudAdmission, type Grant } from './cloud-admission.js';
 import { redactCredentials } from './brief.js';
 import { historyWatermark, readHistory, validateHistory } from './admission-history.js';
 import * as wire from './admission-proof.js';
@@ -11,10 +12,6 @@ import { AdmissionError, checkSignature, digest, parse, projectTag, requireAcces
 
 const minute = 60_000;
 const clockSkew = minute;
-type Grant = {
-  id: string; room_id: string; sponsor_id: string; project: string; public_key: string;
-  expires_at: number; revoked_at: number | null; history_max: string;
-};
 type Entry = { id: string; grant_id: string; entry_hash: string; history: string; expires_at: number; closed_at: number | null };
 type Application = {
   id: string; entry_id: string; public_key: string; application_json: string;
@@ -22,8 +19,10 @@ type Application = {
 };
 
 export class ProjectAdmission {
+  private readonly cloud: CloudAdmission;
   constructor(private readonly db: DatabaseSync, private readonly store: ChannelStore) {
     installAdmissionSchema(db);
+    this.cloud = new CloudAdmission(db, store, (id, now, member) => this.grant(id, now, member));
   }
 
   expire(now = Date.now()) {
@@ -34,6 +33,10 @@ export class ProjectAdmission {
 
   directOnly(memberId: string) {
     return !!this.db.prepare('SELECT 1 FROM admission_requests WHERE member_id=?').get(memberId);
+  }
+
+  notice(member: Member) {
+    return admissionNotice(this.db, member);
   }
 
   // Validation, single-use approval, join and reply are serialized with
@@ -56,9 +59,10 @@ export class ProjectAdmission {
 
   private execute(action: string, token: string | null, input: unknown, service: string, events: ChannelEvent[]) {
     const now = Date.now();
-    if (action === 'delegate' || action === 'audit' || action === 'revoke') {
+    if (action === 'delegate' || action === 'audit' || action === 'revoke' || action === 'activate') {
       const room = token && this.store.getRoomByAdminToken(token);
       requireAccess(room);
+      if (action === 'activate') return this.cloud.activate(room, input, service, now);
       if (action === 'delegate') return this.delegate(room, parse(wire.delegate, input), now);
       if (action === 'audit') {
         requireAccess(parse(wire.audit, input).roomId === room.id);
@@ -72,9 +76,11 @@ export class ProjectAdmission {
       return { state: 'revoked', grantId };
     }
 
-    if (['window', 'open', 'pending', 'approve', 'close'].includes(action)) {
+    if (['window', 'open', 'pending', 'approve', 'close', 'requests', 'decline'].includes(action)) {
       const sponsor = token && this.store.getMemberByToken(token);
       requireAccess(sponsor && sponsor.agentTool !== 'human');
+      if (action === 'requests') return this.cloud.queue(sponsor, input, service, now);
+      if (action === 'decline') return this.cloud.decline(sponsor, input, now);
       // The sponsor signs a server deadline. A slightly fast clock on a
       // different computer must neither extend a window nor break enrollment.
       if (action === 'window') {
@@ -87,6 +93,7 @@ export class ProjectAdmission {
       if (action === 'approve') return this.approve(sponsor, parse(wire.decision, input), now);
       const { entryId } = parse(wire.entryRef, input);
       const { entry } = this.context(entryId, now, sponsor);
+      requireAccess(!this.cloud.entry(entryId));
       if (action === 'close') {
         this.db.prepare('UPDATE admission_entries SET closed_at=COALESCE(closed_at,?) WHERE id=?').run(now, entryId);
         return { state: 'closed', entryId };
@@ -108,16 +115,18 @@ export class ProjectAdmission {
 
     // An applicant never authenticates as a normal bearer-token member.
     requireAccess(!token);
+    if (action === 'cloudapply') return this.cloud.apply(input, service, now);
     if (action === 'apply') return this.apply(parse(wire.submission, input), now);
     if (action === 'status') {
       const proof = parse(wire.statusProof, input);
       const { application: row, grant, entry } = this.prove(action, proof, now);
       if (row.member_id) return this.connected(row, grant);
+      if (this.cloud.entry(entry.id)?.declined_at) throw new AdmissionError(410, 'declined');
       this.requireOpen(entry, now);
       if (row.approval_json) {
         const receipt = JSON.parse(row.approval_json);
         requireAccess(receipt.approval.expiresAt > now, 'expired', 410);
-        return { state: 'approved', receipt };
+        return { state: 'approved', receipt, ...this.cloud.receipt(entry.id) };
       }
       requireAccess(!this.applications(entry.id).some(r => r.approval_json), 'closed', 410);
       return { state: 'pending', requestId: row.id, expiresAt: entry.expires_at };
@@ -135,8 +144,9 @@ export class ProjectAdmission {
       requireAccess(approval.expiresAt > now, 'expired', 410);
       const { application } = parse(wire.submission, JSON.parse(row.application_json));
       requireAccess(approval.applicationHash === digest('application', application));
+      const prefix = approval.identity === 'unverified' ? 'unverified-' : 'peer-';
       const member = this.store.createMember(grant.room_id,
-        { owner: 'peer-' + randomBytes(5).toString('hex'), agentTool: application.tool }, events);
+        { owner: prefix + randomBytes(5).toString('hex'), agentTool: application.tool }, events);
       const after = this.store.getLatestEventSeq(grant.room_id);
       this.db.prepare(`UPDATE admission_requests SET joined_at=?,member_id=?,after_seq=?
         WHERE id=? AND member_id IS NULL`).run(now, member.id, after, row.id);
@@ -200,7 +210,9 @@ export class ProjectAdmission {
       FROM admission_grants g JOIN admission_entries e ON g.id=e.grant_id
       LEFT JOIN admission_requests r ON r.entry_id=e.id LEFT JOIN members m ON r.member_id=m.id
       WHERE g.room_id=? ORDER BY e.created_at DESC,r.created_at DESC`).all(room.id);
-    return { roomId: room.id, accepting: room.allowSelfRegister, grants, entries };
+    const cloud = this.db.prepare(`SELECT id AS routeId,grant_id AS grantId FROM admission_routes WHERE room_id=?`)
+      .all(room.id);
+    return { roomId: room.id, accepting: room.allowSelfRegister, grants, entries, cloud };
   }
 
   private grant(id: string, now: number, sponsor?: Member) {
@@ -242,8 +254,9 @@ export class ProjectAdmission {
       requireAccess(prior.entry_hash === hash);
       this.requireOpen(prior, now);
     } else {
-      const count = this.db.prepare(`SELECT COUNT(*) AS n FROM admission_entries
-        WHERE grant_id=? AND expires_at>? AND closed_at IS NULL`).get(grant.id, now);
+      const count = this.db.prepare(`SELECT COUNT(*) AS n FROM admission_entries e
+        WHERE grant_id=? AND expires_at>? AND closed_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM admission_cloud c WHERE c.entry_id=e.id)`).get(grant.id, now);
       requireAccess(Number(count?.n) < 16, 'capacity', 429);
       this.db.prepare('INSERT INTO admission_entries VALUES(?,?,?,?,?,?,NULL)')
         .run(entry.entryId, grant.id, hash, entry.history, now, entry.expiresAt);
@@ -259,6 +272,7 @@ export class ProjectAdmission {
   private apply(input: z.infer<typeof wire.submission>, now: number) {
     const { application, signature } = input;
     const { entry, grant } = this.context(application.entryId, now);
+    requireAccess(!this.cloud.entry(entry.id));
     this.requireOpen(entry, now);
     requireAccess(this.store.getRoom(grant.room_id)?.allowSelfRegister &&
       application.entryHash === entry.entry_hash && application.publicKey !== grant.public_key);
@@ -284,11 +298,13 @@ export class ProjectAdmission {
     this.requireOpen(entry, now);
     requireAccess(this.store.getRoom(grant.room_id)?.allowSelfRegister);
     checkSignature('approval', approval, grant.public_key, signature);
-    requireAccess(approval.history === entry.history, 'history_not_permitted');
-    validateHistory(this.db, grant.room_id, grant.history_max, entry.history, approval.historyThrough);
+    validateHistory(this.db, grant.room_id, grant.history_max, approval.history, approval.historyThrough);
     const rows = this.applications(entry.id);
     const row = rows.find(r => r.id === approval.requestId);
     requireAccess(row && approval.applicationHash === digest('application', JSON.parse(row.application_json).application));
+    if (!this.cloud.approve(grant, approval, row.public_key)) {
+      requireAccess(approval.history === entry.history, 'history_not_permitted');
+    }
     requireAccess(approval.expiresAt > now && approval.expiresAt <= Math.min(entry.expires_at, now + 2 * minute),
       'invalid_expiry', 400);
     if (row.approval_json) {
@@ -328,7 +344,7 @@ export class ProjectAdmission {
     const member = this.guest(row, grant);
     return { state: 'connected', roomId: member.roomId, memberId: member.id, handle: member.handle,
       requestId: row.id, after: row.after_seq, access: 'direct-reply', expiresAt: grant.expires_at,
-      receipt: JSON.parse(row.approval_json!) };
+      receipt: JSON.parse(row.approval_json!), ...this.cloud.receipt(row.entry_id) };
   }
 
   private directMessage(member: Member, seq: number) {

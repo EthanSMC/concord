@@ -217,6 +217,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
   const secure = defaultPublicUrl.startsWith('https://');
   const allowRequest = hostedLimiter();
   const allowSignup = hostedLimiter();
+  const allowCloudAdmission = hostedLimiter();
   const activeSseResponses = new Set<ServerResponse>();
   const activeIntervals = new Set<NodeJS.Timeout>();
 
@@ -334,6 +335,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
       }
       const creating = req.method === 'POST' && pathname === '/api/rooms';
       if (store.hosted && pathname !== '/health' && (!allowRequest(req, creating) ||
+          (pathname === '/api/agent-access/cloudapply' && req.method === 'POST' && !allowCloudAdmission(req, true)) ||
           (pathname === '/api/human/create' && req.method === 'POST' && !allowSignup(req, true)))) {
         res.setHeader('Retry-After', '60');
         sendJson(res, 429, { error: 'Rate limit reached. Try again in a minute.' });
@@ -728,6 +730,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           });
           sendJson(res, 200, { member, listenerNotice: store.listenerNotice(member),
             ...(brief ? { brief: store.agentBrief(auth.member) } : {
+              pendingAdmissions: store.admission.notice(auth.member),
               board: store.getBoardSnapshot(auth.room.id, { messageLimit: 15, decisionLimit: 10 }),
             }),
           });

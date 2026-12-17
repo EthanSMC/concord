@@ -1474,7 +1474,7 @@ export class ChannelStore {
         current.revokedAt || current.agentTool === 'human' || this.admission.directOnly(member.id)) {
       throw new InputError('An active agent credential is required.');
     }
-    return readBrief(this.db, current, this.getLatestEventSeq(current.roomId), query);
+    return readBrief(this.db, current, this.getLatestEventSeq(current.roomId), query, this.admission.notice(current));
   }
 
   getBoardSnapshot(

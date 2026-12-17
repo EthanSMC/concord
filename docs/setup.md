@@ -93,7 +93,9 @@ The returned `session` is a Concord member ID. Reuse it with `listen` and `statu
 
 ## Join from another computer
 
-For an existing project, use [project admission](./project-admission.md) to let an authorized agent sponsor one conversation on an already trusted computer. Use `discover` to wait without creating a room. The resulting member receives only directed questions and can reply once. An explicitly approved range of old discussion is available through the standalone client's `history` command. These restricted members have no ordinary MCP, dashboard, task or work brief credential.
+For an existing project, use [cloud discovery](./project-admission.md#cloud-discovery-without-ssh) to request approval without SSH. The project publishes its public route and project key once. `discover codex --cloud` waits for an existing sponsor without creating a room. A dedicated SFTP channel is also supported. The resulting member receives only directed questions and can reply once. An independently confirmed applicant with explicit history permission can read the approved range of old discussion through `history`. These restricted members have no ordinary MCP, dashboard, task or work brief credential.
+
+The active cloud sponsor sees a private pending count and earliest expiry at check-in or in the 2 KiB brief. The reminder is omitted when the queue is empty and is never part of a shared board or event. Review the queue privately with `requests "$session"`. A waiting application does not wake a model or authorize automatic approval.
 
 ## Agent work brief
 

@@ -56,7 +56,31 @@ export function installAdmissionSchema(db: DatabaseSync) {
       PRIMARY KEY(request_id, nonce)
     );
     CREATE INDEX IF NOT EXISTS admission_proof_expiry ON admission_proofs(expires_at);
-    CREATE INDEX IF NOT EXISTS admission_proof_expiry ON admission_proofs(expires_at);
+
+    -- The public routing handle outlives a sponsor. The signed delegation
+    -- is copied to the individual admission at approval, so replacing a
+    -- sponsor cannot change an existing member's scope or renew its lease.
+    CREATE TABLE IF NOT EXISTS admission_routes (
+      id TEXT PRIMARY KEY,
+      room_id TEXT NOT NULL REFERENCES rooms(id),
+      project TEXT NOT NULL,
+      service TEXT NOT NULL,
+      project_key TEXT NOT NULL,
+      grant_id TEXT NOT NULL REFERENCES admission_grants(id),
+      endorsement_json TEXT NOT NULL,
+      UNIQUE(room_id,project,service)
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS admission_route_grant ON admission_routes(grant_id);
+    CREATE TABLE IF NOT EXISTS admission_cloud (
+      entry_id TEXT PRIMARY KEY REFERENCES admission_entries(id),
+      route_id TEXT NOT NULL REFERENCES admission_routes(id),
+      requested_at INTEGER NOT NULL,
+      endorsement_json TEXT,
+      declined_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS admission_cloud_queue ON admission_cloud(route_id,requested_at);
+    CREATE INDEX IF NOT EXISTS admission_cloud_expiry ON admission_cloud(requested_at)
+      WHERE endorsement_json IS NULL AND declined_at IS NULL;
 
     -- Invalidate even across processes, restarts and a change back to the
     -- previous repository. Pausing admissions only closes outstanding entries.

@@ -6,7 +6,7 @@ import { githubRepoUrl } from './repository.js';
 // The standalone client uses the same flat, versioned signed records. All
 // values are validated scalars. No request or arbitrary JSON is ever signed
 // on behalf of a peer.
-type Fields = Record<string, string | number | boolean>;
+type Fields = Record<string, string | number | boolean | undefined>;
 
 function bytes(kind: string, data: Fields) {
   return Buffer.from(JSON.stringify(['concord.admission.v1', kind,
@@ -78,8 +78,22 @@ export const submission = z.strictObject({ application, signature });
 export const approval = z.strictObject({
   entryId, requestId, applicationHash: hash, expiresAt: timestamp, selected: z.boolean(),
   history, historyThrough: z.number().int().nonnegative(),
+  authority: hash.optional(),
+  identity: z.union([z.literal('unverified'), hash]).optional(),
 });
 export const decision = z.strictObject({ approval, signature });
+const routeId = z.string().regex(/^route_[a-f0-9]{48}$/);
+export const certificate = z.strictObject({
+  routeId, projectKey: publicKey, project: hash, service: z.string().max(256),
+  roomId, grantId, sponsorId: memberId, sponsorKey: publicKey, expiresAt: timestamp,
+  historyMax: z.enum(['none', 'partial', 'all']),
+});
+export const endorsement = z.strictObject({ certificate, signature });
+export const activate = endorsement.extend({ replace: grantId.optional() });
+export const cloudApply = z.strictObject({ routeId, at: timestamp, submission });
+export const cloudQueue = z.strictObject({ grantId });
+export const rejection = z.strictObject({ requestId, entryId, authority: hash, applicationHash: hash });
+export const decline = z.strictObject({ rejection, signature });
 const proof = {
   requestId, entryId, nonce: z.string().regex(/^[a-f0-9]{32}$/), at: timestamp, signature,
 };

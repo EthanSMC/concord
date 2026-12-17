@@ -320,12 +320,16 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         directPings.length > 0
           ? `\n\nYou have ${directPings.length} recent message(s) addressed to you or @all (see Recent Messages above).`
           : '';
+      const requests = store.admission.notice(member);
+      const requestNotice = requests ? '\nPending project admissions: ' + requests.count +
+        '. Earliest deadline ' + new Date(requests.expiresAt).toISOString() + ' (' + requests.expiresInSeconds +
+        's). Review privately with the standalone client: ' + requests.next + '.' : '';
 
       return {
         content: [
           {
             type: 'text',
-            text: noticeFor(member) + `Checked in as ${member.handle}.\n\n${formatBoardText(snap, member.handle)}${pingNotice}`,
+            text: noticeFor(member) + `Checked in as ${member.handle}.\n\n${formatBoardText(snap, member.handle)}${pingNotice}` + requestNotice,
           },
         ],
       };
