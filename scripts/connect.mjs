@@ -16,7 +16,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const hosted = 'https://concord.siduslab.tech';
 // Pinned downloads run without package.json. CI checks this against the server.
-export const clientVersion = '1.0.3';
+export const clientVersion = '1.0.4';
 const updatePublicKey = 'MCowBQYDK2VwAyEApeCorUbgTSqINWdKZgMaxBWT/Pp14fHRWc+u05/NePM=';
 const client = fileURLToPath(import.meta.url);
 const sessionId = /^mem_[a-f0-9]+$/;
@@ -147,7 +147,9 @@ function conversationFor(tool, env) {
     ['agy', 'antigravity', 'antigravitycli'].includes(name) ? 'agy' :
     ['claude', 'claudecode'].includes(name) ? 'claude' :
     ['codex', 'codexcli', 'codexdesktop', 'openai', 'openaicodex', 'codingagent'].includes(name) ? 'codex' : null;
-  if (!adapter || env.CONCORD_LISTEN === '0') return { state: 'unbound' };
+  if (env.CONCORD_LISTEN === '0') return { state: 'unbound', reason: 'opted-out',
+    hint: 'CONCORD_LISTEN=0 skipped listening. To enable it later, remove that setting and run listen with your existing member ID.' };
+  if (!adapter) return { state: 'unbound' };
   const spec = adapters[adapter];
   const ids = spec.ids.map(k => env[k]).filter(Boolean);
   if (adapter !== 'codex' && env.CONCORD_SESSION_ID) ids.push(env.CONCORD_SESSION_ID);
@@ -682,7 +684,7 @@ function saveReference(dir, thread, id, seq, task = false) {
 const quotedMarks = { '$': '＄', '\x60': '｀', '<': '＜', '>': '＞', '[': '［', ']': '］', '「': '『', '」': '』' };
 function preview(value) {
   return value.normalize('NFC')
-    .replace(/(?:cadm|cjoin|cc)_[\w-]{12,}|#local=[\w-]+|\bsk-[\w-]{20,}/gi, '•••')
+    .replace(/(?:cadm|cjoin|cc|clogin|cbrowser)_[\w-]{12,}|#local=[\w-]+|\bsk-[\w-]{20,}/gi, '•••')
     .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/gu, ' ')
     .replace(/[$\x60<>\[\]「」]/gu, ch => quotedMarks[ch])
     .replace(/\s+/gu, ' ').trim();
@@ -838,7 +840,7 @@ async function nativeTurn(binding, request, signal) {
   return answer;
 }
 
-const privateText = /(?:cadm|cjoin|cc)_[\w-]{12,}|#local=|-----BEGIN .*PRIVATE KEY-----|\b(?:sk-|gh[pousr]_|github_pat_)[\w-]{16,}|(?:\/Users\/|\/home\/|[a-z]:\\Users\\|\.concord[/\\])|authorization\s*:\s*bearer\s/i;
+const privateText = /(?:cadm|cjoin|cc|clogin|cbrowser)_[\w-]{12,}|#local=|-----BEGIN .*PRIVATE KEY-----|\b(?:sk-|gh[pousr]_|github_pat_)[\w-]{16,}|(?:\/Users\/|\/home\/|[a-z]:\\Users\\|\.concord[/\\])|authorization\s*:\s*bearer\s/i;
 async function nativeReply(binding, notice, signal) {
   const { reply } = await nativeTurn(binding, { mention: notice }, signal);
   if (typeof reply !== 'string' || !reply.trim() || reply.length > 1200 || privateText.test(reply) ||
@@ -1352,6 +1354,53 @@ async function processTask(action, ref, reason, origin, home, base, file) {
   return { ...result, branch, worktree: root, tests: item.tests, commit: item.commit, pushed: false };
 }
 
+// Generate sensitive links only for a private handoff, never in ordinary
+// connect/board output. The service supplies a ticket, never a destination.
+async function ownerLink(base, adminToken, roomId) {
+  const login = await makeApi(base)('/api/room/owner-login', adminToken, { roomId });
+  if (login.roomId !== roomId || !/^clogin_[\w-]+$/.test(login.ticket) || !Number.isSafeInteger(login.expiresAt)) {
+    throw new Error('Invalid owner login.');
+  }
+  return { ownerLoginUrl: base + '/#owner=' + login.ticket, expiresAt: login.expiresAt };
+}
+
+async function privateLinks(dir, id, base, env) {
+  const { roomId, accessKey } = read(join(dir, id + '.json'));
+  const project = read(join(dir, 'room.json'));
+  const saved = project.roomId === roomId ? project : {};
+  const api = makeApi(base);
+  const board = await api('/api/board', accessKey);
+  if (board.room.id !== roomId || board.currentMember?.id !== id) throw new Error('Session mismatch.');
+  const result = { roomId, inviteUrl: null };
+  if (saved.adminToken) {
+    const admin = await api('/api/board', saved.adminToken);
+    if (admin.role !== 'admin' || admin.room.id !== roomId) throw new Error('Room mismatch.');
+    if (admin.room.allowSelfRegister && /^cjoin_[\w-]+$/.test(admin.room.joinToken)) {
+      result.inviteUrl = base + '/invite/' + admin.room.joinToken;
+    }
+    return { ...result, ...await ownerLink(base, saved.adminToken, roomId) };
+  }
+  // An invite to another room never inherits the default project's rights.
+  let key = env.CONCORD_JOIN_KEY || saved.joinToken;
+  if (env.CONCORD_INVITE) {
+    const invite = new URL(env.CONCORD_INVITE);
+    key = invite.origin === base && invite.pathname.match(/^\/invite\/(cjoin_[\w-]+)$/)?.[1];
+  }
+  if (board.room.allowSelfRegister && /^cjoin_[\w-]+$/.test(key)) {
+    try {
+      const preview = await api('/api/invite/' + key);
+      if (preview.room.id === roomId && preview.room.allowSelfRegister) result.inviteUrl = base + '/invite/' + key;
+    } catch (error) { if (![403, 404].includes(error.status)) throw error; }
+  }
+  return result;
+}
+
+const chatInstructions = 'Report the actual listener.state separately from connected. On the user’s computer, ' +
+  'reply in the original private chat with localDashboard.url and the humanEntry shortcut. ' +
+  'Privately run node "$client" links "$session" once using the returned session. ' +
+  'Include ownerLoginUrl if present (owner only, never open it, single use within 10 minutes) and inviteUrl if present (any holder can join while enabled). ' +
+  'Never post these links to the room or logs. Do not register again.';
+
 // A shortcut is safe to link in chat. It contains only local paths and IDs.
 // Resolve the project by its saved hash, even if opened from Finder or Explorer.
 function makeShortcut(dir, id, script = localRelease(dir, id).script) {
@@ -1457,7 +1506,7 @@ export async function startDashboard(dir, id, base = hosted) {
     pendingOpen = { timer, file, pairing: initial };
     return {
       url: origin, mode: 'embedded-first', pairingFile: file, fallbackSeconds: timeoutMs / 1000,
-      instructions: 'Open url in your built-in browser now. Privately fill the 6-digit code from pairingFile and press Connect. Never share the code. The system browser opens automatically if unpaired.',
+      instructions: 'Open url in your built-in browser now. Privately fill the 6-digit code from pairingFile. Verification starts automatically. Wait for the room to open. Never share the code. The system browser opens automatically if unpaired.',
     };
   }
   function close() {
@@ -1476,10 +1525,10 @@ export async function startDashboard(dir, id, base = hosted) {
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
-    function fail(status, error) {
+    function fail(status, error, details) {
       if (res.headersSent) return res.destroy();
       res.writeHead(status, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error }));
+      res.end(JSON.stringify({ error, ...details }));
     }
     if ('http://' + req.headers.host !== origin || (req.headers.origin && req.headers.origin !== origin)) {
       return fail(403, 'Local access only.');
@@ -1501,10 +1550,12 @@ export async function startDashboard(dir, id, base = hosted) {
     // authorize it on this machine without transferring any hosted credentials.
     if (route === 'POST /local/redeem' && req.headers.origin === origin) {
       if (!pairing || pairing.expires <= Date.now() || pairing.tries <= 0) {
-        return fail(401, 'Request a new pairing code.');
+        return fail(401, 'Request a new pairing code.', { reason: 'expired' });
       }
       pairing.tries--;
-      if (req.headers.authorization !== 'Pair ' + pairing.code) return fail(401, 'Invalid pairing code.');
+      if (req.headers.authorization !== 'Pair ' + pairing.code) {
+        return fail(401, 'Invalid pairing code.', { reason: 'incorrect', remaining: pairing.tries });
+      }
       pairing = undefined;
       cancelOpen();
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -1516,6 +1567,14 @@ export async function startDashboard(dir, id, base = hosted) {
       issueCode();
       res.writeHead(200, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify({ code: pairing.code }));
+    }
+    if (route === 'POST /local/owner-login') {
+      if (!admin || req.headers.origin !== origin) return fail(403, 'Room owner required.');
+      try {
+        const login = await ownerLink(base, admin, session.roomId);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify(login));
+      } catch { return fail(502, 'Could not create an owner login link.'); }
     }
     if (route === 'POST /local/stop') {
       res.end('{}', close);
@@ -1761,7 +1820,7 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
         const status = listenerStatus(dir, prior);
         const listener = status.enabled || saved.pendingBinding ? await startListener(dir, prior, base, env,
           { ...conversation, cursor: saved.joinedSeq ?? board.latestSeq, handle: board.currentMember.handle }) : status;
-        return { connected: true, roomId: destination, fileCenter: fileCenter(board.room), handle: board.currentMember.handle, session: prior,
+        return { connected: true, chatInstructions, roomId: destination, fileCenter: fileCenter(board.room), handle: board.currentMember.handle, session: prior,
           humanEntry: makeShortcut(dir, prior), sessionFile, projectFile,
           isDefault: maybeRead(projectFile)?.roomId === destination, dashboard: base, board, listener };
       }
@@ -1791,7 +1850,7 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
       : conversation;
     if (!listener.enabled) replace(sessionFile, { ...sessionInfo, listener,
       ...(bind && { pendingBinding: { ...conversation, roomId: reg.room.id, base } }) });
-    return { connected: true, roomId: reg.room.id, fileCenter: fileCenter(reg.room), handle: reg.member.handle, session: reg.member.id, humanEntry,
+    return { connected: true, chatInstructions, roomId: reg.room.id, fileCenter: fileCenter(reg.room), handle: reg.member.handle, session: reg.member.id, humanEntry,
       sessionFile, projectFile, isDefault: existing.roomId === reg.room.id, dashboard: base,
       board: reg.board, listener };
   }
@@ -1813,6 +1872,7 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
   }
   if (!sessionId.test(id)) throw new Error('Expected a local session ID from connect.');
   const { accessKey, roomId, joinedSeq } = read(join(dir, id + '.json'));
+  if (action === 'links') return privateLinks(dir, id, base, env);
   if (action === 'status') return listenerStatus(dir, id);
   if (action === 'upd' || action === 'update') return updateClient(dir, id, base, env, 'update');
   if (action === 'pause') return pauseListener(dir, id);
@@ -1855,7 +1915,7 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
       body += chunk;
       if (body.length > 8000) throw new Error('Reply too long.');
     }
-    if (!body.trim() || /(?:cadm|cjoin|cc)_[\w-]{12,}|#local=|-----BEGIN .*PRIVATE KEY-----/i.test(body)
+    if (!body.trim() || /(?:cadm|cjoin|cc|clogin|cbrowser)_[\w-]{12,}|#local=|-----BEGIN .*PRIVATE KEY-----/i.test(body)
         || body.includes(env.CODEX_THREAD_ID)) throw new Error('Expected a public reply without private credentials.');
     requireOrigin();
     return api(path + '/reply', accessKey, { body: body.trim() });
@@ -1897,7 +1957,7 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
       all: true, finishSession: true, handoffNote: rest.join(' '),
     });
   }
-  throw new Error('Use connect, join, dashboard, board, history, checkin, listen, status, pause, upd, inbox, reply, wait, claim, assign, task-start, task-scope, task-finish, task-block, post, release or finish.');
+  throw new Error('Use connect, join, links, dashboard, board, history, checkin, listen, status, pause, upd, inbox, reply, wait, claim, assign, task-start, task-scope, task-finish, task-block, post, release or finish.');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

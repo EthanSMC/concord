@@ -338,6 +338,13 @@
       .gate-card .hint {
         line-height: 1.7;
       }
+      .progress { color: var(--accent); font-size: 13px; line-height: 1.6 }
+      .progress:empty { display: none }
+      .progress[data-ok] { color: var(--emerald) }
+      #pairCode[aria-invalid="true"] { border-color: var(--rose) }
+      #pairCode:not(:placeholder-shown) { font: 600 20px var(--mono); letter-spacing: .28em; text-align: center }
+      #ownerLinkModal .modal { max-width: 400px }
+      #ownerLinkModal a { text-decoration: none; justify-content: center }
       #inviteGate { gap: 20px }
       #inviteGate .stack { gap: 6px }
       #inviteProject { color: var(--accent); text-decoration: none }
@@ -1736,6 +1743,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         <a id="inviteProject" class="hint" target="_blank" rel="noopener noreferrer"><!--invite-project--></a>
         <noscript>请在浏览器中启用 JavaScript 并输入昵称。 Enable JavaScript and enter a display name to join.</noscript>
       </div>
+      <button class="btn btn-primary" id="inviteReturn" hidden></button>
       <form id="inviteJoinForm" style="display: none">
         <label>
           <span data-zh="输入昵称即可加入">Enter your name to join</span>
@@ -1799,7 +1807,14 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         <span class="spacer"></span>
         <button class="tool langBtn" title="Language">中文</button>
       </div>
-      <div class="remote-only">
+      <div id="ownerConfirm" class="stack" hidden>
+        <h1 data-zh="以房主身份登录">Sign in as room owner</h1>
+        <p class="hint" data-zh="请确认这是你本人生成的链接。仅限使用一次，10 分钟内有效。">Continue only if you requested this link. Valid once within 10 minutes.</p>
+        <button id="ownerRedeem" class="btn btn-primary" data-zh="确认登录">Sign in</button>
+        <div role="status" id="ownerProgress" class="progress"></div>
+        <a href="/" class="hint" data-zh="返回原来的页面">Go back</a>
+      </div>
+      <div class="remote-only" id="remoteLogin">
         <h1 data-zh="进入房间">Open your room</h1>
         <form id="loginForm">
           <input
@@ -1813,6 +1828,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           />
           <button id="authSubmitBtn" class="btn btn-primary" data-zh="进入房间">Connect</button>
         </form>
+        <p class="hint" data-zh="房主可以在本机面板点「更多 → 房主登录云端」，用原身份登录。">To return as owner, choose More → Owner sign-in on the local dashboard.</p>
         <details class="hosted-only">
           <summary data-zh="创建新房间">Create a private room</summary>
           <form id="hostedCreate">
@@ -1836,19 +1852,21 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         <p class="hint" data-zh="在已打开房间的浏览器里，点右上角「更多」→「连接其他浏览器」，取得 6 位配对码。">
           In the browser with your room open, choose More → Connect another browser for a 6-digit code.
         </p>
-        <form id="pairForm">
+        <form id="pairForm" novalidate>
           <input
             class="input"
             id="pairCode"
+            aria-describedby="pairProgress authError"
             placeholder="6-digit code"
             data-ph="输入 6 位配对码"
             inputmode="numeric"
             pattern="[0-9]{6}"
-            maxlength="6"
+            maxlength="12"
             autocomplete="one-time-code"
             required
           />
-          <button class="btn btn-primary" data-zh="连接">Connect</button>
+          <button id="pairSubmit" class="btn btn-primary" data-zh="连接">Connect</button>
+          <div class="progress" id="pairProgress" role="status" aria-live="polite"></div>
         </form>
         <p class="hint" data-zh="也可以双击原来的 Concord 快捷方式，在默认浏览器直接进入。">
           You can also open the original Concord shortcut to enter in your default browser.
@@ -1942,6 +1960,10 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             <button class="tool" id="addMemberBtn">
               <svg aria-hidden="true"><use href="#i-user-plus"></use></svg>
               <span data-zh="创建助手账号">Pre-create account</span>
+            </button>
+            <button class="tool local-only" id="ownerLinkBtn" hidden>
+              <svg aria-hidden="true"><use href="#i-key-round"></use></svg>
+              <span data-zh="房主登录云端">Owner sign-in</span>
             </button>
             <button class="tool local-only" id="pairBtn">
               <svg aria-hidden="true"><use href="#i-monitor-smartphone"></use></svg>
@@ -2178,6 +2200,21 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           <input id="humanHandleInput" class="input" autocomplete="nickname" maxlength="48" required />
           <button class="btn btn-primary" data-zh="保存">Save</button>
         </form>
+      </div>
+    </div>
+    <div id="ownerLinkModal" class="modal-backdrop">
+      <div class="modal">
+        <div class="modal-header">
+          <strong data-zh="房主登录云端">Owner sign-in</strong>
+          <button class="tool" data-close-modal="ownerLinkModal" data-title="Close|关闭">
+            <svg aria-hidden="true"><use href="#i-x"></use></svg>
+          </button>
+        </div>
+        <div class="modal-body">
+          <p id="ownerLinkNote" role="status"></p>
+          <a id="openOwnerLink" class="btn btn-primary" target="_blank" rel="noopener noreferrer" hidden data-zh="以房主身份打开云端">Open as owner</a>
+          <button id="copyOwnerLink" class="btn" hidden data-zh="复制一次性登录链接">Copy one-time sign-in link</button>
+        </div>
       </div>
     </div>
     <div id="pairModal" class="modal-backdrop">
@@ -2492,6 +2529,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         $('inviteGate').style.display = 'flex';
         $('inviteError').textContent = '';
 
+        $('inviteReturn').hidden = true;
         $('inviteJoinForm').style.display = 'none';
         $('inviteForAgent').hidden = true;
         $('inviteProject').hidden = true;
@@ -2508,6 +2546,18 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           }
           const info = await res.json();
           $('inviteRoomSummary').textContent = info.room.name;
+          const saved = localStorage.getItem('concord_key');
+          if (saved) {
+            fetch('/api/board', { headers: { Authorization: 'Bearer ' + saved } })
+              .then(res => res.ok ? res.json() : null).then(board => {
+                if (board?.room.id !== info.room.id || state.inviteJoinKey !== joinKey) return;
+                const button = $('inviteReturn');
+                button.textContent = board.role === 'admin' ? t('Return as owner', '以原房主身份进入')
+                  : t('Return as ', '以原身份进入 · ') + board.currentMember.handle;
+                button.hidden = false;
+                button.onclick = () => location.replace('/');
+              }).catch(() => {});
+          }
           const repo = githubURL(info.agent?.project);
           if (repo) {
             $('inviteProject').href = repo;
@@ -2534,6 +2584,15 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         $('publicUrlInput').value = savedUrl || window.location.origin;
         $('tunnelCmd').textContent = `cloudflared tunnel --url ${window.location.origin}`;
 
+        if (!localOrigin && location.hash.startsWith('#owner=')) {
+          const ticket = location.hash.slice(7);
+          history.replaceState({}, '', '/');
+          showAuthGate();
+          $('remoteLogin').hidden = true;
+          $('ownerConfirm').hidden = false;
+          $('ownerRedeem').onclick = () => redeemOwner(ticket);
+          return;
+        }
         const urlInvite = !localOrigin && detectInviteFromUrl();
         if (urlInvite) {
           history.replaceState({}, '', '/');
@@ -2562,8 +2621,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             latest();
           });
           connectSse();
-          const mdRes = await api('/api/agents-md').catch(() => ({ content: '' }));
-          state.agentsMd = mdRes.content || '';
+          void api('/api/agents-md').then(res => { state.agentsMd = res.content || ''; }).catch(() => {});
+          return true;
         } catch (error) {
           showAuthGate(
             localOrigin
@@ -2632,7 +2691,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             signal: controller.signal,
           });
           if (res.status === 401) {
-            localStorage.removeItem(localOrigin ? 'concord_local' : 'concord_key');
+            const stored = localOrigin ? 'concord_local' : 'concord_key';
+            if (localStorage.getItem(stored) === state.key) localStorage.removeItem(stored);
             showAuthGate(t('Access has ended.', '访问已失效。'));
             return;
           }
@@ -3803,6 +3863,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           (admin ? t('Room admin', '房间管理员') : b.currentMember.handle);
         $('roomRef').textContent = room.id;
         renderVersion(b.version);
+        $('ownerLinkBtn').hidden = !localOrigin || !admin;
+        $('copyKeyBtn').hidden = state.key.startsWith('browser_');
         $('copyKeyLabel').textContent = admin ? t('Copy admin key', '复制管理员密钥') : t('Copy my key', '复制我的密钥');
         for (const id of ['inviteBtn', 'addMemberBtn', 'inviteSetupBtn', 'nameBtn'])
           $(id).style.display = admin ? '' : 'none';
@@ -4303,6 +4365,14 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           }
           return;
         }
+        if (state.key.startsWith('browser_')) {
+          if (!confirm(t('Sign out as owner on this browser?', '在这个浏览器退出房主登录？'))) return;
+          try { await api('/api/owner-login/logout', { method: 'POST' }); }
+          catch { showToast(t('Could not sign out. Try again.', '退出失败，请重试。')); return; }
+          if (localStorage.getItem('concord_key') === state.key) localStorage.removeItem('concord_key');
+          location.replace('/');
+          return;
+        }
         if (
           !confirm(
             t(
@@ -4319,6 +4389,11 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       $('loginForm').onsubmit = async (event) => {
         event.preventDefault();
         let key = $('authKeyInput').value.trim();
+        if (key.startsWith(location.origin + '/#owner=') && /^clogin_[\w-]+$/.test(key.split('#owner=')[1])) {
+          $('authKeyInput').value = '';
+          history.replaceState({}, '', key);
+          return bootstrap();
+        }
         if (key.startsWith('http')) {
           try {
             const url = new URL(key);
@@ -4511,6 +4586,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         (input?.offsetWidth ? input : modal.querySelector('button'))?.focus();
       }
       function closeDialog(modal) {
+        if (modal.id === 'ownerLinkModal') $('openOwnerLink').removeAttribute('href');
         modal.classList.remove('open');
         $('app').inert = false;
         if (modal.id === 'pairModal') $('pairNumber').textContent = '';
@@ -4529,18 +4605,119 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         if (!(await copyText(link, t('Invite copied. Send it privately.', '已复制邀请链接，私发给朋友即可。'))))
           openInviteModal();
       }
+      $('ownerLinkBtn').onclick = async () => {
+        const button = $('ownerLinkBtn'), link = $('openOwnerLink'), copy = $('copyOwnerLink');
+        const note = $('ownerLinkNote');
+        if (button.disabled) return;
+        button.disabled = true;
+        link.hidden = copy.hidden = true;
+        note.textContent = t('Creating a one-time link…', '正在生成一次性登录链接…');
+        openDialog('ownerLinkModal');
+        try {
+          const result = await api('/local/owner-login', { method: 'POST' });
+          if (!$('ownerLinkModal').classList.contains('open')) return;
+          link.href = result.ownerLoginUrl;
+          link.hidden = copy.hidden = false;
+          note.textContent = t('For you only. Use once within 10 minutes. A new link replaces the previous one. Use Invite for friends.',
+            '仅限本人，10 分钟内可用一次。生成新链接会使旧链接失效。邀请朋友请点「邀请」。');
+        } catch {
+          note.textContent = t('Could not create a link. Check your connection and try again.', '生成失败，请检查网络后重试。');
+        } finally { button.disabled = false; }
+      };
+      $('copyOwnerLink').onclick = () => copyText($('openOwnerLink').href,
+        t('Owner link copied. Do not share it.', '已复制房主登录链接，请勿转发。'));
+
+      async function redeemOwner(ticket) {
+        const button = $('ownerRedeem'), progress = $('ownerProgress');
+        if (button.disabled) return;
+        button.disabled = true;
+        $('authError').textContent = '';
+        progress.textContent = t('Verifying sign-in…', '正在验证登录链接…');
+        try {
+          const res = await fetch('/api/owner-login/redeem', { method: 'POST',
+            headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ticket }),
+            signal: AbortSignal.timeout(15000) });
+          if (res.status === 401) {
+            $('authError').textContent = t('Link used or expired. Get a new link from More → Owner sign-in on your local dashboard.',
+              '链接已使用或失效。请在本机面板的「更多 → 房主登录云端」重新生成。');
+            return;
+          }
+          if (!res.ok) throw Error();
+          const { roomId } = await res.json();
+          progress.textContent = t('Verified. Opening room…', '验证通过，正在加载房间…');
+          const key = 'browser_' + roomId;
+          const board = await fetch('/api/board', { headers: { Authorization: 'Bearer ' + key }, signal: AbortSignal.timeout(20000) });
+          if (!board.ok) {
+            $('authError').textContent = t('Allow cookies and request a new link.', '请允许浏览器使用 Cookie 后重新生成链接。');
+            return;
+          }
+          const data = await board.json();
+          if (data.role !== 'admin' || data.room.id !== roomId) throw Error();
+          localStorage.setItem('concord_key', key);
+          button.onclick = null;
+          $('ownerConfirm').hidden = true;
+          $('remoteLogin').hidden = false;
+          if (await bootstrap(data)) showToast(t('Signed in as owner', '房主登录成功'));
+        } catch {
+          $('authError').textContent = t('Sign-in interrupted. Check your network and request a new link if needed.',
+            '登录中断，请检查网络。若链接已使用，请重新生成。');
+          button.disabled = false;
+        } finally { progress.textContent = ''; }
+      }
+
+      const pairInput = $('pairCode'), pairSubmit = $('pairSubmit'), pairProgress = $('pairProgress');
+      pairInput.oninput = () => {
+        if (pairSubmit.disabled) return;
+        $('authError').textContent = pairProgress.textContent = '';
+        pairInput.removeAttribute('aria-invalid');
+        pairInput.value = pairInput.value.normalize('NFKC').replace(/\s/g, '');
+        if (/^\d{6}$/.test(pairInput.value)) $('pairForm').requestSubmit();
+        else if (/\D/.test(pairInput.value) || pairInput.value.length > 6) {
+          $('authError').textContent = t('Use exactly six digits.', '请输入 6 位数字。');
+        }
+      };
       $('pairForm').addEventListener('submit', async (e) => {
         e.preventDefault();
-        const code = $('pairCode').value.trim();
+        if (pairSubmit.disabled) return;
+        const code = pairInput.value.trim();
+        const invalid = message => {
+          $('authError').textContent = message;
+          pairInput.setAttribute('aria-invalid', 'true');
+          pairInput.focus();
+          pairInput.select();
+        };
+        if (!/^\d{6}$/.test(code)) return invalid(t('Enter all six digits.', '请输入完整的 6 位数字。'));
+        pairSubmit.disabled = pairInput.readOnly = true;
+        $('authError').textContent = '';
+        pairProgress.textContent = t('Checking code…', '正在验证配对码…');
+        pairProgress.removeAttribute('data-ok');
+        let paired = false;
         try {
-          const res = await fetch('/local/redeem', { method: 'POST', headers: { Authorization: 'Pair ' + code } });
-          if (!res.ok) throw Error();
-          const { key } = await res.json();
-          localStorage.setItem('concord_local', key);
-          $('pairCode').value = '';
-          await bootstrap();
+          const res = await fetch('/local/redeem', { method: 'POST', headers: { Authorization: 'Pair ' + code },
+            signal: AbortSignal.timeout(10000) });
+          const data = await res.json();
+          if (res.status === 401) {
+            if (data.remaining > 0) return invalid(t('Incorrect code. Attempts left: ' + data.remaining,
+              '配对码不正确，还可尝试 ' + data.remaining + ' 次。'));
+            return invalid(data.remaining === 0
+              ? t('Too many attempts. Get a new code.', '尝试次数已用完，请重新获取配对码。')
+              : t('Code expired or used. Get a new code.', '配对码已过期或已使用，请重新获取。'));
+          }
+          if (!res.ok || !data.key) throw Error();
+          localStorage.setItem('concord_local', data.key);
+          paired = true;
+          pairInput.value = '';
+          pairProgress.setAttribute('data-ok', '');
+          pairProgress.textContent = t('Code accepted. Loading room…', '验证通过，正在加载房间…');
+          if (!await bootstrap()) throw Error();
+          showToast(t('Connected to ', '已连接到「') + state.board.room.name + t('', '」'));
         } catch {
-          $('authError').textContent = t('Code invalid or expired. Get a new code.', '配对码无效或已过期，请重新获取。');
+          $('authError').textContent = paired
+            ? t('Paired. Room unavailable. Refresh to retry without a new code.', '已配对，房间暂时无法加载。请刷新重试，无需重新输入。')
+            : t('Could not reach the local panel. Check that it is running.', '无法连接本机面板，请确认面板仍在运行。');
+        } finally {
+          pairProgress.textContent = '';
+          pairSubmit.disabled = pairInput.readOnly = false;
         }
       });
       $('pairBtn').onclick = async () => {
@@ -4939,6 +5116,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
       window.addEventListener('hashchange', () => {
         if (localOrigin && location.hash.startsWith('#local=')) bootstrap();
+        else if (!localOrigin && location.hash.startsWith('#owner=')) location.reload();
       });
       translate();
       bootstrap();

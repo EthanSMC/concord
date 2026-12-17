@@ -10,7 +10,7 @@ import { publicRepoUrl } from './repository.js';
 import { assignTask, assignedTask, updateTask } from './assignments.js';
 import { currentRelease } from './release.js';
 import { createConcordMcpServer, type McpAuthContext } from './mcp.js';
-import type { ChannelStore } from './store.js';
+import { ownerSessionSeconds, type ChannelStore } from './store.js';
 import type { DecisionStatus, Member, MessageKind, PresenceStatus, Room } from './types.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -98,15 +98,31 @@ function extractBearer(req: IncomingMessage): string | null {
 }
 
 type DashboardAuth =
-  | { role: 'admin'; room: Room }
+  | { role: 'admin'; room: Room; browserSession?: string }
   | { role: 'member'; room: Room; member: Member };
+
+function ownerCookie(roomId: string, secure: boolean) {
+  return (secure ? '__Host-' : '') + 'concord-owner-' + roomId;
+}
 
 function authenticateDashboard(
   store: ChannelStore,
   req: IncomingMessage,
-  url: URL
+  url: URL,
+  secure: boolean
 ): DashboardAuth | null {
-  const token = extractBearer(req) ?? (store.hosted ? null : url.searchParams.get('key')?.trim());
+  const bearer = extractBearer(req);
+  // The browser must explicitly select the cookie's room in a header.
+  // Never accept cookie-only requests or a selector in the query string.
+  const browser = bearer?.match(/^browser_(room_[a-f0-9]+)$/);
+  if (browser) {
+    const name = ownerCookie(browser[1], secure) + '=';
+    const session = req.headers.cookie?.split(/;\s*/).find(part => part.startsWith(name))?.slice(name.length);
+    if (!session || !store.hasOwnerSession(browser[1], session)) return null;
+    const room = store.getRoom(browser[1]);
+    return room ? { role: 'admin', room, browserSession: session } : null;
+  }
+  const token = bearer ?? (store.hosted ? null : url.searchParams.get('key')?.trim());
   if (!token) return null;
 
   const adminRoom = store.getRoomByAdminToken(token);
@@ -175,6 +191,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
   const host = options.host ?? '127.0.0.1';
   const port = options.port ?? 4310;
   const defaultPublicUrl = options.publicUrl?.replace(/\/+$/, '') || '';
+  const secure = defaultPublicUrl.startsWith('https://');
   const allowRequest = hostedLimiter();
   const activeSseResponses = new Set<ServerResponse>();
   const activeIntervals = new Set<NodeJS.Timeout>();
@@ -441,9 +458,28 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         return;
       }
 
+      // Link previews only load the ordinary page. Spend a ticket on explicit confirmation.
+      if (req.method === 'POST' && pathname === '/api/owner-login/redeem') {
+        if (origin !== expectedOrigin || req.headers['content-type']?.split(';')[0].trim() !== 'application/json') {
+          sendJson(res, 403, { error: 'Open the link in this browser.' });
+          return;
+        }
+        const body = await readJsonBody(req) as { ticket?: unknown } | undefined;
+        const login = typeof body?.ticket === 'string' && /^clogin_[\w-]+$/.test(body.ticket)
+          ? store.redeemOwnerLogin(body.ticket) : null;
+        if (!login) {
+          sendJson(res, 401, { error: 'Invalid or expired owner link.' });
+          return;
+        }
+        res.setHeader('Set-Cookie', ownerCookie(login.roomId, secure) + '=' + login.session +
+          '; Path=/; HttpOnly; SameSite=Strict; Max-Age=' + ownerSessionSeconds + (secure ? '; Secure' : ''));
+        sendJson(res, 200, { roomId: login.roomId });
+        return;
+      }
+
       // Hosted sign-up creates a fresh, unlisted room. Names never grant access.
       if (creating) {
-        const auth = authenticateDashboard(store, req, reqUrl);
+        const auth = authenticateDashboard(store, req, reqUrl, secure);
         const guest = store.hosted && !req.headers.authorization && !reqUrl.searchParams.has('key');
         if (!guest && auth?.role !== 'admin') {
           sendJson(res, auth ? 403 : 401, { error: 'Admin key required' });
@@ -460,12 +496,33 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
 
       // Authenticated Dashboard & Agent REST API
       if (pathname.startsWith('/api/')) {
-        const auth = authenticateDashboard(store, req, reqUrl);
+        const auth = authenticateDashboard(store, req, reqUrl, secure);
         if (!auth) {
           sendJson(res, 401, { error: 'Unauthorized: invalid or missing Concord key' });
           return;
         }
 
+        if (req.method === 'POST' && pathname === '/api/room/owner-login') {
+          const body = await readJsonBody(req) as { roomId?: unknown } | undefined;
+          if (auth.role !== 'admin' || auth.browserSession || body?.roomId !== auth.room.id ||
+              extractBearer(req) !== auth.room.adminToken) {
+            sendJson(res, 403, { error: 'Original room admin key required.' });
+            return;
+          }
+          sendJson(res, 201, store.issueOwnerLogin(auth.room.id));
+          return;
+        }
+        if (req.method === 'POST' && pathname === '/api/owner-login/logout') {
+          if (auth.role !== 'admin' || !auth.browserSession) {
+            sendJson(res, 403, { error: 'Browser login required.' });
+            return;
+          }
+          store.endOwnerSession(auth.browserSession);
+          res.setHeader('Set-Cookie', ownerCookie(auth.room.id, secure) +
+            '=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0' + (secure ? '; Secure' : ''));
+          sendJson(res, 200, { ok: true });
+          return;
+        }
         if (req.method === 'GET' && pathname === '/api/client-update') {
           try { sendJson(res, 200, clientUpdate()); }
           catch { sendJson(res, 503, { error: 'Signed client update unavailable.' }); }
@@ -709,18 +766,23 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           res.write(`: connected\n\n`);
           activeSseResponses.add(res);
 
+          const sessionEnded = () => auth.role === 'admin' && auth.browserSession &&
+            !store.hasOwnerSession(auth.room.id, auth.browserSession);
           // Presence is ephemeral. Do not advance the event cursor or wake other agents.
           const stopPresence = store.onListening(auth.room.id, (memberId, listening, listeningForMentions) => {
+            if (sessionEnded()) return res.end();
             if (!res.writableEnded) {
               res.write('data: ' + JSON.stringify({ type: 'listening', memberId, listening, listeningForMentions }) + '\n\n');
             }
           });
           const stopQueued = store.onQueued(auth.room.id, (messageId, memberId) => {
+            if (sessionEnded()) return res.end();
             if (!res.writableEnded) {
               res.write('data: ' + JSON.stringify({ type: 'queued', messageId, memberId }) + '\n\n');
             }
           });
           const unsubscribe = store.events.subscribe(auth.room.id, (ev) => {
+            if (sessionEnded()) return res.end();
             if (auth.role === 'member' && ev.type === 'member_revoked' && ev.payload.memberId === auth.member.id) {
               res.end();
               return;
@@ -731,6 +793,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           });
 
           const heartbeat = setInterval(() => {
+            if (sessionEnded()) return res.end();
             if (!res.writableEnded) {
               res.write(`: ping\n\n`);
             }
@@ -777,7 +840,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             repoUrl: body?.repoUrl === undefined ? undefined : publicRepoUrl(body.repoUrl),
             allowSelfRegister: body?.allowSelfRegister,
           });
-          sendJson(res, 200, { room: updated });
+          sendJson(res, 200, { room: auth.browserSession ? { ...updated, adminToken: undefined } : updated });
           return;
         }
 
@@ -788,7 +851,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             return;
           }
           const updated = store.rotateJoinToken(auth.room.id);
-          sendJson(res, 200, { room: updated });
+          sendJson(res, 200, { room: auth.browserSession ? { ...updated, adminToken: undefined } : updated });
           return;
         }
 

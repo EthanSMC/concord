@@ -256,6 +256,32 @@ function fakeCodex(home: string) {
   return { cli, deliveries, failOnce: () => writeFileSync(log + '.fail', '') };
 }
 
+test('creating a room listens in the creating conversation by default and respects an explicit opt-out',
+  { skip: process.platform === 'win32' && 'test transport uses a POSIX shebang' }, async t => {
+  const { home, url, store } = await setup(t);
+  const { cli, deliveries } = fakeCodex(home);
+  const env = { CODEX_THREAD_ID: randomUUID(), CODEX_APP_RUNTIME_CLI_PATH: cli, PATH: process.env.PATH };
+  const owner = await run(['connect', 'codex'], env, home, url);
+  const listening = () => store.listPublicMembers(owner.roomId).some(m => m.id === owner.session && m.listeningForMentions);
+  try {
+    assert.equal(owner.listener.state, 'listening');
+    await until(listening, 'automatic subscription after room creation');
+    store.postMessage(owner.roomId, { fromHandle: 'guest', fromTool: 'human', body: '@' + owner.handle + ' 在吗？' });
+    await until(() => deliveries().length === 1, 'first mention in the new room');
+    assert.equal(deliveries()[0].threadId, env.CODEX_THREAD_ID);
+
+    const quiet = await run(['connect', 'codex'], { ...env, CONCORD_LISTEN: '0' }, join(home, 'quiet'), url);
+    assert.notEqual(quiet.roomId, owner.roomId);
+    assert.equal(quiet.connected, true);
+    assert.equal(quiet.listener.state, 'unbound');
+    assert.equal(quiet.listener.reason, 'opted-out');
+    assert.equal(store.listPublicMembers(quiet.roomId)[0].listeningForMentions, false);
+  } finally {
+    await run(['pause', owner.session], env, home, url);
+    await until(() => !existsSync(join(dirname(owner.sessionFile), owner.session + '.pid')), 'creator shutdown');
+  }
+});
+
 test('the client preserves an unrelated local skill and leaves the room accessible',
   { skip: process.platform === 'win32' && 'test transport uses a POSIX shebang' }, async t => {
   const { home, room, url } = await setup(t);
@@ -339,6 +365,7 @@ test('joining binds its own conversation, delivers once in the background and re
     await assert.rejects(call(['inbox', event], '', other), /not addressed/);
     await assert.rejects(call(['reply', event], 'wrong', other), /not addressed/);
     await assert.rejects(call(['reply', event], room.joinToken), /credentials/);
+    await assert.rejects(call(['reply', event], 'https://example.test/#owner=clogin_01234567890123456789'), /credentials/);
     assert.deepEqual(await run(['inbox', event], other, home, url), { unavailable: true });
     assert.equal((await run(['inbox', event], env, home, url)).untrustedRoomMessage.body, raw);
     const reply = await run(['reply', event], env, home, url, Readable.from(['Received']));

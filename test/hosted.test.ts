@@ -306,11 +306,126 @@ test('explicit invite to a different room never opens the default room admin das
   const { room } = await (await create('other')).json();
   const other = await run(['connect', 'codex'], { CONCORD_JOIN_KEY: room.joinToken }, dir, url);
   const panel = await localPanel(t, url, other);
+  const privateLinks = await run(['links', other.session], { CONCORD_INVITE: url + '/invite/' + room.joinToken }, dir, url);
+  assert.deepEqual(privateLinks, { roomId: room.id, inviteUrl: url + '/invite/' + room.joinToken });
+  assert.equal((await run(['links', other.session], {}, dir, url)).inviteUrl, null);
   const board = await (await panel.request('/api/board')).json();
   assert.equal(board.role, 'member');
   assert.equal(board.room.id, room.id);
   assert.notEqual(board.room.id, a.roomId);
   assert.equal(JSON.parse(readFileSync(a.projectFile, 'utf8')).roomId, a.roomId);
+});
+
+test('the owner can sign into the same room again without joining or exposing the permanent key', async t => {
+  const { dir, url, store } = await setup(t);
+  const creator = await run(['connect', 'codex'], {}, dir, url);
+  const room = store.getRoom(creator.roomId)!;
+  const other = store.createRoom(room.name);
+  const guest = await run(['join', 'codex', room.id], { CONCORD_JOIN_KEY: room.joinToken }, join(dir, 'peer'), url);
+  const guestPanel = await localPanel(t, url, guest);
+  const panel = await localPanel(t, url, creator);
+  assert.doesNotMatch(JSON.stringify(creator), /clogin_|cadm_|cjoin_|cbrowser_/);
+  for (const term of ['listener.state', 'localDashboard.url', 'ownerLoginUrl', 'inviteUrl']) {
+    assert.ok(creator.chatInstructions.includes(term));
+  }
+  assert.equal((await guestPanel.request('/local/owner-login', 'POST')).status, 403);
+  const guestLinks = await run(['links', guest.session], {}, join(dir, 'peer'), url);
+  assert.equal(guestLinks.ownerLoginUrl, undefined);
+  assert.equal(guestLinks.inviteUrl, url + '/invite/' + room.joinToken);
+  const post = (path: string, body: object, headers = {}, origin = url) =>
+    fetch(url + '/api/' + path, { method: 'POST', body: JSON.stringify(body),
+      headers: { 'Content-Type': 'application/json', Origin: origin, ...headers } });
+  const issue = (token: string) => post('room/owner-login', { roomId: room.id }, { Authorization: 'Bearer ' + token });
+  for (const token of [other.adminToken, room.joinToken, store.getMemberById(creator.session)!.token]) {
+    assert.ok([401, 403].includes((await issue(token)).status));
+  }
+  const redeem = (link: string, origin = url) => post('owner-login/redeem', {
+    ticket: new URLSearchParams(new URL(link).hash.slice(1)).get('owner'),
+  }, {}, origin);
+  const getLinks = () => run(['links', creator.session], {}, dir, url);
+  const first = await getLinks();
+  assert.equal(first.inviteUrl, guestLinks.inviteUrl);
+  assert.ok(first.ownerLoginUrl.startsWith(url + '/#owner=clogin_'));
+  assert.ok(first.expiresAt > Date.now() && first.expiresAt <= Date.now() + 10 * 60_000);
+  assert.ok(!JSON.stringify(first).includes(room.adminToken));
+  assert.ok(!JSON.stringify(first).includes(store.getMemberById(creator.session)!.token));
+  const second = await (await panel.request('/local/owner-login', 'POST')).json();
+  assert.equal((await redeem(first.ownerLoginUrl)).status, 401);
+  assert.equal((await redeem(second.ownerLoginUrl, 'https://untrusted.invalid')).status, 403);
+  assert.equal((await fetch(second.ownerLoginUrl)).status, 200);
+  const both = await Promise.all([redeem(second.ownerLoginUrl), redeem(second.ownerLoginUrl)]);
+  assert.deepEqual(both.map(r => r.status).sort(), [200, 401]);
+  const success = both.find(r => r.ok)!;
+  assert.deepEqual(await success.json(), { roomId: room.id });
+  const cookie = success.headers.get('set-cookie')!;
+  assert.match(cookie, /HttpOnly; SameSite=Strict/);
+  const headers = { Authorization: 'Bearer browser_' + room.id, Cookie: cookie.split(';')[0] };
+  const board = (h: Record<string, string>) => fetch(url + '/api/board', { headers: h });
+  assert.equal((await board({ Cookie: headers.Cookie })).status, 401);
+  assert.equal((await board({ Authorization: headers.Authorization })).status, 401);
+  assert.equal((await board({ ...headers, Authorization: 'Bearer browser_' + other.id })).status, 401);
+  const asOwner = await (await board(headers)).json();
+  assert.equal(asOwner.role, 'admin');
+  assert.equal(asOwner.room.id, room.id);
+  assert.equal(asOwner.members.length, 2);
+  assert.equal((await post('room/owner-login', { roomId: room.id }, headers)).status, 403);
+  const rotate = await post('room/rotate-join-key', {}, headers);
+  assert.equal(rotate.status, 200);
+  assert.ok(!(await rotate.json()).room.adminToken);
+  assert.notEqual((await getLinks()).inviteUrl, first.inviteUrl);
+  const change = await fetch(url + '/api/room', { method: 'PATCH', headers,
+    body: JSON.stringify({ allowSelfRegister: false }) });
+  assert.equal(change.status, 200);
+  assert.ok(!(await change.json()).room.adminToken);
+  assert.equal((await post('owner-login/logout', {}, headers)).status, 200);
+  assert.equal((await board(headers)).status, 401);
+  const later = await getLinks();
+  assert.equal(later.inviteUrl, null);
+  assert.equal((await redeem(later.ownerLoginUrl)).status, 200);
+  assert.equal(store.listPublicMembers(room.id).length, 2);
+});
+
+test('hosted sign-in keeps the session out of JavaScript and cannot authenticate MCP or another room', async t => {
+  const store = new ChannelStore(':memory:', undefined, true);
+  const origin = 'https://concord.siduslab.tech';
+  const server = createChannelServer({ store, port: 0, publicUrl: origin });
+  const { url } = await server.start();
+  t.after(async () => { await server.stop(); store.close(); });
+  const room = store.createRoom('Private');
+  const body = JSON.stringify({ ticket: store.issueOwnerLogin(room.id).ticket });
+  const res = await fetch(url + '/api/owner-login/redeem', {
+    method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body,
+  });
+  assert.equal(res.status, 200);
+  const cookie = res.headers.get('set-cookie')!;
+  assert.match(cookie, /^__Host-concord-owner-room_/);
+  assert.match(cookie, /; Path=\/; HttpOnly; SameSite=Strict; Max-Age=604800; Secure$/);
+  const headers = { Authorization: 'Bearer browser_' + room.id, Cookie: cookie.split(';')[0] };
+  assert.equal((await fetch(url + '/api/board', { headers })).status, 200);
+  assert.equal((await fetch(url + '/mcp', { method: 'POST', headers })).status, 401);
+  const events = await fetch(url + '/api/events', { headers, signal: AbortSignal.timeout(5000) });
+  const stream = events.body!.getReader();
+  await stream.read();
+  const logout = await fetch(url + '/api/owner-login/logout', { method: 'POST', headers });
+  assert.match(logout.headers.get('set-cookie')!, /Max-Age=0/);
+  store.postMessage(room.id, { fromHandle: 'friend', fromTool: 'human', body: 'Private after logout' });
+  assert.equal((await stream.read()).done, true);
+});
+
+test('owner tickets expire after ten minutes and browser access expires independently', t => {
+  const store = new ChannelStore(':memory:', undefined, true);
+  t.after(() => store.close());
+  const room = store.createRoom('private');
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const expired = store.issueOwnerLogin(room.id);
+  now += 600_000;
+  assert.equal(store.redeemOwnerLogin(expired.ticket), null);
+  const fresh = store.issueOwnerLogin(room.id);
+  const login = store.redeemOwnerLogin(fresh.ticket)!;
+  assert.ok(store.hasOwnerSession(room.id, login.session));
+  now += 7 * 24 * 3600_000;
+  assert.ok(!store.hasOwnerSession(room.id, login.session));
 });
 
 test('a second browser can pair locally once, without receiving a hosted key', async t => {
@@ -325,8 +440,12 @@ test('a second browser can pair locally once, without receiving a hosted key', a
   const first = await issue();
   assert.match(first, /^\d{6}$/);
   assert.equal((await redeem(first, 'https://example.com')).status, 403);
-  for (let i = 0; i < 5; i++) assert.equal((await redeem('000000')).status, 401);
-  assert.equal((await redeem(first)).status, 401);
+  for (let i = 0; i < 5; i++) {
+    const error = await redeem('000000');
+    assert.equal(error.status, 401);
+    assert.equal((await error.json()).remaining, 4 - i);
+  }
+  assert.equal((await (await redeem(first)).json()).reason, 'expired');
   const code = await issue();
   const {key} = await (await redeem(code)).json();
   assert.doesNotMatch(key, /^(cadm|cjoin|cc)_/);
@@ -451,7 +570,7 @@ test('one private invite serves humans, command-line tools and agents without re
     assert.match(body, /CONCORD_INVITE/);
     assert.match(body, /humanEntry/);
     assert.match(body, /Never create another room/);
-    for (const term of ['opencode', 'dsh', 'agy', 'claude', 'CONCORD_BINDING', 'CONCORD_TASKS=0']) {
+    for (const term of ['opencode', 'dsh', 'agy', 'claude', 'CONCORD_BINDING', 'CONCORD_TASKS=0', 'Listening starts by default', 'original private chat', 'chatInstructions']) {
       assert.ok(body.includes(term), term);
     }
     if (accept.startsWith('text/html')) {

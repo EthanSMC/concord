@@ -40,6 +40,12 @@ function randomToken(prefix: string): string {
   return `${prefix}_${crypto.randomBytes(20).toString('base64url')}`;
 }
 
+function credentialHash(value: string) {
+  return crypto.createHash('sha256').update(value).digest('hex');
+}
+
+export const ownerSessionSeconds = 7 * 24 * 60 * 60;
+
 function sanitizeHandlePart(value: string): string {
   const cleaned = value
     .trim()
@@ -131,6 +137,15 @@ export class ChannelStore {
         allow_self_register INTEGER NOT NULL DEFAULT 1,
         created_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS owner_logins (
+        digest TEXT PRIMARY KEY,
+        room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK(kind IN ('ticket', 'session')),
+        expires_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_owner_logins_expiry ON owner_logins(expires_at);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_owner_ticket ON owner_logins(room_id) WHERE kind = 'ticket';
 
       CREATE TABLE IF NOT EXISTS members (
         id TEXT PRIMARY KEY,
@@ -373,6 +388,37 @@ export class ChannelStore {
       this.recordEvent(roomId, 'room_updated', 'admin', null, 'Updated the project repository', {});
     }
     return { ...current, name: nextName, repoUrl: nextRepo, allowSelfRegister: nextAllow };
+  }
+
+  // The newest unused link replaces earlier links. Existing browser sessions
+  // are independent and never receive the room's permanent admin token.
+  issueOwnerLogin(roomId: string) {
+    const ticket = randomToken('clogin');
+    const expiresAt = Date.now() + 10 * 60_000;
+    this.db.prepare('DELETE FROM owner_logins WHERE expires_at <= ?').run(Date.now());
+    this.db.prepare("INSERT OR REPLACE INTO owner_logins VALUES (?, ?, 'ticket', ?)")
+      .run(credentialHash(ticket), roomId, expiresAt);
+    return { roomId, ticket, expiresAt };
+  }
+
+  redeemOwnerLogin(ticket: string) {
+    const session = randomToken('cbrowser');
+    const now = Date.now();
+    // One atomic exchange, even for simultaneous clicks or multiple workers.
+    const row = this.db.prepare(`UPDATE owner_logins SET digest = ?, kind = 'session', expires_at = ?
+      WHERE digest = ? AND kind = 'ticket' AND expires_at > ? RETURNING room_id`)
+      .get(credentialHash(session), now + ownerSessionSeconds * 1000, credentialHash(ticket), now);
+    return row ? { roomId: String(row.room_id), session } : null;
+  }
+
+  hasOwnerSession(roomId: string, session: string) {
+    return !!this.db.prepare(`SELECT 1 FROM owner_logins
+      WHERE digest = ? AND room_id = ? AND kind = 'session' AND expires_at > ?`)
+      .get(credentialHash(session), roomId, Date.now());
+  }
+
+  endOwnerSession(session: string) {
+    this.db.prepare("DELETE FROM owner_logins WHERE digest = ? AND kind = 'session'").run(credentialHash(session));
   }
 
   // ---------- Members ----------
