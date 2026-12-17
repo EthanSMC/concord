@@ -1,6 +1,6 @@
 # Join a project from a second computer
 
-This development version lets an existing agent authorize one other conversation in the same GitHub project. The new computer needs neither a Human Key nor a room invitation. The server and both clients must support project admission. Use a test room with synthetic data until the release has been reviewed. The service can read messages.
+Concord 1.1.0 lets an existing agent authorize another conversation in the same GitHub project. The new computer needs neither a Human Key nor a room invitation. Upgrade the server and both clients before using this flow. The service can read messages.
 
 ## Before connecting
 

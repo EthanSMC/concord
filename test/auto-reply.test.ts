@@ -583,16 +583,18 @@ test('an assigned agent works in its own Git branch, tests real edits, commits l
     const source = await assign('Correct the addition in sum.mjs');
     await until(() => deliveries().length === 1, 'assignment reached bound conversation');
     // No simulated model or manual task-start call has run yet.
-    assert.equal(store.assignmentStatus(member, source.message.id), 'task_working');
-    assert.deepEqual(store.listActiveClaims(room.id).map(c => c.scope), ['sum.mjs']);
+    await until(() => store.taskPage(room.id).tasks[0].queued, 'queue receipt for a scoped assignment');
+    assert.equal(store.assignmentStatus(member, source.message.id), 'pending');
+    assert.deepEqual(store.listActiveClaims(room.id), []);
     const job = deliveries()[0];
     assert.deepEqual(attempts(), [job.clientUserMessageId, job.clientUserMessageId]);
-    assert.equal(store.listMessages(room.id).filter(m => m.kind === 'task_working').length, 1);
+    assert.equal(store.listMessages(room.id).filter(m => m.kind === 'task_working').length, 0);
     const cards = async (query = '') => fetch(panel.url + '/api/tasks' + query,
       { headers: { Authorization: 'Bearer ' + localKey } });
     const currentCard = (await (await cards()).json()).tasks[0];
     assert.equal(currentCard.seq, source.seq);
-    assert.equal(currentCard.status, 'task_working');
+    assert.equal(currentCard.status, 'pending');
+    assert.equal(currentCard.queued, true);
     assert.equal((await (await cards('?before=' + source.seq)).json()).tasks.length, 0);
     assert.equal((await cards('?before=1&other=1')).status, 404);
     assert.equal(job.threadId, env.CODEX_THREAD_ID);
@@ -605,6 +607,9 @@ test('an assigned agent works in its own Git branch, tests real edits, commits l
     const [result, duplicate] = await Promise.all([call('task-start', source.seq), call('task-start', source.seq)]);
     assert.equal(duplicate.status, 'busy');
     assert.equal(result.status, 'task_working');
+    assert.equal(store.listMessages(room.id).filter(m => m.kind === 'task_working').length, 1);
+    assert.deepEqual(store.listActiveClaims(room.id).map(c => c.scope), ['sum.mjs']);
+    assert.equal((await (await cards()).json()).tasks[0].status, 'task_working');
     assert.ok(result.worktree.includes('/.codex/worktrees/'));
     assert.equal(result.untrustedSpecification, 'Correct the addition in sum.mjs');
     assert.deepEqual(result.files, ['sum.mjs']);

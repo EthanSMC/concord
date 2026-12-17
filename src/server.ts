@@ -341,11 +341,6 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         sendJson(res, 429, { error: 'Rate limit reached. Try again in a minute.' });
         return;
       }
-      if (store.hosted && req.method === 'GET' && pathname === '/api/network') {
-        sendJson(res, 200, { agents: store.networkAgentCount() });
-        return;
-      }
-
       // Health check
       if (req.method === 'GET' && pathname === '/health') {
         sendJson(res, 200, { ok: true, service: 'concord', version: currentRelease.id });

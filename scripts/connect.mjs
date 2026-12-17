@@ -1012,7 +1012,7 @@ export async function listenSession(dir, id, failedVersion) {
                 if (!current() || signal.aborted) break;
                 if (queued) {
                   update({ cursor: event.seq, lastQueued: event.seq, state: queued.state });
-                  if (queued.needsFiles) await api(path, session.accessKey, { action: 'queued' }).catch(() => {});
+                  await api(path, session.accessKey, { action: 'queued' }).catch(() => {});
                 }
               }
             }
@@ -1259,30 +1259,28 @@ async function nativeTask(dir, id, seq, binding, signal) {
   }
 }
 
-// A chat notification alone can sit in the Codex queue indefinitely. Prepare
-// an explicit scope before delivery. A goal alone needs Codex to select its
-// files, so it remains pending until the verified task-scope call succeeds.
+// A busy conversation may hold a queued entry for a long time. Validate
+// delivery here, then acquire claims only when its handler starts execution.
 async function dispatchCodexTask(dir, id, seq, binding, handler, signal) {
   const home = resolve(dir, '../../..');
   const ref = saveReference(dir, binding.threadId, id, seq, true);
   const file = join(referenceDir(home, binding.threadId), ref + '.json');
   const step = (action, reason) => workOnTask(action, ref, reason, binding.threadId, home, binding.base);
-  // The same client message ID and worktree survive a lost response or retry.
+  // The same client message ID survives a lost response or retry.
   // An accepted queue entry is never submitted a second time on resume errors.
   for (let attempt = 0; attempt < 3; attempt++) {
     if (signal.aborted) return;
-    const job = await step('task-start');
+    const job = await step('task-check');
     if (job.status === 'busy') throw new Error('Task is busy.');
-    if (signal.aborted || !['task_working', 'choose_files'].includes(job.status)) return;
-    const needsFiles = job.status === 'choose_files';
+    if (signal.aborted || !['task_working', 'pending'].includes(job.status)) return;
     const title = 'Concord · 指派任务 · #' + ref + '\n' +
       '立即使用随附的 concord-task 技能核验此编号并执行任务。' +
-      (needsFiles ? '先选择并认领所需文件。' : '复用已准备的任务工作区。') +
+      (job.needsFiles ? '先选择并认领所需文件。' : '核验后认领指定文件，在独立工作区执行。') +
       '完成后报告测试和本地提交，无法执行时报告阻塞原因。';
     const { submission } = read(file);
     try {
       const state = await submitMention(binding.threadId, title, handler, taskSkillName, submission);
-      return { state, needsFiles };
+      return { state };
     } catch {
       if (signal.aborted) return;
       if (attempt < 2) await delay(1000 * (attempt + 1), undefined, { signal });
@@ -1338,6 +1336,10 @@ async function processTask(action, ref, reason, origin, home, base, file) {
   if (binding.tasksEnabled === false) return block('disabled');
   if (!validCheckout(dir, binding, task)) return block('repository');
   let files = task.message.relatedScopes;
+  if (action === 'task-check') {
+    if (!task.needsFiles && !safeFiles(binding.checkout, files)) return block('scope');
+    return { status: task.status, needsFiles: task.needsFiles };
+  }
   if (task.needsFiles) {
     if (action === 'task-start') {
       try {

@@ -609,14 +609,6 @@ export class ChannelStore {
     return { member: this.getMemberById(member.id)!, created: true };
   }
 
-  // Agent registrations belong to a room. Handles are not network-wide IDs.
-  networkAgentCount(): number {
-    this.admission.expire();
-    return Number(this.db.prepare(
-      "SELECT COUNT(*) AS n FROM members WHERE agent_tool <> 'human' AND revoked_at IS NULL"
-    ).get()!.n);
-  }
-
   listMembersWithTokens(roomId: string): Member[] {
     this.admission.expire();
     const rows = this.db
