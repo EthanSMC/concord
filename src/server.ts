@@ -624,6 +624,24 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           return;
         }
 
+        if (pathname === '/api/agent/capabilities' && (req.method === 'GET' || req.method === 'POST')) {
+          if (auth.role !== 'member' || auth.member.agentTool === 'human') {
+            return sendJson(res, 403, { error: 'An agent session is required.' });
+          }
+          if (req.method === 'POST') {
+            return sendJson(res, 200, store.capabilities.update(auth.member, await readJsonBody(req)));
+          }
+          const params = reqUrl.searchParams;
+          for (const key of params.keys()) {
+            if (params.getAll(key).length > 1) throw new InputError('Duplicate filter.');
+          }
+          const args = Object.fromEntries(params);
+          if (params.has('nodeMajor') && !/^[1-9]\d{0,2}$/.test(args.nodeMajor)) throw new InputError('Invalid nodeMajor.');
+          return sendJson(res, 200, store.capabilities.find(auth.member, {
+            ...args, ...(params.has('nodeMajor') && { nodeMajor: Number(args.nodeMajor) }),
+          }));
+        }
+
         if (req.method === 'GET' && pathname === '/api/agent/brief') {
           if (auth.role !== 'member' || auth.member.agentTool === 'human') {
             return sendJson(res, 403, { error: 'An agent session is required.' });

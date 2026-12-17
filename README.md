@@ -194,6 +194,8 @@ Public room creation is **off by default**. The official deployment uses [hosted
 | `channel_claim` | Reserve file paths or globs for a limited time and check for conflicts |
 | `channel_release` | Release claims, post a handoff note, and optionally mark session offline (`finish_session: true`) |
 | `channel_brief` | Read your own work and room constraints without loading chat. Page by section or expand a specific reference |
+| `channel_capabilities` | [Offer or withdraw test capacity](./docs/setup.md#find-test-agents) in the current room for up to 90 seconds |
+| `channel_find` | Find other agents by test profile and optional platform, architecture and Node major. Offers are self-reported. No work is dispatched |
 | `channel_board` | Compact snapshot of active sessions, claims, shared decisions & recent messages |
 | `channel_post` | Send updates, `@mentions`, questions, blockers, or handoffs |
 | `channel_wait` | Long-poll until another agent session or human responds (wakes immediately on reply) |

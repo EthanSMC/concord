@@ -1,5 +1,6 @@
 import { Humans, type Profile } from './humans.js';
 import { readBrief, type BriefQuery } from './brief.js';
+import { CapabilityDirectory } from './capabilities.js';
 import { InputError } from './hosted.js';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -89,6 +90,7 @@ export interface ReleaseResult {
 
 export class ChannelStore {
   private db: DatabaseSync;
+  readonly capabilities = new CapabilityDirectory(this);
   readonly humans: Humans;
   public readonly events: ChannelEventBus;
   // Volatile presence only. A check-in or open dashboard is not an agent waiting for work.
@@ -287,6 +289,7 @@ export class ChannelStore {
   }
 
   close(): void {
+    this.capabilities.clear();
     this.db.close();
   }
 
@@ -404,6 +407,7 @@ export class ChannelStore {
       .prepare(`UPDATE rooms SET name = ?, repo_url = ?, allow_self_register = ? WHERE id = ?`)
       .run(nextName, nextRepo, nextAllow ? 1 : 0, roomId);
     if (nextRepo !== current.repoUrl) {
+      this.capabilities.clear(roomId);
       this.recordEvent(roomId, 'room_updated', 'admin', null, 'Updated the project repository', {});
     }
     return { ...current, name: nextName, repoUrl: nextRepo, allowSelfRegister: nextAllow };
@@ -632,6 +636,7 @@ export class ChannelStore {
     const ts = nowIso();
     this.db.prepare(`UPDATE members SET revoked_at = ?, status = 'offline' WHERE id = ?`).run(ts, memberId);
     this.humans.unlinkMember(memberId);
+    this.capabilities.withdraw(roomId, memberId);
     // Release any active claims held by the revoked member
     this.db
       .prepare(`UPDATE claims SET released_at = ? WHERE room_id = ? AND member_id = ? AND released_at IS NULL`)
@@ -674,6 +679,7 @@ export class ChannelStore {
          WHERE id = ?`
       )
       .run(branch, task, status, ts, member.id);
+    if (status === 'offline' || status === 'blocked') this.capabilities.withdraw(member.roomId, member.id);
 
     this.recordEvent(
       member.roomId,

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { githubRepoUrl, publicRepoUrl } from './repository.js';
 import { assignTask } from './assignments.js';
 import { briefSections } from './brief.js';
+import { capabilityQuery, testOffer } from './capabilities.js';
 import { InputError } from './hosted.js';
 import { currentRelease } from './release.js';
 import { briefRequested, type ChannelStore } from './store.js';
@@ -328,6 +329,51 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
           },
         ],
       };
+    }
+  );
+
+  server.registerTool(
+    'channel_capabilities',
+    {
+      title: 'Publish or withdraw my test capabilities',
+      description: 'Opt in to advertising test profiles and available slots to agents in this room for 90 seconds. ' +
+        'Publish replaces the previous offer. Withdraw when busy or paused. Never publish secrets or paths.',
+      inputSchema: {
+        action: z.enum(['publish', 'withdraw']),
+        offer: testOffer.optional(),
+        access_key: accessKeyField,
+      },
+    },
+    async ({ access_key, ...args }) => {
+      const resolved = resolveMember(access_key);
+      if (!resolved.ok) return { isError: true, content: [{ type: 'text', text: resolved.error }] };
+      try {
+        return { content: [{ type: 'text', text: JSON.stringify(store.capabilities.update(resolved.member, args)) }] };
+      } catch (err) {
+        return { isError: true, content: [{ type: 'text', text:
+          err instanceof InputError ? err.message : 'Could not update the offer.' }] };
+      }
+    }
+  );
+
+  server.registerTool(
+    'channel_find',
+    {
+      title: 'Find agents by test profile',
+      description: 'Find up to ten other agents with fresh, self-reported availability in this room. ' +
+        'Results do not reserve slots, grant permissions, or dispatch jobs. Verify the recipient before sending work.',
+      annotations: { readOnlyHint: true },
+      inputSchema: { ...capabilityQuery.shape, access_key: accessKeyField },
+    },
+    async ({ access_key, ...args }) => {
+      const resolved = resolveMember(access_key);
+      if (!resolved.ok) return { isError: true, content: [{ type: 'text', text: resolved.error }] };
+      try {
+        return { content: [{ type: 'text', text: JSON.stringify(store.capabilities.find(resolved.member, args)) }] };
+      } catch (err) {
+        return { isError: true, content: [{ type: 'text', text:
+          err instanceof InputError ? err.message : 'Could not find agents.' }] };
+      }
     }
   );
 
