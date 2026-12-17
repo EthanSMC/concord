@@ -81,6 +81,28 @@ export function installAdmissionSchema(db: DatabaseSync) {
     CREATE INDEX IF NOT EXISTS admission_cloud_queue ON admission_cloud(route_id,requested_at);
     CREATE INDEX IF NOT EXISTS admission_cloud_expiry ON admission_cloud(requested_at)
       WHERE endorsement_json IS NULL AND declined_at IS NULL;
+    -- A pre-existing pinned route stays private unless its room explicitly
+    -- opts into repository discovery. A repository can have many owners.
+    CREATE TABLE IF NOT EXISTS admission_bindings (
+      route_id TEXT PRIMARY KEY REFERENCES admission_routes(id),
+      fingerprint TEXT NOT NULL UNIQUE,
+      enabled_at INTEGER NOT NULL,
+      disabled_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS admission_project_lookup ON admission_routes(project,service);
+    CREATE TABLE IF NOT EXISTS admission_confirmations (
+      entry_id TEXT PRIMARY KEY REFERENCES admission_cloud(entry_id) ON DELETE CASCADE,
+      fingerprint TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS admission_setups (
+      ticket_digest TEXT PRIMARY KEY,
+      person_id TEXT NOT NULL,
+      intent_digest TEXT NOT NULL,
+      room_id TEXT UNIQUE NOT NULL REFERENCES rooms(id),
+      member_id TEXT UNIQUE NOT NULL REFERENCES members(id),
+      joined_seq INTEGER NOT NULL,
+      created_at INTEGER NOT NULL
+    );
 
     -- Invalidate even across processes, restarts and a change back to the
     -- previous repository. Pausing admissions only closes outstanding entries.
@@ -89,6 +111,12 @@ export function installAdmissionSchema(db: DatabaseSync) {
     BEGIN
       UPDATE admission_grants SET revoked_at=unixepoch()*1000
         WHERE room_id=NEW.id AND revoked_at IS NULL;
+    END;
+    CREATE TRIGGER IF NOT EXISTS admission_binding_relinked AFTER UPDATE OF repo_url ON rooms
+    WHEN NEW.repo_url IS NOT OLD.repo_url
+    BEGIN
+      UPDATE admission_bindings SET disabled_at=unixepoch()*1000 WHERE disabled_at IS NULL
+        AND route_id IN (SELECT id FROM admission_routes WHERE room_id=NEW.id);
     END;
     CREATE TRIGGER IF NOT EXISTS admission_paused AFTER UPDATE OF allow_self_register ON rooms
     WHEN NEW.allow_self_register=0 AND OLD.allow_self_register=1

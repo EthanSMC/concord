@@ -21,7 +21,7 @@ test('the standalone client starts from a linked directory and reports missing e
   const link = join(root, 'installed');
   symlinkSync(fileURLToPath(new URL('../scripts/', import.meta.url)), link,
     process.platform === 'win32' ? 'junction' : 'dir');
-  const reply = execFileSync(process.execPath, [join(link, 'connect.mjs'), 'discover', 'codex', '--wait', '0'], {
+  const reply = execFileSync(process.execPath, [join(link, 'connect.mjs'), 'discover', 'codex', '--sftp-only', '--wait', '0'], {
     cwd: machineB.cwd, encoding: 'utf8',
     env: { ...process.env, ...machineB.env, HOME: machineB.home, USERPROFILE: machineB.home },
   });
@@ -341,7 +341,11 @@ test('normal connect discovers a signed entry, never reads a Human Key and resum
   process.chdir(fresh.cwd);
   try {
     const initial = await client(['connect', 'codex'], fresh.env, fresh.home, base);
-    assert.equal(initial.needsHumanCredential, true);
+    assert.equal(initial.state, 'project_choice');
+    assert.equal(initial.connected, false);
+    assert.equal(initial.sent, false);
+    assert.equal(initial.needsHumanCredential, undefined);
+    assert.equal((await client(['connect', 'codex', '--private'], fresh.env, fresh.home, base)).needsHumanCredential, true);
     const delivery = await host(['--grant-hours', '1', '--history-max', 'partial', '--history', 'recent:2']);
     const path = join(fresh.home, drop, delivery.entryId + '.json');
     const entry = load(path);

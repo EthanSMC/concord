@@ -333,7 +333,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         res.end();
         return;
       }
-      const creating = req.method === 'POST' && pathname === '/api/rooms';
+      const creating = req.method === 'POST' && (pathname === '/api/rooms' || pathname === '/api/agent-access/createproject');
       if (store.hosted && pathname !== '/health' && (!allowRequest(req, creating) ||
           (pathname === '/api/agent-access/cloudapply' && req.method === 'POST' && !allowCloudAdmission(req, true)) ||
           (pathname === '/api/human/create' && req.method === 'POST' && !allowSignup(req, true)))) {

@@ -423,7 +423,8 @@ function boundSession(dir, base, roomId, conversation) {
   for (const name of readdirSync(dir)) {
     const match = name.match(/^(mem_[a-f0-9]+)\.json$/);
     if (!match) continue;
-    const stored = maybeRead(filesFor(dir, match[1]).config) || maybeRead(join(dir, name))?.pendingBinding;
+    const session = maybeRead(join(dir, name));
+    const stored = maybeRead(filesFor(dir, match[1]).config) || session?.pendingBinding || session?.admissionBinding;
     if (stored?.base === base && stored.roomId === roomId && stored.threadId === conversation.threadId &&
         (stored.adapter || 'codex') === conversation.adapter) return match[1];
   }
@@ -484,11 +485,14 @@ export async function startListener(dir, id, base, env, initial) {
   const sessionFile = join(dir, id + '.json');
   const session = read(sessionFile);
   const { roomId, pendingBinding } = session;
+  const original = session.admissionBinding;
   const active = maybeRead(config);
   if (!active && !initial) return listenerStatus(dir, id);
   const adapter = active ? active.adapter || 'codex' : initial.adapter;
   const thread = active?.threadId || initial?.threadId;
   if (!Object.hasOwn(adapters, adapter) || typeof thread !== 'string' || !adapters[adapter].valid(thread) ||
+      (original && (thread !== original.threadId || adapter !== original.adapter ||
+        original.roomId !== roomId || original.base !== base)) ||
       (active && (active.roomId !== roomId || active.base !== base)) ||
       (!active && pendingBinding && (thread !== pendingBinding.threadId || adapter !== pendingBinding.adapter ||
         pendingBinding.base !== base || pendingBinding.roomId !== roomId)) ||
@@ -507,10 +511,8 @@ export async function startListener(dir, id, base, env, initial) {
   // local panel can pass in a path for the listener to execute against.
   let checkout = active?.checkout;
   if ((!checkout || !existsSync(checkout)) && initial && projectId() === basename(dir)) {
-    try {
-      checkout = realpathSync(execFileSync('git', ['rev-parse', '--show-toplevel'],
-        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim());
-    } catch { /* Conversation-only projects can still receive mentions. */ }
+    const root = readProjectGit(process.cwd(), ['rev-parse', '--show-toplevel']);
+    if (root) checkout = realpathSync(root);
   }
   // Early mention-only listeners did not persist the handle or checkout.
   // Repair only a verified reconnect to this same conversation and project.
@@ -1938,11 +1940,12 @@ async function postAccess(base, action, body, token) {
   } catch { throw new AccessError('delivery_unknown'); }
   if (result.status >= 500) throw new AccessError('delivery_unknown');
   if (result.status === 429) throw new AccessError('retry_later');
-  if (result.status === 404) throw new AccessError('service_upgrade_required');
+  if (result.status === 404 && data?.error !== 'not_bound') throw new AccessError('service_upgrade_required');
   const codes = ['clock_skew', 'revoked', 'expired', 'closed', 'ambiguous', 'already_delegated',
     'sponsor_paused', 'private_text', 'replayed', 'invalid_expiry', 'conflict',
     'history_not_permitted', 'history_not_available', 'declined', 'identity_required',
-    'project_key_mismatch', 'route_changed', 'handover_required', 'not_cloud_sponsor'];
+    'project_key_mismatch', 'route_changed', 'handover_required', 'not_cloud_sponsor',
+    'not_bound', 'project_mismatch', 'setup_conflict', 'recovery_expired', 'project_verification_required'];
   checkAccess(result.ok, codes.includes(data?.error) ? data.error : 'denied');
   return data;
 }
@@ -1986,7 +1989,7 @@ function sponsorIdentity(ctx, memberId) {
   checkAccess(accessIds.member.test(memberId), 'member_required');
   const dir = join(ctx.home, '.concord', 'hosted', ctx.checkout);
   const session = readAccess(join(dir, memberId + '.json'));
-  const binding = readAccess(join(dir, memberId + '.listener.json')) || session?.pendingBinding;
+  const binding = session?.admissionBinding || readAccess(join(dir, memberId + '.listener.json')) || session?.pendingBinding;
   checkAccess(session && binding && binding.base === ctx.base && binding.roomId === session.roomId &&
     accessIds.room.test(session.roomId) && /^cc_[\w-]+$/.test(session.accessKey) &&
     accessConversation(binding.adapter || 'codex', ctx.env) === binding.threadId, 'sponsor_session_required');
@@ -2106,6 +2109,163 @@ function verifiedDelegation(ctx, route, endorsement) {
   return c;
 }
 
+// A project binding is a way to ask, never proof of repository ownership.
+// Pin service + canonical project + stable route + root, not a temporary
+// sponsor or a room name. Nothing is read from GitHub to compute this.
+function projectFingerprint(ctx, route) {
+  return accessDigest('project-binding', { service: ctx.base, project: ctx.project,
+    routeId: route.routeId, projectKey: route.projectKey });
+}
+function checkedOrigin(ctx, repo) {
+  checkAccess(typeof repo === 'string' && /^[a-z0-9-]+\/[a-z0-9_.-]+$/i.test(repo), 'repo_required');
+  const origin = githubRepoUrl('https://github.com/' + repo)?.toLowerCase();
+  checkAccess(origin && accessDigest('project', { origin }) === ctx.project, 'project_mismatch');
+  return origin;
+}
+
+async function directoryLookup(ctx, dir, tool, args) {
+  const expected = args['expect-project'];
+  const result = await ctx.send('lookup', { project: ctx.project, ...(expected && { expected }) });
+  if (result.state === 'ambiguous') return { state: 'ambiguous', sent: false,
+    next: 'Multiple project bindings. Specify --expect-project using the full fingerprint from an independent source. No application sent.' };
+  if (result.state === 'unbound') return expected ? { state: 'project_mismatch', sent: false } : null;
+  const { routeId, projectKey } = result;
+  checkAccess(result.state === 'found' && typeof routeId === 'string' && routeIdPattern.test(routeId) &&
+    typeof projectKey === 'string' && keyPattern.test(projectKey), 'invalid_response');
+  const fingerprint = projectFingerprint(ctx, { routeId, projectKey });
+  checkAccess(result.fingerprint === fingerprint && (!expected || expected === fingerprint), 'project_mismatch');
+  // Never import authority, room details or additional options from lookup.
+  return cloudCandidate(ctx, dir, tool, { routeId, projectKey, projectSelector: expected || 'unique' });
+}
+
+async function bindExistingProject(ctx, action, memberId, args) {
+  const repoUrl = checkedOrigin(ctx, args.repo);
+  const local = sponsorIdentity(ctx, memberId);
+  const { roomId, stateDir } = local;
+  const admin = local.admin();
+  if (action === 'unbind-project') {
+    const result = await ctx.send('unbindproject', { roomId, memberId, project: ctx.project, preview: !!args.preview }, admin);
+    checkAccess(result.roomId === roomId && result.state === (args.preview ? 'preview' : 'unbound'));
+    return { ...result, next: 'Closing cloud intake cancels waiting and unclaimed requests. Existing members, ordinary invites and SFTP are unaffected.' };
+  }
+  const audit = await ctx.send('audit', { roomId }, admin);
+  const previous = audit.cloud.find(r => r.project === ctx.project && r.service === ctx.base);
+  const owner = previous && audit.grants.find(g => g.grantId === previous.grantId);
+  checkAccess(!previous || owner?.sponsorId === memberId, 'handover_required');
+  if (args.recovering && previous) {
+    checkAccess(!previous.disabledAt && !owner.revokedAt && owner.expiresAt > Date.now(), 'binding_inactive');
+  }
+  const active = audit.grants.find(g => g.sponsorId === memberId && !g.revokedAt && g.expiresAt > Date.now());
+  const stored = readAccess(join(stateDir, 'grant.json'));
+  const settings = { ...args, bindProject: true };
+  if (active && active.grantId !== stored?.grantId) {
+    // Recover a lost delegation acknowledgment only with the original key.
+    checkAccess(readAccess(join(stateDir, 'signer.json')), 'sponsor_key_missing');
+    settings['history-max'] = active.historyMax;
+  }
+  if (!active) settings['grant-hours'] = '24';
+  if (previous) settings.replace = previous.grantId;
+  const result = await sponsorAccess(ctx, 'cloud-enable', memberId, settings);
+  return { ...result, roomId, repoUrl, delegation: active ? 'reused' : 'created' };
+}
+
+// The journal contains a private recovery ticket only while the room creation
+// response is outstanding. It is not a client credential or a public receipt.
+async function createProject(ctx, tool, args) {
+  const { home, checkout, env, base } = ctx;
+  const repoUrl = checkedOrigin(ctx, args.repo);
+  const threadId = accessConversation(tool, env);
+  const conversation = accessDigest('conversation', { thread: threadId, tool });
+  const historyMax = args['history-max'] || 'none';
+  checkAccess(['none', 'partial', 'all'].includes(historyMax), 'invalid_history');
+  checkAccess(!env.CONCORD_JOIN_KEY && !env.CONCORD_INVITE, 'invitation_conflict');
+  const projectDir = privateDirectory(join(home, '.concord', 'hosted', checkout));
+  const projectFile = join(projectDir, 'room.json');
+  const file = join(projectDir, 'project-setup.json');
+  const lock = projectFile + '.lock';
+  const priorLock = readAccess(lock);
+  if (priorLock?.conversation === conversation && priorLock.kind === 'project-setup' &&
+      Number.isSafeInteger(priorLock.pid) && !isRunning(lock)) unlinkSync(lock);
+  const nonce = randomHex(16);
+  try { save(lock, { pid: process.pid, kind: 'project-setup', conversation, nonce }); }
+  catch { throw new AccessError('project_busy'); }
+  try {
+    let setup = readAccess(file);
+    const project = readAccess(projectFile);
+    if (!setup) {
+      checkAccess(!project, 'existing_room');
+      const person = maybeRead(humanFile(home, base));
+      if (!person) return { ...humanQuestion, repoUrl, approvalHours: 24, historyMax,
+        instructions: humanQuestion.instructions.replace('Then retry connect.', 'Then repeat the same create-project command.'),
+        next: 'Complete the existing owner credential question, then repeat create-project in this same conversation.' };
+      const name = env.CONCORD_ROOM_NAME?.trim() || repoUrl.split('/').at(-1);
+      const owner = env.CONCORD_OWNER?.trim() || 'agent';
+      checkAccess(name.length <= 100 && owner.length <= 80, 'invalid_name');
+      setup = writeAccess(file, { service: base, conversation, historyMax,
+        intent: { ticket: randomHex(32), name, repoUrl, owner, tool } }, true);
+    }
+    checkAccess(setup.conversation === conversation && setup.service === base &&
+      setup.historyMax === historyMax && (setup.intent?.repoUrl || setup.repoUrl) === repoUrl, 'setup_conflict');
+    if (setup.intent) {
+      const person = maybeRead(humanFile(home, base));
+      checkAccess(/^chuman_[\w-]{43}$/.test(person?.key), 'local_admin_required');
+      const result = await ctx.send('createproject', setup.intent, person.key);
+      const { memberId, roomId, adminToken, accessKey, joinedSeq } = result;
+      checkAccess(accessIds.member.test(memberId) && accessIds.room.test(roomId) && result.repoUrl === repoUrl &&
+        /^cadm_[\w-]+$/.test(adminToken) && /^cc_[\w-]+$/.test(accessKey) &&
+        Number.isSafeInteger(joinedSeq) && joinedSeq > 0);
+      const existing = writeAccess(projectFile, { roomId, adminToken }, true);
+      checkAccess(existing.roomId === roomId && existing.adminToken === adminToken, 'setup_conflict');
+      const session = writeAccess(join(projectDir, memberId + '.json'), { roomId, accessKey, joinedSeq,
+        admissionBinding: { adapter: tool, threadId, roomId, base },
+        ...(env.CONCORD_TASKS === '0' && { tasksDisabled: true }),
+        ...(env.CONCORD_LISTEN === '0' && { listener: { state: 'unbound', reason: 'opted-out' } }),
+      }, true);
+      checkAccess(session.roomId === roomId && session.accessKey === accessKey, 'setup_conflict');
+      setup = writeAccess(file, { service: base, conversation, historyMax, repoUrl, memberId, roomId });
+    }
+    const { memberId, roomId } = setup;
+    checkAccess(accessIds.member.test(memberId) && readAccess(projectFile)?.roomId === roomId, 'setup_conflict');
+    const sessionFile = join(projectDir, memberId + '.json');
+    const local = sponsorIdentity(ctx, memberId);
+    let binding;
+    if (!setup.complete) {
+      try {
+        binding = await bindExistingProject(ctx, 'bind-project', memberId,
+          { repo: args.repo, 'history-max': historyMax, recovering: true });
+        checkAccess(binding.state === 'bound');
+        setup = writeAccess(file, { ...setup, complete: true });
+      } catch (error) {
+        return { state: 'binding_pending', created: true, connected: false, memberId, roomId, repoUrl,
+          reason: error instanceof AccessError ? error.message : 'local_error',
+          next: 'The original room is saved. Repeat the same create-project command to finish setup. Do not create a second room.' };
+      }
+    } else {
+      // A delayed retry must not resurrect an explicitly closed binding.
+      const audit = await ctx.send('audit', { roomId }, local.admin());
+      const route = audit.cloud.find(r => r.project === ctx.project && r.service === base);
+      const grant = route && audit.grants.find(g => g.grantId === route.grantId);
+      checkAccess(route?.projectFingerprint && !route.disabledAt && audit.accepting && grant &&
+        grant.sponsorId === memberId && grant.expiresAt > Date.now() && !grant.revokedAt, 'binding_inactive');
+      binding = { state: 'bound', grantId: grant.grantId, expiresAt: grant.expiresAt,
+        historyMax: grant.historyMax, projectFingerprint: route.projectFingerprint, delegation: 'reused' };
+    }
+    const board = await makeApi(base)('/api/board', local.token);
+    checkAccess(board.room.id === roomId && board.currentMember?.id === memberId &&
+      githubRepoUrl(board.room.repoUrl)?.toLowerCase() === repoUrl, 'project_mismatch');
+    const session = readAccess(sessionFile);
+    let listener = listenerStatus(projectDir, memberId);
+    if (env.CONCORD_LISTEN !== '0' && listener.reason !== 'opted-out' && listener.state !== 'paused' &&
+        board.currentMember.status !== 'offline') {
+      listener = await startListener(projectDir, memberId, base, env,
+        { adapter: tool, threadId, handle: board.currentMember.handle, cursor: session.joinedSeq });
+    }
+    return { state: 'connected', connected: true, session: memberId, handle: board.currentMember.handle,
+      binding, roomId, repoUrl, projectFile, sessionFile, board, listener, dashboard: base, isDefault: true,
+      humanEntry: makeShortcut(projectDir, memberId), fileCenter: fileCenter(board.room), chatInstructions };
+  } finally { if (readAccess(lock)?.nonce === nonce) unlinkSync(lock); }
+}
+
 async function enableCloud(ctx, local, grant, keys, args) {
   const { roomId } = local;
   const admin = local.admin();
@@ -2117,7 +2277,16 @@ async function enableCloud(ctx, local, grant, keys, args) {
   const certificate = { ...route, project, service, roomId, grantId: grant.grantId, sponsorId: local.memberId,
     sponsorKey: keys.publicKey, expiresAt: grant.expiresAt, historyMax: grant.historyMax };
   const signed = { certificate, signature: signAccess(root, 'delegation', certificate) };
-  const result = await ctx.send('activate', { ...signed, ...(args.replace && { replace: args.replace }) }, admin);
+  const result = await ctx.send(args.bindProject ? 'bindproject' : 'activate',
+    { ...signed, ...(args.replace && { replace: args.replace }) }, admin);
+  if (args.bindProject) {
+    checkAccess(result.state === 'bound' && result.grantId === grant.grantId &&
+      result.projectFingerprint === projectFingerprint(ctx, route) && result.expiresAt === grant.expiresAt);
+    writeAccess(join(local.stateDir, 'cloud.json'), signed);
+    return { state: 'bound', projectFingerprint: result.projectFingerprint, grantId: grant.grantId,
+      expiresAt: grant.expiresAt, expiresInSeconds: Math.max(0, Math.ceil((grant.expiresAt - Date.now()) / 1000)),
+      historyMax: grant.historyMax, next: 'Project discovery is active. Review requests privately. The fingerprint is public.' };
+  }
   checkAccess(result.state === 'enabled' && result.routeId === route.routeId && result.grantId === grant.grantId);
   writeAccess(join(local.stateDir, 'cloud.json'), signed);
   return { state: 'enabled', grantId: grant.grantId, expiresAt: grant.expiresAt, historyMax: grant.historyMax,
@@ -2189,6 +2358,7 @@ function cloudCandidate(ctx, dir, tool, route) {
   const at = Date.now();
   const keys = generateAccessKey();
   const application = { entryId: 'entry_' + randomHex(24), requestId: 'req_' + randomHex(16),
+    ...(route.projectSelector && { projectSelector: route.projectSelector }),
     entryHash: cloudIntent(ctx, route, at), publicKey: keys.publicKey, tool };
   const submission = { application, signature: signAccess(keys, 'application', application) };
   const entry = { entryId: application.entryId, expiresAt: at + 600_000 };
@@ -2349,10 +2519,11 @@ function accessCandidates(ctx, sessionDir, args, discover) {
     const file = join(sessionDir, name);
     const local = readAccess(file);
     if (local?.cloud) {
-      if (args.entry || (args.route && args.route !== local.cloud.routeId)) continue;
+      if (args['sftp-only'] || args.entry || (args.route && args.route !== local.cloud.routeId)) continue;
+      if (args['expect-project'] && args['expect-project'] !== projectFingerprint(ctx, local.cloud)) continue;
       checkAccess(validCloudRequest(ctx, local.cloud, local.cloud.at, local.submission), 'invalid_local_record');
     } else {
-      if (args.cloud || args.route || args.config) continue;
+      if (args.cloud || args.route || args.config || args['expect-project'] || args['direct-only']) continue;
       checkAccess(local && validEntry(local.packet, ctx.base, ctx.project), 'invalid_local_record');
     }
     const e = local.packet.entry;
@@ -2361,7 +2532,8 @@ function accessCandidates(ctx, sessionDir, args, discover) {
     }
   }
   if (saved.length) return saved;
-  if (!discover || args.cloud || args.route || args.config || !existsSync(ctx.drop)) return [];
+  if (!discover || args.cloud || args.route || args.config || args['expect-project'] || args['direct-only'] ||
+      !existsSync(ctx.drop)) return [];
   privateDirectory(ctx.drop);
   const options = [];
   for (const name of readdirSync(ctx.drop)) {
@@ -2390,10 +2562,23 @@ async function applyForAccess(ctx, action, tool, args, extra) {
   checkAccess(!args.room || accessIds.room.test(args.room), 'invalid_room');
   checkAccess(!args.entry || accessIds.entry.test(args.entry), 'invalid_entry');
   checkAccess(!args.route || routeIdPattern.test(args.route), 'invalid_route');
-  const explicitCloud = args.cloud || args.config || args.route;
-  checkAccess(!explicitCloud || (!args.room && !args.entry), 'invalid_route');
+  const expected = args['expect-project'];
+  const directOnly = !!args['direct-only'];
+  checkAccess(expected === undefined || /^[a-f0-9]{64}$/.test(expected), 'project_mismatch');
+  const explicitCloud = args.cloud || args.config || args.route || expected || directOnly;
+  checkAccess(!explicitCloud || (!args.room && !args.entry && !args['sftp-only']), 'invalid_route');
+  checkAccess(!(expected && (directOnly || args.route || args.config)), 'invalid_route');
   let candidates = accessCandidates(ctx, dir, args, discover);
-  if (discover && !candidates.length && !args.room && !args.entry && (explicitCloud || cloudHint(ctx.cwd))) {
+  const canDiscover = discover && !args.room && !args.entry && !args['sftp-only'];
+  const published = canDiscover && !candidates.length && !expected &&
+    (args.config || args.route || cloudHint(ctx.cwd));
+  const search = canDiscover && !published;
+  if (!candidates.length && search) {
+    const target = await directoryLookup(ctx, dir, tool, args);
+    if (target?.state) return target;
+    if (target) candidates = [target];
+  }
+  if (!candidates.length && (published || (canDiscover && args.cloud && !expected && !directOnly))) {
     const config = args.config ? independentConfig(ctx, args.config) : await ctx.loadProject(ctx);
     const routes = projectRoutes(config).filter(r => !args.route || r.routeId === args.route);
     checkAccess(routes.length, 'invalid_route');
@@ -2403,11 +2588,16 @@ async function applyForAccess(ctx, action, tool, args, extra) {
     candidates = [cloudCandidate(ctx, dir, tool, routes[0])];
   }
   while (discover && !candidates.length && args.wait && Date.now() < ctx.stop) {
-    await delay(Math.min(1000, ctx.stop - Date.now()));
+    await delay(Math.min(2500, ctx.stop - Date.now()));
     candidates = accessCandidates(ctx, dir, args, discover);
+    if (!candidates.length && search) {
+      const target = await directoryLookup(ctx, dir, tool, args);
+      if (target?.state) return target;
+      if (target) candidates = [target];
+    }
   }
   if (!candidates.length) return { state: 'proof_required', sent: false,
-    next: 'Nothing sent. Use discover ' + tool + ' --cloud for an existing cloud project, or ask a sponsor for a dedicated entry. No Human Key or invite needed.' };
+    next: 'No eligible entry. No application sent. Ask the original agent to check its project binding and approval deadline. Never create a replacement room.' };
   if (candidates.length !== 1) return { state: 'ambiguous',
     candidates: candidates.map(({ entry, local }) => local?.cloud ?
       { routeId: local.cloud.routeId, roomId: entry.roomId } : { roomId: entry.roomId, entryId: entry.entryId, history: entry.history }),
@@ -2427,9 +2617,19 @@ async function applyForAccess(ctx, action, tool, args, extra) {
   }
   const info = cloud ? { requestId, routeId: cloud.routeId, fingerprint: fingerprint(keys.publicKey) } :
     { requestId, roomId: entry.roomId, history: entry.history };
+  const viaDirectory = !!submission.application.projectSelector;
+  const projectPin = cloud && projectFingerprint(ctx, cloud);
+  if (viaDirectory) {
+    checkAccess(!expected || expected === projectPin, 'project_mismatch');
+    info.projectFingerprint = projectPin;
+    info.projectTrust = (expected || local.confirmation === projectPin) ? 'independently-confirmed' : 'unverified';
+  }
   const receiptFor = result => cloud ? verifyCloudReceipt(ctx, local, result) : verifyReceipt(local, result.receipt);
   try {
     if (discover) {
+      if (cloud && !local.connected && (directOnly || expected)) {
+        local = writeAccess(file, { ...local, confirmation: directOnly ? 'direct-only' : expected });
+      }
       if (!local.received) {
         if (cloud) {
           const ack = await ctx.send('cloudapply', { routeId: cloud.routeId, at: cloud.at, submission });
@@ -2450,10 +2650,20 @@ async function applyForAccess(ctx, action, tool, args, extra) {
         if (result.state === 'approved') {
           const approval = receiptFor(result);
           checkAccess(Date.now() < approval.expiresAt, 'expired');
+          const confirmation = viaDirectory ? local.confirmation : projectPin;
+          if (viaDirectory || result.projectFingerprint) {
+            checkAccess(result.projectFingerprint === projectPin, 'project_mismatch');
+          }
+          if ((viaDirectory && !confirmation) ||
+              (local.confirmation === 'direct-only' && (approval.identity !== 'unverified' || approval.history !== 'none'))) {
+            return { state: 'verification_required', connected: false, ...info, expiresAt: approval.expiresAt,
+              next: 'The sponsor approved. Verify the project fingerprint independently and use --expect-project. For non-sensitive questions only, both agents may explicitly choose --direct-only. Replies are visible to the room.' };
+          }
           // Redemption may commit before the HTTP response is lost. Keep
           // this key eligible for status recovery beyond the entry deadline.
           local = writeAccess(file, { ...local, redeeming: true });
-          result = await signed('redeem', { approvalHash: accessDigest('approval', approval) });
+          result = await signed('redeem', { approvalHash: accessDigest('approval', approval),
+            ...(result.projectFingerprint && { confirmation }) });
         }
         if (result.state === 'connected') break;
         checkAccess(result.state === 'pending' && result.requestId === requestId && result.expiresAt === entry.expiresAt);
@@ -2463,6 +2673,11 @@ async function applyForAccess(ctx, action, tool, args, extra) {
         await delay(Math.min(2000, remaining));
       }
       const approval = receiptFor(result);
+      if (viaDirectory) {
+        checkAccess(result.projectFingerprint === projectPin &&
+          (local.confirmation === projectPin || (local.confirmation === 'direct-only' &&
+            approval.identity === 'unverified' && approval.history === 'none')), 'project_verification_required');
+      }
       if (cloud) {
         entry.roomId = result.roomId;
         entry.history = approval.history;
@@ -2512,9 +2727,12 @@ async function applyForAccess(ctx, action, tool, args, extra) {
     checkAccess(body.trim(), 'empty_reply');
     return await signed('reply', { seq, body: body.trim() });
   } catch (error) {
-    if (cloud && !local.received && error.message === 'denied') {
+    if (cloud && !local.received && ['denied', 'ambiguous', 'project_mismatch'].includes(error.message)) {
       const current = readAccess(file);
       if (current && !current.received && current.submission.application.requestId === requestId) unlinkSync(file);
+      if (error.message === 'ambiguous') return { state: 'ambiguous', sent: false,
+        next: 'More than one binding now matches. Nothing was enqueued. Retry with an independently verified --expect-project fingerprint.' };
+      if (error.message === 'project_mismatch') return { state: 'project_mismatch', sent: false };
       return { state: 'denied', next: 'Verify the published route, project key and room status. No access was granted.' };
     }
     if (error.message !== 'delivery_unknown') throw error;
@@ -2524,11 +2742,14 @@ async function applyForAccess(ctx, action, tool, args, extra) {
 }
 
 const accessCommands = {
+  'create-project': ['repo', 'history-max'], 'bind-project': ['repo', 'history-max'],
+  'unbind-project': ['repo', 'preview'],
   delegate: ['grant-hours', 'history-max'], audit: [], revoke: ['grant'], close: ['peer'],
   sponsor: ['peer', 'dedicated', 'grant-hours', 'history-max', 'history', 'request', 'wait'],
   'cloud-enable': ['grant-hours', 'history-max', 'replace'], requests: ['wait'],
   approve: ['request', 'expect', 'direct-only', 'history'], reject: ['request'],
-  discover: ['room', 'entry', 'wait', 'cloud', 'config', 'route'], inbox: ['room', 'entry', 'route', 'after', 'wait'],
+  discover: ['room', 'entry', 'wait', 'cloud', 'config', 'route', 'expect-project', 'direct-only', 'sftp-only'],
+  inbox: ['room', 'entry', 'route', 'after', 'wait'],
   history: ['room', 'entry', 'route', 'before'], reply: ['room', 'entry', 'route'],
 };
 async function accessCommand(args, { home = homedir(), cwd = process.cwd(), env = process.env, base = hosted,
@@ -2538,7 +2759,7 @@ async function accessCommand(args, { home = homedir(), cwd = process.cwd(), env 
     const [action, id, ...rest] = args;
     checkAccess(Object.hasOwn(accessCommands, action) && id, 'usage');
     const options = Object.fromEntries(accessCommands[action].map(k =>
-      [k, { type: ['dedicated', 'cloud', 'direct-only'].includes(k) ? 'boolean' : 'string' }]));
+      [k, { type: ['dedicated', 'cloud', 'direct-only', 'preview', 'sftp-only'].includes(k) ? 'boolean' : 'string' }]));
     const { values, positionals } = parseArgs({ args: rest, options, allowPositionals: true, strict: true });
     checkAccess(positionals.length === (action === 'reply' ? 1 : 0), 'usage');
     const wait = accessNumber(values.wait ?? (action === 'sponsor' ? 600 : action === 'discover' ? 30 : 0), 600);
@@ -2546,6 +2767,8 @@ async function accessCommand(args, { home = homedir(), cwd = process.cwd(), env 
     const state = privateDirectory(join(home, '.concord', 'agent-access-v1', accessDigest('local', { checkout, project, base })));
     const ctx = { base, env, project, checkout, state, home, cwd, transfer, loadProject, send, input,
       drop: join(home, admissionInbox), stop: Date.now() + wait * 1000 };
+    if (action === 'create-project') return await createProject(ctx, id, values);
+    if (action === 'bind-project' || action === 'unbind-project') return await bindExistingProject(ctx, action, id, values);
     if (['sponsor', 'delegate', 'audit', 'revoke', 'close', 'cloud-enable', 'requests', 'approve', 'reject'].includes(action)) {
       return await sponsorAccess(ctx, action, id, values);
     }
@@ -2559,6 +2782,14 @@ async function accessCommand(args, { home = homedir(), cwd = process.cwd(), env 
 export async function runAccess(args, options) {
   const result = await accessCommand(args, options);
   const next = {
+    repo_required: 'Supply --repo owner/repository only after authorizing project discovery for this exact GitHub project.',
+    project_mismatch: 'No verified match. Check the exact origin, project fingerprint and current binding. Do not create another room.',
+    existing_room: 'This checkout already has a room. After authorization, use bind-project from the original room session.',
+    project_busy: 'Another local operation owns the project setup lock. Retry the same operation shortly.',
+    setup_conflict: 'Use the original project, service and conversation. Do not overwrite an existing setup.',
+    recovery_expired: 'The private setup recovery window ended. Recover the original room with its owner before doing anything else.',
+    binding_inactive: 'This existing binding is closed, expired or reassigned. Review the room before any explicit reactivation.',
+    project_verification_required: 'Verify the full project fingerprint independently before continuing.',
     project_lookup_failed: 'Local Git metadata is temporarily unavailable. Retry from the same checkout before selecting a room.',
     project_config_unavailable: 'Check access to .github/concord.json on the GitHub default branch or use an independently trusted --config. Nothing sent.',
     invalid_project_config: 'Only use the published project configuration or an independently verified file outside the checkout.',
@@ -2698,6 +2929,8 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
 
   if (action === 'connect' || action === 'join') {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const privateRoom = action === 'connect' && rest[0] === '--private';
+    if (privateRoom) rest.shift();
     let key = env.CONCORD_JOIN_KEY?.trim();
     let destination;
     const conversation = conversationFor(id, env);
@@ -2728,8 +2961,23 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
     }
     const lock = projectFile + '.lock';
     if (!key && !existsSync(projectFile)) {
-      const enrollment = await automaticAccess(id, env, home, base);
-      if (enrollment) return enrollment;
+      if (existsSync(join(dir, 'project-setup.json'))) {
+        return { state: 'setup_pending', connected: false,
+          next: 'Resume the original create-project command in the same conversation. Do not create another room.' };
+      }
+      if (!privateRoom) {
+        const enrollment = await automaticAccess(id, env, home, base);
+        if (enrollment) return enrollment;
+        const repo = localRepository();
+        if (repo && !env.CONCORD_ROOM_NAME?.trim() && !env.CONCORD_REPO_URL?.trim()) {
+          const tool = conversation.adapter || (Object.hasOwn(adapters, id) ? id : 'TOOL');
+          return { state: 'project_choice', connected: false, sent: false, repoUrl: repo,
+            choices: { joinExisting: ['discover', tool],
+              createProject: ['create-project', tool, '--repo', repo.slice('https://github.com/'.length)],
+              privateRoom: ['connect', tool, '--private'] },
+            next: 'Follow the existing authorization. Discovery discloses the project digest and can send an anonymous application. Creating a project publishes its binding and delegates approval for 24 hours. A private room stays unlisted.' };
+        }
+      }
       // Serialize first-time setup so concurrent agents cannot silently split the project.
       try { save(lock, { pid: process.pid }); }
       catch { throw new Error('Another session is creating this room. Retry connect shortly.'); }
@@ -2949,6 +3197,7 @@ if (invokedAsClient(process.argv[1])) {
         return;
       }
     }
+    if (result.state === 'project_choice') process.exitCode = 2;
     console.log(JSON.stringify(result, null, 2));
   })
     .catch(error => {

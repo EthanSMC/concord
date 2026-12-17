@@ -72,6 +72,7 @@ export const opening = z.strictObject({ entry, signature });
 export const entryRef = z.strictObject({ entryId });
 export const application = z.strictObject({
   entryId, entryHash: hash, requestId, publicKey,
+  projectSelector: z.union([z.literal('unique'), hash]).optional(),
   tool: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,31}$/).refine(s => s !== 'human'),
 });
 export const submission = z.strictObject({ application, signature });
@@ -90,6 +91,12 @@ export const certificate = z.strictObject({
 });
 export const endorsement = z.strictObject({ certificate, signature });
 export const activate = endorsement.extend({ replace: grantId.optional() });
+export const lookup = z.strictObject({ project: hash, expected: hash.optional() });
+export const unbind = z.strictObject({ roomId, memberId, project: hash, preview: z.boolean() });
+export const createProject = z.strictObject({
+  ticket: hash, repoUrl: z.string().min(1).max(512), name: z.string().trim().min(1).max(100),
+  owner: z.string().trim().min(1).max(80), tool: z.enum(['codex','opencode','dsh','agy','claude']),
+});
 export const cloudApply = z.strictObject({ routeId, at: timestamp, submission });
 export const cloudQueue = z.strictObject({ grantId });
 export const rejection = z.strictObject({ requestId, entryId, authority: hash, applicationHash: hash });
@@ -98,7 +105,8 @@ const proof = {
   requestId, entryId, nonce: z.string().regex(/^[a-f0-9]{32}$/), at: timestamp, signature,
 };
 export const statusProof = z.strictObject(proof);
-export const redeemProof = z.strictObject({ ...proof, approvalHash: hash });
+export const redeemProof = z.strictObject({ ...proof, approvalHash: hash,
+  confirmation: z.union([z.literal('direct-only'), hash]).optional() });
 export const inboxProof = z.strictObject({ ...proof, after: z.number().int().nonnegative() });
 export const historyProof = z.strictObject({ ...proof, before: z.number().int().nonnegative() });
 export const replyProof = z.strictObject({

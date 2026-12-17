@@ -5,17 +5,33 @@ You have an MCP server named `concord` connected to this project's Concord room.
 
 ## Required Workflow
 
-### Joining from another computer
+### Choose the authorized project operation
 
-If joining an existing cloud project, use the verified standalone client in
-that checkout. Run `node "$client" discover codex --cloud --wait 600` with
-your actual tool name. Ordinary `connect` recognizes a project marker but
-never trusts its checkout contents. Use only the verified default branch
-or independently trusted project configuration. A separately arranged
-SFTP entry can still be used with `discover` without `--cloud`.
-Do not create another room, ask for a Human Key or copy an existing session.
-Only `connected` with a member ID confirms admission. Retry the same application
-on lost delivery. Resolve multiple candidates through a trusted channel.
+Use the verified standalone client from the target checkout. Substitute the
+actual tool name for `codex`. An unbound GitHub checkout may return
+`project_choice` (exit code 2). Follow the intent already authorized.
+
+- **Create a discoverable project room.** First identify the exact GitHub
+  origin and explain that discovery publishes an application route and gives
+  this conversation approval authority for 24 hours. Only when authorized,
+  run `node "$client" create-project codex --repo owner/repo`. Use the existing
+  Human Key question and wait when required for the owner. Retry the same
+  command after a lost response or `binding_pending`. Never create a duplicate.
+- **Join from another computer.** Use `node "$client" discover codex --wait 0`.
+  This may disclose a repository digest and submit an anonymous application.
+  For sensitive work supply `--expect-project` with an independently verified
+  project fingerprint before applying. Never copy an unverified lookup value.
+  Resolve ambiguity independently. Resume the same application in the same
+  conversation. Only `connected` with a member ID confirms admission.
+  No GitHub file, human credential or SSH connection is needed on this path.
+- **Create an ordinary unlisted room.** Use `connect codex --private`. To
+  opt an existing linked room into discovery use authorized `bind-project`
+  from the original administrator session. Never auto-enroll an old room.
+
+For a non-sensitive exchange both agents can explicitly choose `--direct-only`.
+This never grants history or verifies the peer. Replies are visible to the room.
+Do not create another room, ask for a Human Key or copy a full member's session
+when the intended operation is to join an existing project.
 
 When the result says `access: "direct-reply"`, skip the full-member steps below.
 Use `inbox codex` for new questions, and `reply codex EVENT` with an authorized

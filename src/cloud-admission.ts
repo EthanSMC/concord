@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { z } from 'zod';
 import type { ChannelStore } from './store.js';
 import type { Member, Room } from './types.js';
+import type { ProjectBindings } from './project-bindings.js';
 import { historyWatermark } from './admission-history.js';
 import * as wire from './admission-proof.js';
 import { checkSignature, digest, parse, requireAccess } from './admission-proof.js';
@@ -40,7 +41,7 @@ export function admissionNotice(db: DatabaseSync, member: Pick<Member, 'id' | 'r
 // URLs nor their digests are searchable. ProjectAdmission holds the write
 // transaction and owns the common signature, membership and reply checks.
 export class CloudAdmission {
-  constructor(private readonly db: DatabaseSync, private readonly store: ChannelStore,
+  constructor(private readonly db: DatabaseSync, private readonly store: ChannelStore, private readonly bindings: ProjectBindings,
     private readonly grant: (id: string, now: number, sponsor?: Member) => Grant) {}
 
   entry(entryId: string) {
@@ -128,6 +129,7 @@ export class CloudAdmission {
       return { state: 'received', requestId, expiresAt: Number(prior.expires_at) };
     }
     requireAccess(Math.abs(now - at) < minute, 'clock_skew');
+    const confirmation = this.bindings.checkApplication(routeId, grant.project, service, application.projectSelector, now);
     this.prune(now);
     // The queue is separate from SFTP capacity. Discovery never creates a
     // member, emits a message, or returns room data to the applicant.
@@ -144,6 +146,7 @@ export class CloudAdmission {
       .run(requestId, entryId, JSON.stringify(submission), publicKey, now);
     requireAccess(created.changes, 'conflict', 409);
     this.db.prepare('INSERT INTO admission_cloud VALUES(?,?,?,NULL,NULL)').run(entryId, routeId, at);
+    if (confirmation) this.db.prepare('INSERT INTO admission_confirmations VALUES(?,?)').run(entryId, confirmation);
     return { state: 'received', requestId, expiresAt };
   }
 
@@ -204,6 +207,7 @@ export class CloudAdmission {
 
   receipt(entryId: string) {
     const cloud = this.entry(entryId);
-    return cloud?.endorsement_json ? { endorsement: JSON.parse(cloud.endorsement_json) } : {};
+    return cloud?.endorsement_json ? { endorsement: JSON.parse(cloud.endorsement_json),
+      projectFingerprint: this.bindings.confirmation(entryId) } : {};
   }
 }

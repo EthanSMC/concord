@@ -38,7 +38,7 @@ async function setup(t: TestContext) {
 
 test('first connect asks and waits, then creates or imports a human key without leaking it on reconnect', async t => {
   const { dir, url, store } = await setup(t);
-  const connect = (home: string) => run(['connect', 'codex'], {}, home, url);
+  const connect = (home: string) => run(['connect', 'codex', '--private'], {}, home, url);
   for (let i = 0; i < 2; i++) {
     const pending = await connect(dir);
     assert.equal(pending.needsHumanCredential, true);

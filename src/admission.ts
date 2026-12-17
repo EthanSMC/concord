@@ -5,6 +5,7 @@ import type { ChannelStore } from './store.js';
 import type { ChannelEvent, Member, Room } from './types.js';
 import { installAdmissionSchema } from './admission-schema.js';
 import { admissionNotice, CloudAdmission, type Grant } from './cloud-admission.js';
+import { ProjectBindings } from './project-bindings.js';
 import { redactCredentials } from './brief.js';
 import { historyWatermark, readHistory, validateHistory } from './admission-history.js';
 import * as wire from './admission-proof.js';
@@ -20,9 +21,11 @@ type Application = {
 
 export class ProjectAdmission {
   private readonly cloud: CloudAdmission;
+  private readonly bindings: ProjectBindings;
   constructor(private readonly db: DatabaseSync, private readonly store: ChannelStore) {
     installAdmissionSchema(db);
-    this.cloud = new CloudAdmission(db, store, (id, now, member) => this.grant(id, now, member));
+    this.bindings = new ProjectBindings(db, store);
+    this.cloud = new CloudAdmission(db, store, this.bindings, (id, now, member) => this.grant(id, now, member));
   }
 
   expire(now = Date.now()) {
@@ -42,6 +45,10 @@ export class ProjectAdmission {
   // Validation, single-use approval, join and reply are serialized with
   // revocation. Live subscribers only receive committed membership/messages.
   handle(action: string, token: string | null, input: unknown, service: string) {
+    if (action === 'lookup') {
+      requireAccess(!token);
+      return this.bindings.lookup(input, service, Date.now());
+    }
     const pending: ChannelEvent[] = [];
     this.expire();
     this.db.exec('BEGIN IMMEDIATE');
@@ -59,9 +66,21 @@ export class ProjectAdmission {
 
   private execute(action: string, token: string | null, input: unknown, service: string, events: ChannelEvent[]) {
     const now = Date.now();
-    if (action === 'delegate' || action === 'audit' || action === 'revoke' || action === 'activate') {
+    if (action === 'createproject') {
+      const person = this.store.hosted && this.store.humans.resolve(token);
+      requireAccess(person);
+      return this.bindings.create(person, input, service, now, events);
+    }
+    if (['delegate', 'audit', 'revoke', 'activate', 'bindproject', 'unbindproject'].includes(action)) {
       const room = token && this.store.getRoomByAdminToken(token);
       requireAccess(room);
+      if (action === 'bindproject') {
+        const packet = parse(wire.activate, input);
+        this.bindings.verifyOwner(room, packet.certificate);
+        this.cloud.activate(room, packet, service, now);
+        return this.bindings.bind(packet.certificate, now);
+      }
+      if (action === 'unbindproject') return this.bindings.unbind(room, input, service, now);
       if (action === 'activate') return this.cloud.activate(room, input, service, now);
       if (action === 'delegate') return this.delegate(room, parse(wire.delegate, input), now);
       if (action === 'audit') {
@@ -139,6 +158,7 @@ export class ProjectAdmission {
       const { approval, signature } = receipt;
       requireAccess(proof.approvalHash === digest('approval', approval));
       checkSignature('approval', approval, grant.public_key, signature);
+      this.bindings.verifyConfirmation(entry.id, approval, proof.confirmation);
       if (row.member_id) return this.connected(row, grant);
       this.requireOpen(entry, now);
       requireAccess(approval.expiresAt > now, 'expired', 410);
@@ -210,7 +230,9 @@ export class ProjectAdmission {
       FROM admission_grants g JOIN admission_entries e ON g.id=e.grant_id
       LEFT JOIN admission_requests r ON r.entry_id=e.id LEFT JOIN members m ON r.member_id=m.id
       WHERE g.room_id=? ORDER BY e.created_at DESC,r.created_at DESC`).all(room.id);
-    const cloud = this.db.prepare(`SELECT id AS routeId,grant_id AS grantId FROM admission_routes WHERE room_id=?`)
+    const cloud = this.db.prepare(`SELECT r.id AS routeId,r.grant_id AS grantId,r.project,r.service,
+      b.fingerprint AS projectFingerprint,b.disabled_at AS disabledAt
+      FROM admission_routes r LEFT JOIN admission_bindings b ON b.route_id=r.id WHERE r.room_id=?`)
       .all(room.id);
     return { roomId: room.id, accepting: room.allowSelfRegister, grants, entries, cloud };
   }
@@ -271,6 +293,7 @@ export class ProjectAdmission {
 
   private apply(input: z.infer<typeof wire.submission>, now: number) {
     const { application, signature } = input;
+    requireAccess(application.projectSelector === undefined);
     const { entry, grant } = this.context(application.entryId, now);
     requireAccess(!this.cloud.entry(entry.id));
     this.requireOpen(entry, now);

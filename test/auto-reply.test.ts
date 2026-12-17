@@ -275,7 +275,7 @@ test('creating a room listens in the creating conversation by default and respec
   const { cli, deliveries } = fakeCodex(home);
   const env = { CODEX_THREAD_ID: randomUUID(), CODEX_APP_RUNTIME_CLI_PATH: cli, PATH: process.env.PATH };
   await run(['human', 'new'], {}, home, url);
-  const owner = await run(['connect', 'codex'], env, home, url);
+  const owner = await run(['connect', 'codex', '--private'], env, home, url);
   const listening = () => store.listPublicMembers(owner.roomId).some(m => m.id === owner.session && m.listeningForMentions);
   try {
     assert.equal(owner.listener.state, 'listening');
@@ -285,7 +285,7 @@ test('creating a room listens in the creating conversation by default and respec
     assert.equal(deliveries()[0].threadId, env.CODEX_THREAD_ID);
 
     await run(['human', 'new'], {}, join(home, 'quiet'), url);
-    const quiet = await run(['connect', 'codex'], { ...env, CONCORD_LISTEN: '0' }, join(home, 'quiet'), url);
+    const quiet = await run(['connect', 'codex', '--private'], { ...env, CONCORD_LISTEN: '0' }, join(home, 'quiet'), url);
     assert.notEqual(quiet.roomId, owner.roomId);
     assert.equal(quiet.connected, true);
     assert.equal(quiet.listener.state, 'unbound');
@@ -294,6 +294,46 @@ test('creating a room listens in the creating conversation by default and respec
   } finally {
     await run(['pause', owner.session], env, home, url);
     await until(() => !existsSync(join(dirname(owner.sessionFile), owner.session + '.pid')), 'creator shutdown');
+  }
+});
+
+test('create-project starts the original listener, retries in-place, and never unpauses a paused binding',
+  { skip: process.platform === 'win32' && 'test transport uses a POSIX shebang' }, async t => {
+  const { home, url, store } = await setup(t);
+  const { cli, deliveries } = fakeCodex(home);
+  const env = { CODEX_THREAD_ID: randomUUID(), CODEX_APP_RUNTIME_CLI_PATH: cli, PATH: process.env.PATH };
+  const project = join(home, 'project');
+  mkdirSync(project);
+  execFileSync('git', ['init', '-q'], { cwd: project });
+  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/example/project.git'], { cwd: project });
+  const cwd = process.cwd();
+  const args = ['create-project', 'codex', '--repo', 'example/project'];
+  let owner;
+  try {
+    process.chdir(project);
+    await run(['human', 'new'], {}, home, url);
+    owner = await run(args, env, home, url);
+    assert.equal(owner.binding.state, 'bound');
+    assert.ok(['starting', 'listening'].includes(owner.listener.state));
+    await until(() => store.listPublicMembers(owner.roomId)[0]?.listeningForMentions, 'project listener');
+    assert.equal((await run(['status', owner.session], env, home, url)).state, 'listening');
+    const again = await run(args, env, home, url);
+    assert.equal(again.session, owner.session);
+    store.postMessage(owner.roomId, { fromHandle: 'guest', fromTool: 'human', body: '@' + owner.handle + ' hello' });
+    await until(() => deliveries().length === 1, 'first project mention');
+    assert.equal(deliveries()[0].threadId, env.CODEX_THREAD_ID);
+    await run(['pause', owner.session], env, home, url);
+    const paused = await run(args, env, home, url);
+    assert.equal(paused.listener.state, 'paused');
+    assert.equal(paused.session, owner.session);
+    assert.equal(store.listPublicMembers(owner.roomId).length, 1);
+  } finally {
+    try {
+      if (owner?.session) {
+        await run(['pause', owner.session], env, home, url);
+        await until(() => !existsSync(join(dirname(owner.sessionFile), owner.session + '.pid')), 'project listener shutdown');
+      }
+    } finally { process.chdir(cwd); }
   }
 });
 
