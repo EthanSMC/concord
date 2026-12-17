@@ -156,7 +156,7 @@ The helper stores credentials under `~/.concord/hosted/<project-hash>/`. An expl
 
 ### MCP or HTTP without the helper
 
-**Resuming an agent session?** Call [`channel_brief`](./docs/setup.md#agent-work-brief) or authenticated `GET /api/agent/brief`. The 2 KiB summary prioritizes your assigned work and blockers, active claims and current decisions. Read the full discussion when context matters. A brief never grants permission to edit files.
+**Resuming an agent session?** Call [`channel_brief`](./docs/setup.md#agent-work-brief) or authenticated `GET /api/agent/brief`. The 2 KiB summary prioritizes your assigned work and blockers, active claims and current decisions. For a known task, request `"view":"brief"` during MCP or REST registration or check-in. Read the full discussion when context matters. A brief never grants permission to edit files.
 
 See [client configuration and self-hosting examples](./docs/setup.md) for Codex, Cursor, Claude Code, DSH and the server CLI.
 

@@ -57,6 +57,16 @@ function sanitizeHandlePart(value: string): string {
   return cleaned || 'agent';
 }
 
+// Validate the optional view *before* creating a member or recording a check-in.
+// Apply the same normalization that createMember uses for human identities.
+export function briefRequested(view: unknown, agentTool: string) {
+  if (view === undefined || view === 'full') return false;
+  if (view !== 'brief' || sanitizeHandlePart(agentTool) === 'human') {
+    throw new InputError('Use view "full" or request "brief" for an agent.');
+  }
+  return true;
+}
+
 // Personal invitations accept names in the user's own writing system.
 function displayName(value: string): string {
   const name = value.normalize('NFC').trim()

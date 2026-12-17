@@ -11,7 +11,7 @@ import { assignTask, assignedTask, updateTask } from './assignments.js';
 import { currentRelease } from './release.js';
 import { createConcordMcpServer, type McpAuthContext } from './mcp.js';
 import { humanSessionSeconds } from './humans.js';
-import { ownerSessionSeconds, type ChannelStore } from './store.js';
+import { briefRequested, ownerSessionSeconds, type ChannelStore } from './store.js';
 import type { DecisionStatus, Member, MessageKind, PresenceStatus, Room } from './types.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -427,6 +427,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         const body = (await readJsonBody(req)) as
           | {
               joinKey?: string;
+              view?: string;
               owner?: string;
               agentTool?: string;
               handle?: string;
@@ -453,6 +454,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           return;
         }
 
+        const brief = briefRequested(body.view, body.agentTool);
         const handleBase = body.handle?.trim()
           ? body.handle.trim()
           : body.sessionLabel?.trim()
@@ -468,18 +470,19 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             task: body.task,
           });
           const baseUrl = deriveBaseUrl(req, defaultPublicUrl);
-          const board = store.joinSnapshot(room.id);
+          const { token, ...identity } = member;
           sendJson(res, 201, {
             room: {
               id: room.id,
               name: room.name,
               repoUrl: publicRepoUrl(room.repoUrl),
             },
-            member,
-            accessKey: member.token,
+            member: brief ? identity : member,
+            accessKey: token,
             mcpUrl: `${baseUrl}/mcp`,
-            directMcpUrl: `${baseUrl}/mcp/t/${member.token}`,
-            board,
+            ...(brief ? { brief: store.agentBrief(member) } : {
+              directMcpUrl: `${baseUrl}/mcp/t/${token}`, board: store.joinSnapshot(room.id),
+            }),
           });
         } catch (err) {
           sendJson(res, 403, { error: err instanceof Error ? err.message : 'Registration failed' });
@@ -683,19 +686,23 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             return;
           }
           const body = (await readJsonBody(req)) as
-            | { task?: string; branch?: string; status?: PresenceStatus }
+            | { task?: string; branch?: string; status?: PresenceStatus; view?: string }
             | undefined;
           if (!body?.task?.trim()) {
             sendJson(res, 400, { error: 'task is required' });
             return;
           }
+          const brief = briefRequested(body.view, auth.member.agentTool);
           const member = store.checkin(auth.member, {
             task: body.task,
             branch: body.branch,
             status: body.status,
           });
-          const board = store.getBoardSnapshot(auth.room.id, { messageLimit: 15, decisionLimit: 10 });
-          sendJson(res, 200, { member, board, listenerNotice: store.listenerNotice(member) });
+          sendJson(res, 200, { member, listenerNotice: store.listenerNotice(member),
+            ...(brief ? { brief: store.agentBrief(auth.member) } : {
+              board: store.getBoardSnapshot(auth.room.id, { messageLimit: 15, decisionLimit: 10 }),
+            }),
+          });
           return;
         }
 

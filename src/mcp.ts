@@ -5,7 +5,7 @@ import { assignTask } from './assignments.js';
 import { briefSections } from './brief.js';
 import { InputError } from './hosted.js';
 import { currentRelease } from './release.js';
-import type { ChannelStore } from './store.js';
+import { briefRequested, type ChannelStore } from './store.js';
 import type { BoardSnapshot, ClaimConflict, Member, Room } from './types.js';
 
 export type McpAuthContext =
@@ -107,6 +107,12 @@ function formatConflictText(conflicts: ClaimConflict[], selfHandle: string): str
   return lines.join('\n');
 }
 
+const contextView = z.enum(['full', 'brief']).optional().describe(
+  'Use brief for up to 2 KiB of work context instead of full history. Fetch channel_board for chat-only constraints.'
+);
+const briefHint = 'Chat omitted. Read channel_board for recent instructions or pauses before acting. ' +
+  'Use channel_brief to expand truncated entries. Keep an existing wait cursor.';
+
 const accessKeyField = z
   .string()
   .optional()
@@ -200,9 +206,10 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
           .describe('Optional short label for this session (e.g. "auth-api", "ui-fix")'),
         branch: z.string().optional().describe('Current git branch name'),
         task: z.string().optional().describe('Initial task description for this session'),
+        view: contextView,
       },
     },
-    async ({ owner, agent_tool, session_label, branch, task }) => {
+    async ({ owner, agent_tool, session_label, branch, task, view }) => {
       if (auth.mode === 'member') {
         return {
           isError: true,
@@ -220,6 +227,7 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         : `${owner}/${agent_tool}`;
 
       try {
+        const compact = briefRequested(view, agent_tool);
         const { member } = store.registerAgent(auth.room.id, {
           owner,
           agentTool: agent_tool,
@@ -227,6 +235,14 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
           branch,
           task,
         });
+        if (compact) {
+          return { content: [{ type: 'text', text: JSON.stringify({
+            room: { id: auth.room.id, name: auth.room.name, repoUrl: publicRepoUrl(auth.room.repoUrl) },
+            member_id: member.id, handle: member.handle, access_key: member.token,
+            brief: store.agentBrief(member),
+            hint: 'Save access_key privately for this session. Start new waits at brief.latestSeq. ' + briefHint,
+          }) }] };
+        }
         const snap = store.joinSnapshot(auth.room.id);
         const regSummary = [
           `Registered unique session account on Concord room "${auth.room.name}":`,
@@ -268,6 +284,7 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         'Register/update your active task, git branch, and status on Concord. Returns the latest board snapshot (other active agent sessions, claimed files, shared decisions, and recent messages).',
       inputSchema: {
         task: z.string().min(1).describe('Short description of what this session is working on'),
+        view: contextView,
         branch: z.string().optional().describe('Your current git branch name, e.g. feat/auth'),
         status: z
           .enum(['working', 'blocked', 'reviewing', 'idle', 'offline'])
@@ -276,13 +293,21 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         access_key: accessKeyField,
       },
     },
-    async ({ task, branch, status, access_key }) => {
+    async ({ task, branch, status, access_key, view }) => {
       const resolved = resolveMember(access_key);
       if (!resolved.ok) {
         return { isError: true, content: [{ type: 'text', text: resolved.error }] };
       }
       const member = resolved.member;
-      store.checkin(member, { task, branch, status });
+      if (view === 'brief' && member.agentTool === 'human') {
+        return { isError: true, content: [{ type: 'text', text: 'An agent session is required.' }] };
+      }
+      const checked = store.checkin(member, { task, branch, status });
+      if (view === 'brief') {
+        return { content: [{ type: 'text', text: JSON.stringify({
+          status: checked.status, brief: store.agentBrief(member), listenerNotice: store.listenerNotice(checked), hint: briefHint,
+        }) }] };
+      }
       const snap = store.getBoardSnapshot(member.roomId, { messageLimit: 15, decisionLimit: 10 })!;
       const directPings = snap.messages.filter(m => m.fromMemberId !== member.id && (
         m.toHandle === member.handle || m.toHandle === member.owner ||

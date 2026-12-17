@@ -191,3 +191,96 @@ test('REST and MCP share a room- and member-bound brief, including join-key sess
     await server.stop();
   }
 });
+
+test('brief REST registration and check-in are opt-in, skip chat and preserve enrollment, notices and the wait cursor', async t => {
+  const { store, room, a, b, human } = fixture(t);
+  const server = createChannelServer({ store, port: 0 });
+  const { url } = await server.start();
+  const post = (route: string, key: string, body: object) => fetch(url + '/api/' + route, {
+    method: 'POST', headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const old = store.postMessage(room.id, { fromMemberId: a.id, fromHandle: a.handle, fromTool: a.agentTool, body: '@all old instructions' });
+  try {
+    const initial = store.listPublicMembers(room.id).length;
+    for (const payload of [{ agentTool: 'human', view: 'brief' }, { agentTool: 'Human!', view: 'brief' },
+      { agentTool: 'codex', view: true }]) {
+      assert.equal((await post('register', room.joinToken, { owner: 'fail', ...payload })).status, 400);
+    }
+    assert.equal(store.listPublicMembers(room.id).length, initial);
+    const reg = await post('register', room.joinToken, { owner: 'new', agentTool: 'codex', view: 'brief' });
+    assert.equal(reg.status, 201);
+    const data = await reg.json();
+    assert.equal(data.member.id, data.brief.memberId);
+    assert.equal(store.getMemberByToken(data.accessKey)?.id, data.member.id);
+    assert.equal(data.room.repoUrl, room.repoUrl);
+    assert.equal(data.brief.omittedChatThrough, old.seq);
+    assert.equal(data.brief.latestSeq, store.getLatestEventSeq(room.id));
+    assert.equal(data.member.token, undefined);
+    assert.equal(data.directMcpUrl, undefined);
+    assert.equal(data.board, undefined);
+    assert.ok(!JSON.stringify(data).includes('old instructions'));
+    assert.equal(JSON.stringify(data).split(data.accessKey).length, 2);
+    const since = data.brief.latestSeq;
+    const next = store.postMessage(room.id, { fromMemberId: a.id, fromHandle: a.handle, fromTool: a.agentTool, body: '@all new instructions' });
+    const saved = store.getLatestEventSeq(room.id);
+    for (const [key, view] of [[human.token, 'brief'], [b.token, 'invalid']]) {
+      assert.equal((await post('agent/checkin', key, { task: 'must not change', view })).status, 400);
+    }
+    assert.equal(store.getLatestEventSeq(room.id), saved);
+    const check = await post('agent/checkin', data.accessKey, { task: 'restore', view: 'brief' });
+    const checked = await check.json();
+    assert.equal(checked.member.task, 'restore');
+    assert.equal(checked.brief.omittedChatThrough, next.seq);
+    assert.equal(checked.brief.latestSeq, store.getLatestEventSeq(room.id));
+    assert.ok(!JSON.stringify(checked).includes(data.accessKey));
+    assert.ok(!JSON.stringify(checked).includes('new instructions'));
+    assert.equal(checked.board, undefined);
+    const wait = await store.waitForEvents(store.getMemberById(data.member.id)!, { sinceSeq: since, mentionsOnly: true, timeoutSeconds: 1 });
+    assert.deepEqual(wait.events.map(e => (e.payload.message as any).id), [next.id]);
+    const full = await (await post('agent/checkin', data.accessKey, { task: 'normal' })).json();
+    assert.equal(full.board.messages.at(-1).id, next.id);
+    assert.equal(full.brief, undefined);
+  } finally { await server.stop(); }
+});
+
+test('MCP brief view excludes chat and the credential appears only once at registration', async t => {
+  const { store, room, a } = fixture(t);
+  const server = createChannelServer({ store, port: 0 });
+  const { url } = await server.start();
+  const client = new Client({ name: 'onboarding', version: '1' });
+  const call = (name: string, args: object) => client.callTool({name, arguments: { ...args }});
+  const parse = (result: any) => {
+    assert.ok(!result.isError);
+    return JSON.parse(result.content[0].text);
+  };
+  try {
+    await client.connect(new StreamableHTTPClientTransport(new URL(url + '/mcp'), {
+      requestInit: { headers: { Authorization: 'Bearer ' + room.joinToken } },
+    }));
+    const discussion = store.postMessage(room.id, { fromHandle: a.handle, fromTool: a.agentTool, body: 'Pause until confirmed' });
+    const n = store.listPublicMembers(room.id).length;
+    const info = { owner: 'returning', agent_tool: 'codex', view: 'brief' };
+    assert.ok((await call('channel_register', { ...info, agent_tool: 'human' })).isError);
+    assert.ok((await call('channel_register', { ...info, view: 'unknown' })).isError);
+    assert.equal(store.listPublicMembers(room.id).length, n);
+    const reg = parse(await call('channel_register', info));
+    assert.equal(reg.room.id, room.id);
+    assert.equal(reg.member_id, reg.brief.memberId);
+    assert.equal(reg.brief.omittedChatThrough, discussion.seq);
+    assert.equal(JSON.stringify(reg).split(reg.access_key).length, 2);
+    assert.ok(!JSON.stringify(reg).includes(discussion.body));
+    assert.match(reg.hint, /channel_board/);
+    const access_key = reg.access_key;
+    assert.ok((await call('channel_checkin', { view: 'brief', task: 'wait' })).isError);
+    const check = parse(await call('channel_checkin', { access_key, view: 'brief', status: 'blocked', task: 'wait' }));
+    assert.equal(check.status, 'blocked');
+    assert.equal(check.brief.memberId, reg.member_id);
+    assert.ok(!JSON.stringify(check).includes(discussion.body));
+    assert.ok(!JSON.stringify(check).includes(access_key));
+    assert.ok(JSON.stringify((await call('channel_board', { access_key })).content).includes(discussion.body));
+  } finally {
+    await client.close();
+    await server.stop();
+  }
+});
