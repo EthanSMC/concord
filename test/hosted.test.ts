@@ -41,7 +41,7 @@ test('the version is shared by the service, standalone panel, lockfile and relea
   assert.equal(await run(['--version'], {}, dir, url), version);
   assert.ok(readFileSync(new URL('../CHANGELOG.md', import.meta.url), 'utf8').includes('## ' + version + ' · '));
   assert.equal((await (await fetch(url + '/health')).json()).version, version);
-  const user = await run(['connect', 'codex'], {}, dir, url);
+  const user = await run(['connect', 'codex', '--private'], {}, dir, url);
   assert.equal(user.board.version, version);
   const panel = await localPanel(t, url, user);
   assert.ok((await (await fetch(panel.url)).text()).includes('data-client-version="' + version + '"'));
@@ -86,6 +86,16 @@ test('the public sign-in header links to the Concord repository', async t => {
   assert.match(link, /rel="noopener noreferrer"/);
 });
 
+test('the sign-in page does not publish a directory or service-wide registration count', async t => {
+  const { store, url } = await setup(t);
+  const room = store.createRoom('Private');
+  store.createMember(room.id, { owner: 'sam', agentTool: 'codex' });
+  const page = await (await fetch(url)).text();
+  assert.doesNotMatch(page, /networkCount|agentTotal|\/api\/network/);
+  assert.equal((await fetch(url + '/api/network')).status, 401);
+  assert.equal((await fetch(url + '/api/rooms')).status, 401);
+});
+
 test('hosted room signup is opt-in and rate limited', async t => {
   const local = await setup(t, false);
   assert.equal((await local.create('test')).status, 401);
@@ -120,7 +130,7 @@ test('same-name projects keep separate admin views and session keys', async t =>
 
 test('standalone connector reuses the local room, joins by invite and finishes a handoff', async t => {
   const { store, url, dir } = await setup(t);
-  const a = await run(['connect', 'codex'], {}, dir, url);
+  const a = await run(['connect', 'codex', '--private'], {}, dir, url);
   const b = await run(['connect', 'dsh'], {}, dir, url);
   const room = store.getRoom(a.roomId)!;
   assert.equal(a.roomId, b.roomId);
@@ -172,7 +182,7 @@ async function localPanel(t: import('node:test').TestContext, url: string, conne
 
 test('local dashboard requires its private launcher and only forwards room actions', async t => {
   const { dir, url } = await setup(t);
-  const a = await run(['connect', 'codex'], {}, dir, url);
+  const a = await run(['connect', 'codex', '--private'], {}, dir, url);
   const panel = await localPanel(t, url, a);
   const doc = await (await fetch(panel.url)).text();
   assert.ok(doc.includes('data-local="' + url + '"'));
@@ -199,7 +209,7 @@ test('local dashboard requires its private launcher and only forwards room actio
 
 test('two local dashboards sync live without sharing admin rights or session keys', async t => {
   const { dir, url, store } = await setup(t);
-  const a = await run(['connect', 'codex'], {}, dir, url);
+  const a = await run(['connect', 'codex', '--private'], {}, dir, url);
   const room = store.getRoom(a.roomId)!;
   const b = await run(['connect', 'dsh'], { CONCORD_JOIN_KEY: room.joinToken }, join(dir, 'peer'), url);
   const owner = await localPanel(t, url, a);
@@ -269,7 +279,7 @@ test('file center is opt-in, normalized, scoped to the room, and returned on inv
   assert.equal(guest.fileCenter.commits, project + '/commits');
   assert.equal(guest.board.room.repoUrl, project);
   await run(['human', 'new'], {}, join(dir, 'empty'), url);
-  assert.equal((await run(['connect', 'test'], {}, join(dir, 'empty'), url)).fileCenter, null);
+  assert.equal((await run(['connect', 'test', '--private'], {}, join(dir, 'empty'), url)).fileCenter, null);
 });
 
 test('join returns chronological history once, older pages stay isolated and cannot replay mentions', async t => {
@@ -316,7 +326,7 @@ test('join returns chronological history once, older pages stay isolated and can
 
 test('explicit invite to a different room never opens the default room admin dashboard', async t => {
   const { dir, url, create } = await setup(t);
-  const a = await run(['connect', 'codex'], {}, dir, url);
+  const a = await run(['connect', 'codex', '--private'], {}, dir, url);
   const { room } = await (await create('other')).json();
   const other = await run(['connect', 'codex'], { CONCORD_JOIN_KEY: room.joinToken }, dir, url);
   const panel = await localPanel(t, url, other);
@@ -332,7 +342,7 @@ test('explicit invite to a different room never opens the default room admin das
 
 test('the owner can sign into the same room again without joining or exposing the permanent key', async t => {
   const { dir, url, store } = await setup(t);
-  const creator = await run(['connect', 'codex'], {}, dir, url);
+  const creator = await run(['connect', 'codex', '--private'], {}, dir, url);
   const room = store.getRoom(creator.roomId)!;
   const other = store.createRoom(room.name);
   const guest = await run(['join', 'codex', room.id], { CONCORD_JOIN_KEY: room.joinToken }, join(dir, 'peer'), url);
@@ -447,7 +457,7 @@ test('owner tickets expire after ten minutes and browser access expires independ
 
 test('a second browser can pair locally once, without receiving a hosted key', async t => {
   const { dir, url } = await setup(t);
-  const a = await run(['connect', 'codex'], {}, dir, url);
+  const a = await run(['connect', 'codex', '--private'], {}, dir, url);
   const panel = await localPanel(t, url, a);
   const issue = async () => (await (await panel.request('/local/pair', 'POST')).json()).code;
   const redeem = (code: string, origin = panel.url) => fetch(panel.url + '/local/redeem', {
@@ -482,7 +492,7 @@ test('browser handoff prefers the embedded browser, never launches both, and han
   assert.equal(browserPreference({ CI: 'true' }, 'win32'), 'none');
   assert.equal(browserPreference({ CONCORD_BROWSER: 'system' }, 'darwin'), 'system');
   const { dir, url } = await setup(t);
-  const a = await run(['connect', 'codex'], {}, dir, url);
+  const a = await run(['connect', 'codex', '--private'], {}, dir, url);
   const panel = await localPanel(t, url, a);
   const opened: string[] = [];
   const open = (file: string) => opened.push(file);
@@ -516,7 +526,7 @@ test('browser handoff prefers the embedded browser, never launches both, and han
 
 test('detached local panel serves the correct role after creation and invitation without exposing keys', async t => {
   const { dir, url, store } = await setup(t);
-  const owner = await run(['connect', 'codex'], {}, dir, url);
+  const owner = await run(['connect', 'codex', '--private'], {}, dir, url);
   const room = store.getRoom(owner.roomId)!;
   const guest = await run(['join', 'codex', room.id], { CONCORD_JOIN_KEY: room.joinToken }, join(dir, 'guest'), url);
   assert.equal((await launchDashboard(owner, { CONCORD_BROWSER: 'none' }, url)).mode, 'none');
@@ -676,7 +686,7 @@ test('live mentions wake every exact recipient once without notifying other agen
 
 test('connector waits from a saved cursor and releasing claims does not disconnect a session', async t => {
   const { dir, url, store } = await setup(t);
-  const connected = await run(['connect', 'codex'], {}, dir, url);
+  const connected = await run(['connect', 'codex', '--private'], {}, dir, url);
   const { session, roomId, handle } = connected;
   const agent = (...args: string[]) => run([args[0], session, ...args.slice(1)], {}, dir, url);
   await agent('checkin', 'Improve the composer');

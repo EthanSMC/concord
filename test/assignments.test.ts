@@ -144,6 +144,16 @@ test('MCP assignments use the same authenticated state as REST and chat cannot s
     const snapshot = await result.text();
     assert.doesNotMatch(snapshot, /(?:cadm|cjoin|cc)_[\w-]{12,}/);
     assert.equal(JSON.parse(snapshot).message.body, spec.task);
+    assert.equal((await call(path, other.token, { action: 'queued' })).status, 404);
+    assert.equal((await call(path, receiver.token, { action: 'queued' })).status, 200);
+    const pending = await (await call('tasks', human.token)).json();
+    assert.equal(pending.tasks.length, 1);
+    assert.equal(pending.tasks[0].queued, true);
+    assert.equal(pending.tasks[0].status, 'pending');
+    assert.equal(pending.tasks[0].message.body, spec.task);
+    assert.equal((await call('tasks?before=0', human.token)).status, 400);
+    assert.equal((await call('tasks', room.joinToken)).status, 401);
+    assert.deepEqual((await (await call('tasks', other.token)).json()).tasks, []);
     assert.equal((await call(path, receiver.token, { action: 'start' })).status, 200);
     assert.equal((await call(path, receiver.token, { action: 'finish', commit: 'bad' })).status, 400);
     const finish = { action: 'finish', commit: 'f'.repeat(40) };
@@ -154,6 +164,14 @@ test('MCP assignments use the same authenticated state as REST and chat cannot s
     assert.equal(store.listActiveClaims(room.id).length, 0);
     const summary = await client.callTool({ name: 'channel_board', arguments: {} });
     assert.match(JSON.stringify(summary.content), /ffffffffffff/);
+    for (let i = 0; i < 70; i++) store.postMessage(room.id, { fromHandle: 'Sam', fromTool: 'human', body: 'Other chat' });
+    assert.ok(!store.joinSnapshot(room.id).messages.some(m => m.kind === 'assignment'));
+    const cards = await (await call('tasks', room.adminToken)).json();
+    assert.equal(cards.tasks.length, 1);
+    assert.equal(cards.tasks[0].queued, false);
+    assert.equal(cards.tasks[0].status, 'task_done');
+    assert.deepEqual(cards.tasks[0].updates.map((m: {kind:string}) => m.kind), ['task_working', 'task_done']);
+    assert.doesNotMatch(JSON.stringify(cards), /(?:cadm|cjoin|cc)_[\w-]{12,}/);
     const goal = await client.callTool({ name: 'channel_assign', arguments: { to: spec.to, task: spec.task } });
     assert.ok(!goal.isError);
     const route = 'agent/tasks/' + store.getLatestEventSeq(room.id);
@@ -166,6 +184,20 @@ test('MCP assignments use the same authenticated state as REST and chat cannot s
     await client.close();
     await server.stop();
   }
+});
+
+test('older task pages use a stable assignment cursor, independent of chat and new assignments', t => {
+  const { store, room, sender, receiver, spec } = fixture(t);
+  const first = assignTask(store, sender, spec);
+  for (let i = 0; i < 50; i++) assignTask(store, sender, { ...spec, task: 'Fix ' + i });
+  const page = store.taskPage(room.id);
+  assert.equal(page.tasks.length, 50);
+  assert.ok(page.before);
+  assignTask(store, sender, spec);
+  updateTask(store, receiver, first.seq, { action: 'block', reason: 'conflict' });
+  const older = store.taskPage(room.id, page.before);
+  assert.equal(older.before, null);
+  assert.deepEqual(older.tasks.map(t => [t.message.id, t.status]), [[first.message.id, 'task_blocked']]);
 });
 
 test('host and invited people can create real tasks but cannot impersonate members or control execution', async t => {

@@ -10,8 +10,9 @@ import { publicRepoUrl } from './repository.js';
 import { assignTask, assignedTask, updateTask } from './assignments.js';
 import { currentRelease } from './release.js';
 import { createConcordMcpServer, type McpAuthContext } from './mcp.js';
+import { AdmissionError } from './admission-proof.js';
 import { humanSessionSeconds } from './humans.js';
-import { ownerSessionSeconds, type ChannelStore } from './store.js';
+import { briefRequested, ownerSessionSeconds, type ChannelStore } from './store.js';
 import type { DecisionStatus, Member, MessageKind, PresenceStatus, Room } from './types.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -216,6 +217,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
   const secure = defaultPublicUrl.startsWith('https://');
   const allowRequest = hostedLimiter();
   const allowSignup = hostedLimiter();
+  const allowCloudAdmission = hostedLimiter();
   const activeSseResponses = new Set<ServerResponse>();
   const activeIntervals = new Set<NodeJS.Timeout>();
 
@@ -331,8 +333,9 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         res.end();
         return;
       }
-      const creating = req.method === 'POST' && pathname === '/api/rooms';
+      const creating = req.method === 'POST' && (pathname === '/api/rooms' || pathname === '/api/agent-access/createproject');
       if (store.hosted && pathname !== '/health' && (!allowRequest(req, creating) ||
+          (pathname === '/api/agent-access/cloudapply' && req.method === 'POST' && !allowCloudAdmission(req, true)) ||
           (pathname === '/api/human/create' && req.method === 'POST' && !allowSignup(req, true)))) {
         res.setHeader('Retry-After', '60');
         sendJson(res, 429, { error: 'Rate limit reached. Try again in a minute.' });
@@ -342,6 +345,15 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
       if (req.method === 'GET' && pathname === '/health') {
         sendJson(res, 200, { ok: true, service: 'concord', version: currentRelease.id });
         return;
+      }
+
+      // Do not accept a dashboard cookie, URL key or join token here. New
+      // devices prove possession separately on every operation.
+      const admission = pathname.match(/^\/api\/agent-access\/([a-z]+)$/);
+      if (admission && req.method === 'POST') {
+        const input = await readJsonBody(req, 12 * 1024);
+        const result = store.admission.handle(admission[1], extractBearer(req), input, expectedOrigin);
+        return sendJson(res, 200, result);
       }
 
       // Streamable HTTP MCP routes:
@@ -422,6 +434,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         const body = (await readJsonBody(req)) as
           | {
               joinKey?: string;
+              view?: string;
               owner?: string;
               agentTool?: string;
               handle?: string;
@@ -448,6 +461,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           return;
         }
 
+        const brief = briefRequested(body.view, body.agentTool);
         const handleBase = body.handle?.trim()
           ? body.handle.trim()
           : body.sessionLabel?.trim()
@@ -463,18 +477,19 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             task: body.task,
           });
           const baseUrl = deriveBaseUrl(req, defaultPublicUrl);
-          const board = store.joinSnapshot(room.id);
+          const { token, ...identity } = member;
           sendJson(res, 201, {
             room: {
               id: room.id,
               name: room.name,
               repoUrl: publicRepoUrl(room.repoUrl),
             },
-            member,
-            accessKey: member.token,
+            member: brief ? identity : member,
+            accessKey: token,
             mcpUrl: `${baseUrl}/mcp`,
-            directMcpUrl: `${baseUrl}/mcp/t/${member.token}`,
-            board,
+            ...(brief ? { brief: store.agentBrief(member) } : {
+              directMcpUrl: `${baseUrl}/mcp/t/${token}`, board: store.joinSnapshot(room.id),
+            }),
           });
         } catch (err) {
           sendJson(res, 403, { error: err instanceof Error ? err.message : 'Registration failed' });
@@ -616,6 +631,49 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           return;
         }
 
+        if (pathname === '/api/agent/capabilities' && (req.method === 'GET' || req.method === 'POST')) {
+          if (auth.role !== 'member' || auth.member.agentTool === 'human') {
+            return sendJson(res, 403, { error: 'An agent session is required.' });
+          }
+          if (req.method === 'POST') {
+            return sendJson(res, 200, store.capabilities.update(auth.member, await readJsonBody(req)));
+          }
+          const params = reqUrl.searchParams;
+          for (const key of params.keys()) {
+            if (params.getAll(key).length > 1) throw new InputError('Duplicate filter.');
+          }
+          const args = Object.fromEntries(params);
+          if (params.has('nodeMajor') && !/^[1-9]\d{0,2}$/.test(args.nodeMajor)) throw new InputError('Invalid nodeMajor.');
+          return sendJson(res, 200, store.capabilities.find(auth.member, {
+            ...args, ...(params.has('nodeMajor') && { nodeMajor: Number(args.nodeMajor) }),
+          }));
+        }
+
+        if (req.method === 'GET' && pathname === '/api/agent/brief') {
+          if (auth.role !== 'member' || auth.member.agentTool === 'human') {
+            return sendJson(res, 403, { error: 'An agent session is required.' });
+          }
+          const query = reqUrl.searchParams;
+          for (const key of query.keys()) {
+            if (!['section', 'ref', 'before'].includes(key) || query.getAll(key).length !== 1) {
+              throw new InputError('Expected only section, ref or before, at most once each.');
+            }
+          }
+          const result = store.agentBrief(auth.member, Object.fromEntries(query));
+          sendJson(res, result ? 200 : 404, result ?? { error: 'Item unavailable. Refresh the brief.' });
+          return;
+        }
+
+        if (req.method === 'GET' && pathname === '/api/tasks') {
+          const before = reqUrl.searchParams.get('before');
+          if (before !== null && (!/^[1-9]\d*$/.test(before) || !Number.isSafeInteger(Number(before)))) {
+            sendJson(res, 400, { error: 'Expected a positive task number.' });
+            return;
+          }
+          sendJson(res, 200, store.taskPage(auth.room.id, before ? Number(before) : undefined));
+          return;
+        }
+
         // The dashboard and agent clients share validation and delivery. Only
         // a verified agent recipient may read or update the execution record.
         if (req.method === 'POST' && (pathname === '/api/tasks' || pathname === '/api/agent/assign')) {
@@ -653,19 +711,24 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             return;
           }
           const body = (await readJsonBody(req)) as
-            | { task?: string; branch?: string; status?: PresenceStatus }
+            | { task?: string; branch?: string; status?: PresenceStatus; view?: string }
             | undefined;
           if (!body?.task?.trim()) {
             sendJson(res, 400, { error: 'task is required' });
             return;
           }
+          const brief = briefRequested(body.view, auth.member.agentTool);
           const member = store.checkin(auth.member, {
             task: body.task,
             branch: body.branch,
             status: body.status,
           });
-          const board = store.getBoardSnapshot(auth.room.id, { messageLimit: 15, decisionLimit: 10 });
-          sendJson(res, 200, { member, board, listenerNotice: store.listenerNotice(member) });
+          sendJson(res, 200, { member, listenerNotice: store.listenerNotice(member),
+            ...(brief ? { brief: store.agentBrief(auth.member) } : {
+              pendingAdmissions: store.admission.notice(auth.member),
+              board: store.getBoardSnapshot(auth.room.id, { messageLimit: 15, decisionLimit: 10 }),
+            }),
+          });
           return;
         }
 
@@ -1064,7 +1127,9 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
       res.end('Not Found');
     } catch (err) {
       if (!res.headersSent) {
-        if (err instanceof InputError || err instanceof SyntaxError || err instanceof URIError || err instanceof TypeError) {
+        if (err instanceof AdmissionError) {
+          sendJson(res, err.status, { error: err.code });
+        } else if (err instanceof InputError || err instanceof SyntaxError || err instanceof URIError || err instanceof TypeError) {
           sendJson(res, 400, { error: err instanceof InputError ? err.message : 'Invalid request' });
         } else {
           sendJson(res, 500, { error: 'Internal server error' });

@@ -1,4 +1,7 @@
 import { Humans, type Profile } from './humans.js';
+import { readBrief, type BriefQuery } from './brief.js';
+import { CapabilityDirectory } from './capabilities.js';
+import { ProjectAdmission } from './admission.js';
 import { InputError } from './hosted.js';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -56,6 +59,16 @@ function sanitizeHandlePart(value: string): string {
   return cleaned || 'agent';
 }
 
+// Validate the optional view *before* creating a member or recording a check-in.
+// Apply the same normalization that createMember uses for human identities.
+export function briefRequested(view: unknown, agentTool: string) {
+  if (view === undefined || view === 'full') return false;
+  if (view !== 'brief' || sanitizeHandlePart(agentTool) === 'human') {
+    throw new InputError('Use view "full" or request "brief" for an agent.');
+  }
+  return true;
+}
+
 // Personal invitations accept names in the user's own writing system.
 function displayName(value: string): string {
   const name = value.normalize('NFC').trim()
@@ -78,6 +91,8 @@ export interface ReleaseResult {
 
 export class ChannelStore {
   private db: DatabaseSync;
+  readonly capabilities = new CapabilityDirectory(this);
+  readonly admission: ProjectAdmission;
   readonly humans: Humans;
   public readonly events: ChannelEventBus;
   // Volatile presence only. A check-in or open dashboard is not an agent waiting for work.
@@ -121,6 +136,7 @@ export class ChannelStore {
     this.db = new DatabaseSync(dbPath);
     this.events = eventBus ?? new ChannelEventBus();
     this.initSchema();
+    this.admission = new ProjectAdmission(this.db, this);
     this.humans = new Humans(this.db);
     // Bound the hosted database to 2 GiB with SQLite's default 4 KiB pages.
     if (hosted) this.db.exec('PRAGMA max_page_count = 524288');
@@ -203,6 +219,9 @@ export class ChannelStore {
 
       CREATE INDEX IF NOT EXISTS idx_messages_room_seq
         ON messages (room_id, seq);
+      CREATE INDEX IF NOT EXISTS idx_task_progress
+        ON messages (room_id, reply_to, seq)
+        WHERE kind IN ('task_working', 'task_blocked', 'task_done');
 
       CREATE TABLE IF NOT EXISTS decisions (
         id TEXT PRIMARY KEY,
@@ -235,6 +254,8 @@ export class ChannelStore {
 
       CREATE INDEX IF NOT EXISTS idx_events_room_seq
         ON events (room_id, seq);
+      CREATE INDEX IF NOT EXISTS idx_assignment_events ON events (room_id, seq)
+        WHERE type = 'message' AND json_extract(payload_json, '$.assignment.recipient') IS NOT NULL;
 
       CREATE TABLE IF NOT EXISTS published_releases (
         id TEXT PRIMARY KEY,
@@ -271,6 +292,7 @@ export class ChannelStore {
   }
 
   close(): void {
+    this.capabilities.clear();
     this.db.close();
   }
 
@@ -388,6 +410,7 @@ export class ChannelStore {
       .prepare(`UPDATE rooms SET name = ?, repo_url = ?, allow_self_register = ? WHERE id = ?`)
       .run(nextName, nextRepo, nextAllow ? 1 : 0, roomId);
     if (nextRepo !== current.repoUrl) {
+      this.capabilities.clear(roomId);
       this.recordEvent(roomId, 'room_updated', 'admin', null, 'Updated the project repository', {});
     }
     return { ...current, name: nextName, repoUrl: nextRepo, allowSelfRegister: nextAllow };
@@ -435,8 +458,10 @@ export class ChannelStore {
 
   createMember(
     roomId: string,
-    input: { owner: string; agentTool: string; handle?: string }
+    input: { owner: string; agentTool: string; handle?: string },
+    pending?: ChannelEvent[]
   ): Member {
+    this.admission.expire();
     if (this.hosted && Number(this.db.prepare('SELECT COUNT(*) AS n FROM members WHERE room_id = ? AND revoked_at IS NULL').get(roomId)?.n) >= 200) {
       throw new InputError('Room session limit reached. Revoke unused sessions first.');
     }
@@ -502,7 +527,7 @@ export class ChannelStore {
       memberId: member.id,
       handle: member.handle,
       agentTool: member.agentTool,
-    });
+    }, pending);
 
     return member;
   }
@@ -512,7 +537,8 @@ export class ChannelStore {
       .prepare(
         `SELECT id, room_id, handle, owner, agent_tool, token, branch, task, status, last_seen_at, created_at, revoked_at
          FROM members
-         WHERE token = ? AND revoked_at IS NULL`
+         WHERE token = ? AND revoked_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM admission_requests r WHERE r.member_id=members.id)`
       )
       .get(token) as Record<string, unknown> | undefined;
     return row ? this.mapMember(row) : null;
@@ -584,6 +610,7 @@ export class ChannelStore {
   }
 
   listMembersWithTokens(roomId: string): Member[] {
+    this.admission.expire();
     const rows = this.db
       .prepare(
         `SELECT id, room_id, handle, owner, agent_tool, token, branch, task, status, last_seen_at, created_at, revoked_at
@@ -609,6 +636,7 @@ export class ChannelStore {
     const ts = nowIso();
     this.db.prepare(`UPDATE members SET revoked_at = ?, status = 'offline' WHERE id = ?`).run(ts, memberId);
     this.humans.unlinkMember(memberId);
+    this.capabilities.withdraw(roomId, memberId);
     // Release any active claims held by the revoked member
     this.db
       .prepare(`UPDATE claims SET released_at = ? WHERE room_id = ? AND member_id = ? AND released_at IS NULL`)
@@ -651,6 +679,7 @@ export class ChannelStore {
          WHERE id = ?`
       )
       .run(branch, task, status, ts, member.id);
+    if (status === 'offline' || status === 'blocked') this.capabilities.withdraw(member.roomId, member.id);
 
     this.recordEvent(
       member.roomId,
@@ -993,19 +1022,22 @@ export class ChannelStore {
   markMentionQueued(member: Member, eventSeq: number) {
     const source = this.getMention(member, eventSeq);
     if (!source) return false;
-    const id = source.message.id;
+    if (!source.replyId) this.markQueued(member, source.message.id);
+    return true;
+  }
+
+  markQueued(member: Member, id: string) {
     const members = this.queued.get(id) ?? new Set<string>();
-    if (!source.replyId && !members.has(member.id)) {
+    if (!members.has(member.id)) {
       members.add(member.id);
       this.queued.set(id, members);
       if (this.queued.size > 1000) this.queued.delete(this.queued.keys().next().value!);
       this.presence.emit('queued:' + member.roomId, id, member.id);
     }
-    return true;
   }
 
   // Lookup and insert stay synchronous so retries do not send a second answer.
-  replyToMention(member: Member, eventSeq: number, body: string) {
+  replyToMention(member: Member, eventSeq: number, body: string, pending?: ChannelEvent[]) {
     const source = this.getMention(member, eventSeq);
     if (!source) return null;
     if (source.replyId) return { id: source.replyId, duplicate: true };
@@ -1013,7 +1045,7 @@ export class ChannelStore {
       fromMemberId: member.id, fromHandle: member.handle, fromTool: member.agentTool,
       toHandle: source.message.fromMemberId ? source.message.fromHandle : null,
       body, replyTo: source.message.id,
-    });
+    }, pending);
     return { id: reply.id, duplicate: false };
   }
 
@@ -1117,6 +1149,33 @@ export class ChannelStore {
 
   listMessages(roomId: string, limit = 30): Message[] {
     return this.messagePage(roomId, limit).messages;
+  }
+
+  // Page the assignments themselves. A result may be thousands of chat
+  // messages newer than its parent. Only typed progress from its assignee
+  // belongs to the card. Never expose the private execution record here.
+  taskPage(roomId: string, before = Number.MAX_SAFE_INTEGER) {
+    // Event numbers are the task IDs used for claims, worktrees and the CLI.
+    // The message sequence is a separate cursor for the chat history.
+    const rows = this.db.prepare(
+      "SELECT seq, payload_json FROM events WHERE room_id = ? AND seq < ? AND type = 'message' " +
+      "AND json_extract(payload_json, '$.assignment.recipient') IS NOT NULL ORDER BY seq DESC LIMIT 51"
+    ).all(roomId, before);
+    const more = rows.length > 50;
+    if (more) rows.pop();
+    const progress = this.db.prepare(
+      "SELECT * FROM messages WHERE room_id = ? AND reply_to = ? AND from_member_id = ? " +
+      "AND kind IN ('task_working', 'task_blocked', 'task_done') ORDER BY seq"
+    );
+    const tasks = rows.map(row => {
+      const { message, assignment } = JSON.parse(String(row.payload_json)) as {
+        message: Message; assignment: { recipient: string };
+      };
+      const updates = progress.all(roomId, message.id, assignment.recipient).map(r => this.mapMessage(r));
+      return { seq: Number(row.seq), message, updates, status: updates.at(-1)?.kind ?? 'pending',
+        queued: !updates.length && this.queued.has(message.id) };
+    });
+    return { tasks, before: more ? tasks.at(-1)!.seq : null };
   }
 
   // Read by immutable message sequence. Other rooms and concurrent new posts
@@ -1227,6 +1286,26 @@ export class ChannelStore {
       .prepare(`SELECT COALESCE(MAX(seq), 0) AS max_seq FROM events WHERE room_id = ?`)
       .get(roomId) as Record<string, unknown>;
     return Number(row.max_seq ?? 0);
+  }
+
+  // Offers are process-local, but another connection can revoke a member,
+  // pause a session or relink a room. A later reconnect must not revive the
+  // old offer. Read only changes since the oldest live offer in this room.
+  testOfferCutoffs(roomId: string, sinceSeq: number) {
+    const rows = this.db.prepare(`
+      WITH interruptions AS (
+        SELECT CASE WHEN type='checkin' THEN actor_handle END AS holder, MAX(seq) AS cutoff
+        FROM events WHERE room_id=? AND seq>? AND (
+          (type='room_updated' AND actor_handle='admin') OR
+          (type='checkin' AND json_extract(payload_json,'$.status') IN ('blocked','offline'))
+        ) GROUP BY holder
+      )
+      SELECT m.id, MAX(COALESCE(i.cutoff,0),
+        COALESCE((SELECT cutoff FROM interruptions WHERE holder IS NULL),0)) AS cutoff
+      FROM members m LEFT JOIN interruptions i ON i.holder=m.handle
+      WHERE m.room_id=? AND m.revoked_at IS NULL AND m.agent_tool!='human'
+        AND m.status NOT IN ('blocked','offline')`).all(roomId, sinceSeq, roomId);
+    return new Map(rows.map(row => [String(row.id), Number(row.cutoff)]));
   }
 
   listEventsSince(roomId: string, sinceSeq: number, limit = 50): ChannelEvent[] {
@@ -1379,6 +1458,15 @@ export class ChannelStore {
   // event cursor from which listeners start. Older mentions are context only.
   joinSnapshot(roomId: string) {
     return this.getBoardSnapshot(roomId, { messageLimit: 60, decisionLimit: 30, eventLimit: 40 })!;
+  }
+
+  agentBrief(member: Member, query: BriefQuery = {}) {
+    const current = this.getMemberById(member.id);
+    if (!current || current.roomId !== member.roomId || current.token !== member.token ||
+        current.revokedAt || current.agentTool === 'human' || this.admission.directOnly(member.id)) {
+      throw new InputError('An active agent credential is required.');
+    }
+    return readBrief(this.db, current, this.getLatestEventSeq(current.roomId), query, this.admission.notice(current));
   }
 
   getBoardSnapshot(

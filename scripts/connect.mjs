@@ -1,33 +1,44 @@
 #!/usr/bin/env node
 // Standalone client. Only Node built-ins, no installation or MCP restart needed.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { createHash, randomInt, randomUUID, verify } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, randomInt, randomUUID, sign, verify } from 'node:crypto';
 import {
   existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, watch, writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
-import { basename, dirname, resolve, join } from 'node:path';
+import { basename, dirname, isAbsolute, relative, resolve, join, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
 
 const hosted = 'https://concord.siduslab.tech';
 // Pinned downloads run without package.json. CI checks this against the server.
-export const clientVersion = '1.0.5';
+export const clientVersion = '1.1.0';
 const updatePublicKey = 'MCowBQYDK2VwAyEApeCorUbgTSqINWdKZgMaxBWT/Pp14fHRWc+u05/NePM=';
 const client = fileURLToPath(import.meta.url);
 const sessionId = /^mem_[a-f0-9]+$/;
 
+// A temporary process/IO failure cannot establish that a project has no
+// binding. Retry local reads once and stop instead of creating a new room.
+function readProjectGit(cwd, args) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      return execFileSync('git', args, { cwd, timeout: attempt ? 8000 : 2500, encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    } catch (error) {
+      if (!error.signal && !['ETIMEDOUT', 'EAGAIN', 'EMFILE', 'ENFILE', 'EIO'].includes(error.code)) return null;
+    }
+  }
+  throw new AccessError('project_lookup_failed');
+}
+
 function projectId(cwd = process.cwd()) {
-  let root = cwd;
-  try {
-    // Worktrees share a room. The project ID and local paths stay on this computer.
-    root = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'],
-      { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-  } catch { /* Non-Git projects use the working directory. */ }
+  // Worktrees share a room. The project ID and local paths stay on this computer.
+  const root = readProjectGit(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir']) || cwd;
   return createHash('sha256').update(realpathSync(root)).digest('hex').slice(0, 24);
 }
 
@@ -40,12 +51,7 @@ function githubRepoUrl(value) {
 }
 
 function localRepository(cwd = process.cwd()) {
-  try {
-    const origin = execFileSync('git', ['remote', 'get-url', 'origin'], {
-      cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000,
-    });
-    return githubRepoUrl(origin);
-  } catch { return null; }
+  return githubRepoUrl(readProjectGit(cwd, ['remote', 'get-url', 'origin']));
 }
 
 function fileCenter(room) {
@@ -367,7 +373,7 @@ async function updateClient(dir, id, base, env, action) {
   if (binding?.enabled && board.currentMember.status !== 'offline' && (!running || legacy)) {
     if (legacy && listenerStatus(dir, id).state === 'working') throw new Error('Busy listener.');
     await startListener(dir, id, base, env, legacy ? {
-      adapter: binding.adapter || 'codex', threadId: binding.threadId, handle: binding.handle, cursor: binding.cursor,
+      adapter: binding.adapter || 'codex', threadId: binding.threadId, handle: board.currentMember.handle, cursor: binding.cursor,
     } : undefined);
   }
   // Give an idle listener time to acknowledge the handoff. A busy listener
@@ -417,7 +423,8 @@ function boundSession(dir, base, roomId, conversation) {
   for (const name of readdirSync(dir)) {
     const match = name.match(/^(mem_[a-f0-9]+)\.json$/);
     if (!match) continue;
-    const stored = maybeRead(filesFor(dir, match[1]).config) || maybeRead(join(dir, name))?.pendingBinding;
+    const session = maybeRead(join(dir, name));
+    const stored = maybeRead(filesFor(dir, match[1]).config) || session?.pendingBinding || session?.admissionBinding;
     if (stored?.base === base && stored.roomId === roomId && stored.threadId === conversation.threadId &&
         (stored.adapter || 'codex') === conversation.adapter) return match[1];
   }
@@ -478,11 +485,14 @@ export async function startListener(dir, id, base, env, initial) {
   const sessionFile = join(dir, id + '.json');
   const session = read(sessionFile);
   const { roomId, pendingBinding } = session;
+  const original = session.admissionBinding;
   const active = maybeRead(config);
   if (!active && !initial) return listenerStatus(dir, id);
   const adapter = active ? active.adapter || 'codex' : initial.adapter;
   const thread = active?.threadId || initial?.threadId;
   if (!Object.hasOwn(adapters, adapter) || typeof thread !== 'string' || !adapters[adapter].valid(thread) ||
+      (original && (thread !== original.threadId || adapter !== original.adapter ||
+        original.roomId !== roomId || original.base !== base)) ||
       (active && (active.roomId !== roomId || active.base !== base)) ||
       (!active && pendingBinding && (thread !== pendingBinding.threadId || adapter !== pendingBinding.adapter ||
         pendingBinding.base !== base || pendingBinding.roomId !== roomId)) ||
@@ -500,20 +510,25 @@ export async function startListener(dir, id, base, env, initial) {
   // The joining conversation chooses the checkout. Neither the room nor the
   // local panel can pass in a path for the listener to execute against.
   let checkout = active?.checkout;
-  if (!checkout && initial && projectId() === basename(dir)) {
-    try {
-      checkout = realpathSync(execFileSync('git', ['rev-parse', '--show-toplevel'],
-        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim());
-    } catch { /* Conversation-only projects can still receive mentions. */ }
+  if ((!checkout || !existsSync(checkout)) && initial && projectId() === basename(dir)) {
+    const root = readProjectGit(process.cwd(), ['rev-parse', '--show-toplevel']);
+    if (root) checkout = realpathSync(root);
   }
-  if (active && initial && (active.checkout !== checkout || env.CONCORD_TASKS === '0' || env.CONCORD_AUTO_UPDATE === '0')) {
+  // Early mention-only listeners did not persist the handle or checkout.
+  // Repair only a verified reconnect to this same conversation and project.
+  // Neither a task payload nor a room message can supply these values.
+  const repair = active && initial && (active.checkout !== checkout ||
+    (!active.handle && !!initial.handle) || (!native && !active.codexHome));
+  if (active && initial && (repair || env.CONCORD_TASKS === '0' || env.CONCORD_AUTO_UPDATE === '0')) {
     active.checkout = checkout;
+    active.handle ||= initial.handle;
+    if (!native) active.codexHome ||= childEnv.CODEX_HOME;
     if (env.CONCORD_TASKS === '0') active.tasksEnabled = false;
     if (env.CONCORD_AUTO_UPDATE === '0') active.autoUpdate = false;
     replace(config, active);
   }
   const upgrading = active?.enabled && initial && isRunning(lock) &&
-    ((maybeRead(lock)?.client !== client && maybeRead(lock)?.version !== clientVersion) ||
+    (repair || (maybeRead(lock)?.client !== client && maybeRead(lock)?.version !== clientVersion) ||
       (native && listenerStatus(dir, id).lastFailed));
   if (!upgrading && active?.enabled && isRunning(lock)) return listenerStatus(dir, id);
   if (native ? !supportsNative(adapter, childEnv, cwd) : !hasQueue(childEnv)) {
@@ -669,7 +684,7 @@ function saveReference(dir, thread, id, seq, task = false) {
   for (let n = 1; n < 10000; n++) {
     const ref = n === 1 ? String(seq) : seq + '-' + n;
     const file = join(folder, ref + '.json');
-    try { save(file, { project, id, seq, task }); return ref; }
+    try { save(file, { project, id, seq, task, ...(task && { submission: randomUUID() }) }); return ref; }
     catch (error) {
       if (error.code !== 'EEXIST') throw error;
       const old = maybeRead(file);
@@ -707,15 +722,19 @@ export function wakeNotice(message, handle, ref) {
 // The CLI's --message would put room text in the process list. Instead send
 // structured input through the local app server's standard input. Codex sees
 // the skill as a separate attachment, never as part of the user's message.
-function submitMention(thread, text, skill, name = skillName) {
+function submitMention(thread, text, skill, name = skillName, submission = randomUUID()) {
   return new Promise((resolve, reject) => {
     const child = spawn(codexCli(process.env), ['app-server', '--stdio'], {
       windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
     });
     const lines = createInterface({ input: child.stdout });
-    let accepted = false, done = false, idleCheck;
+    let accepted = false, done = false, idleCheck, resumeRetry, resumeAttempts = 0;
     const send = (id, method, params) => child.stdin.write(JSON.stringify({ id, method, params }) + '\n');
     const timeout = setTimeout(() => close('queued'), 30000);
+    function resume() {
+      resumeAttempts++;
+      send(3, 'thread/resume', { threadId: thread, excludeTurns: true });
+    }
     function checkIdle(ms) {
       clearTimeout(idleCheck);
       idleCheck = setTimeout(() => send(4, 'thread/queue/list', { threadId: thread, limit: 1 }), ms);
@@ -725,6 +744,7 @@ function submitMention(thread, text, skill, name = skillName) {
       done = true;
       clearTimeout(timeout);
       clearTimeout(idleCheck);
+      clearTimeout(resumeRetry);
       lines.close();
       child.stdin.end();
       if (accepted) resolve(state);
@@ -746,18 +766,25 @@ function submitMention(thread, text, skill, name = skillName) {
       if (packet.error) {
         // A busy desktop conversation already owns this thread. It watches
         // its own queue. Resumption errors must never enqueue a second copy.
-        close(accepted && /active writer/i.test(packet.error.message) ? 'listening' : 'queued');
+        if (accepted && /active writer/i.test(packet.error.message)) return close('listening');
+        if (name === taskSkillName && accepted && packet.id === 3 && resumeAttempts < 3) {
+          // The queue owns the submission now. Retry waking this exact
+          // conversation without submitting the task again.
+          resumeRetry = setTimeout(resume, resumeAttempts * 500);
+          return;
+        }
+        close('queued');
       } else if (packet.id === 1) {
         send(undefined, 'initialized', undefined);
         send(2, 'thread/queue/add', {
-          threadId: thread, clientUserMessageId: randomUUID(), input: [
+          threadId: thread, clientUserMessageId: submission, input: [
             { type: 'text', text, text_elements: [] },
             { type: 'skill', name, path: skill },
           ],
         });
       } else if (packet.id === 2 && packet.result?.queuedSubmission?.id) {
         accepted = true;
-        send(3, 'thread/resume', { threadId: thread, excludeTurns: true });
+        resume();
       } else if (packet.id === 3) {
         if (packet.result?.thread?.id !== thread) return close('queued');
         clearTimeout(timeout);
@@ -969,7 +996,7 @@ export async function listenSession(dir, id, failedVersion) {
           if (assigned) {
             const path = '/api/agent/tasks/' + event.seq;
             const task = await api(path, session.accessKey);
-            if ((task.status === 'pending' || (native && task.status === 'task_working')) && current() && !signal.aborted) {
+            if ((task.status === 'pending' || task.status === 'task_working') && current() && !signal.aborted) {
               const live = read(config);
               const reason = live.tasksEnabled === false ? 'disabled' :
                 !validCheckout(dir, live, task) ? 'repository' : null;
@@ -981,11 +1008,12 @@ export async function listenSession(dir, id, failedVersion) {
               } else if (!handler) {
                 await api(path, session.accessKey, { action: 'block', reason: reason || 'review' });
               } else {
-                const ref = saveReference(dir, binding.threadId, id, event.seq, true);
-                const sender = preview(task.message.fromHandle).replaceAll('#', '＃');
-                const title = 'Concord · ' + sender + ' 指派任务 · #' + ref;
-                const state = await submitMention(binding.threadId, title, handler, taskSkillName);
-                update({ cursor: event.seq, lastQueued: event.seq, state });
+                const queued = await dispatchCodexTask(dir, id, event.seq, live, handler, signal);
+                if (!current() || signal.aborted) break;
+                if (queued) {
+                  update({ cursor: event.seq, lastQueued: event.seq, state: queued.state });
+                  await api(path, session.accessKey, { action: 'queued' }).catch(() => {});
+                }
               }
             }
             update({ cursor: event.seq });
@@ -1231,9 +1259,40 @@ async function nativeTask(dir, id, seq, binding, signal) {
   }
 }
 
-async function workOnTask(action, ref, reason, env, home, base) {
+// A busy conversation may hold a queued entry for a long time. Validate
+// delivery here, then acquire claims only when its handler starts execution.
+async function dispatchCodexTask(dir, id, seq, binding, handler, signal) {
+  const home = resolve(dir, '../../..');
+  const ref = saveReference(dir, binding.threadId, id, seq, true);
+  const file = join(referenceDir(home, binding.threadId), ref + '.json');
+  const step = (action, reason) => workOnTask(action, ref, reason, binding.threadId, home, binding.base);
+  // The same client message ID survives a lost response or retry.
+  // An accepted queue entry is never submitted a second time on resume errors.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (signal.aborted) return;
+    const job = await step('task-check');
+    if (job.status === 'busy') throw new Error('Task is busy.');
+    if (signal.aborted || !['task_working', 'pending'].includes(job.status)) return;
+    const title = 'Concord · 指派任务 · #' + ref + '\n' +
+      '立即使用随附的 concord-task 技能核验此编号并执行任务。' +
+      (job.needsFiles ? '先选择并认领所需文件。' : '核验后认领指定文件，在独立工作区执行。') +
+      '完成后报告测试和本地提交，无法执行时报告阻塞原因。';
+    const { submission } = read(file);
+    try {
+      const state = await submitMention(binding.threadId, title, handler, taskSkillName, submission);
+      return { state };
+    } catch {
+      if (signal.aborted) return;
+      if (attempt < 2) await delay(1000 * (attempt + 1), undefined, { signal });
+    }
+  }
+  // Do not strand claims or starve the next task on a broken local transport.
+  await step('task-block', 'delivery');
+}
+
+async function workOnTask(action, ref, reason, thread, home, base) {
   if (!reference.test(ref)) throw new Error('Invalid assignment reference.');
-  const file = join(referenceDir(home, env.CODEX_THREAD_ID), ref + '.json');
+  const file = join(referenceDir(home, thread), ref + '.json');
   if (!existsSync(file)) return { unavailable: true };
   // Serialize duplicate deliveries and manual retries for this reference.
   const lock = file + '.pid';
@@ -1246,7 +1305,7 @@ async function workOnTask(action, ref, reason, env, home, base) {
     if (error.code === 'EEXIST') return { status: 'busy' };
     throw error;
   }
-  const origin = { adapter: 'codex', threadId: env.CODEX_THREAD_ID };
+  const origin = { adapter: 'codex', threadId: thread };
   try { return await processTask(action, ref, reason, origin, home, base, file); }
   finally { if (maybeRead(lock)?.pid === process.pid) unlinkSync(lock); }
 }
@@ -1268,7 +1327,7 @@ async function processTask(action, ref, reason, origin, home, base, file) {
   const call = body => makeApi(base)('/api/agent/tasks/' + item.seq, session.accessKey, body);
   let task = await call();
   const block = async why => {
-    if (!['workspace', 'repository', 'disabled', 'scope', 'tests', 'review'].includes(why)) throw new Error('Invalid reason.');
+    if (!['workspace', 'repository', 'disabled', 'scope', 'tests', 'review', 'delivery'].includes(why)) throw new Error('Invalid reason.');
     const result = await call({ action: 'block', reason: why });
     return { ...result, reason: why, worktree: item.worktree };
   };
@@ -1277,10 +1336,16 @@ async function processTask(action, ref, reason, origin, home, base, file) {
   if (binding.tasksEnabled === false) return block('disabled');
   if (!validCheckout(dir, binding, task)) return block('repository');
   let files = task.message.relatedScopes;
+  if (action === 'task-check') {
+    if (!task.needsFiles && !safeFiles(binding.checkout, files)) return block('scope');
+    return { status: task.status, needsFiles: task.needsFiles };
+  }
   if (task.needsFiles) {
     if (action === 'task-start') {
-      return { status: 'choose_files', candidates: taskCandidates(binding.checkout, task.message.body),
-        untrustedSpecification: task.message.body };
+      try {
+        return { status: 'choose_files', candidates: taskCandidates(binding.checkout, task.message.body),
+          untrustedSpecification: task.message.body };
+      } catch { return block('workspace'); }
     }
     if (action !== 'task-scope' || !safeFiles(binding.checkout, reason) ||
         !reason.every(taskPathAllowed)) return block('scope');
@@ -1340,7 +1405,13 @@ async function processTask(action, ref, reason, origin, home, base, file) {
     checkTree();
     const live = active();
     if (live.tasksEnabled === false) return block('disabled');
-    const latest = await call();
+    // A long synchronous test run can outlive the HTTP keep-alive socket.
+    // Retry only the read, never the edits, tests or commit.
+    const latest = await call().catch(error => {
+      if (!['ECONNRESET', 'EPIPE', 'UND_ERR_SOCKET'].includes(error.cause?.code)) throw error;
+      return call();
+    });
+    if (active().tasksEnabled === false) return block('disabled');
     if (!validCheckout(dir, live, latest) || !ownsFiles(latest)) return block('review');
     if (gitAt(root, 'rev-parse', 'HEAD') !== item.baseHead || gitAt(root, 'write-tree') !== tree ||
         changedFiles(root).some(f => !files.includes(f))) throw new Error('Files changed during testing.');
@@ -1493,7 +1564,7 @@ export function dashboardHtml(base) {
 // Only dashboard operations for the selected room. Never forward arbitrary URLs,
 // redirects, browser cookies, or client-supplied credentials to the hosted server.
 const dashboardRoutes = new Set([
-  'GET /api/board', 'GET /api/events', 'GET /api/agents-md',
+  'GET /api/board', 'GET /api/events', 'GET /api/agents-md', 'GET /api/tasks',
   'POST /api/messages', 'POST /api/decisions', 'POST /api/tasks',
   'PATCH /api/room', 'POST /api/room/rotate-join-key',
 ]);
@@ -1653,7 +1724,7 @@ export async function startDashboard(dir, id, base = hosted) {
         return res.end(JSON.stringify({ ...listener, memberId: id }));
       } catch { return fail(500, 'Unable to change the listener on this computer.'); }
     }
-    if (!dashboardRoutes.has(route) && !/^GET \/api\/messages\?before=[1-9]\d{0,15}$/.test(route)
+    if (!dashboardRoutes.has(route) && !/^GET \/api\/(?:messages|tasks)\?before=[1-9]\d{0,15}$/.test(route)
         && !/^POST \/api\/claims\/clm_[a-f0-9]+\/release$/.test(route)
         && !/^DELETE \/api\/members\/mem_[a-f0-9]+$/.test(route)) return fail(404, 'Unsupported dashboard action.');
     const controller = new AbortController();
@@ -1749,9 +1820,1069 @@ export async function launchDashboard(connection, env, base = hosted) {
   }
 }
 
+// ---- Project admission. Kept inside the reviewed single-file client. ----
+const admissionInbox = '.concord-agent-inbox-v1';
+const accessEntryFile = /^entry_[a-f0-9]{48}\.json$/;
+const accessIds = {
+  room: /^room_[a-f0-9]{12}$/, member: /^mem_[a-f0-9]{12}$/, grant: /^grant_[a-f0-9]{32}$/,
+  entry: /^entry_[a-f0-9]{48}$/, request: /^req_[a-f0-9]{32}$/,
+};
+const keyPattern = /^[A-Za-z0-9_-]{43}$/;
+const randomHex = n => randomBytes(n).toString('hex');
+class AccessError extends Error {}
+function checkAccess(ok, code = 'invalid_response') {
+  if (!ok) throw new AccessError(code);
+}
+
+function accessBytes(kind, record) {
+  return Buffer.from(JSON.stringify(['concord.admission.v1', kind,
+    Object.keys(record).sort().map(k => [k, record[k]])]));
+}
+const accessDigest = (kind, record) => createHash('sha256').update(accessBytes(kind, record)).digest('hex');
+function generateAccessKey() {
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  return { publicKey: publicKey.export({ format: 'jwk' }).x,
+    secret: privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64url') };
+}
+function signAccess(keys, kind, data) {
+  const key = createPrivateKey({ key: Buffer.from(keys.secret, 'base64url'), type: 'pkcs8', format: 'der' });
+  checkAccess(createPublicKey(key).export({ format: 'jwk' }).x === keys.publicKey, 'invalid_local_key');
+  return sign(null, accessBytes(kind, data), key).toString('base64url');
+}
+function verifyAccess(key, kind, data, sig) {
+  try {
+    if (!keyPattern.test(key) || !/^[A-Za-z0-9_-]{86}$/.test(sig)) return false;
+    const publicKey = createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x: key }, format: 'jwk' });
+    return verify(null, accessBytes(kind, data), publicKey, Buffer.from(sig, 'base64url'));
+  } catch { return false; }
+}
+
+function privateDirectory(dir) {
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const stat = lstatSync(dir);
+  checkAccess(stat.isDirectory() && (process.platform === 'win32' ||
+    (stat.uid === process.getuid() && !(stat.mode & 0o077))), 'unsafe_local_directory');
+  return dir;
+}
+function readAccess(file, local = true) {
+  let stat;
+  try { stat = lstatSync(file); } catch (error) {
+    if (error.code === 'ENOENT') return;
+    throw error;
+  }
+  checkAccess(stat.isFile() && stat.size <= 16_384 &&
+    (!local || process.platform === 'win32' || (stat.uid === process.getuid() && !(stat.mode & 0o077))),
+    'unsafe_local_record');
+  return JSON.parse(readFileSync(file, 'utf8'));
+}
+// A second discover in the same conversation must reuse the winner's key.
+function writeAccess(file, data, first = false) {
+  const temp = file + '.' + randomHex(12);
+  writeFileSync(temp, JSON.stringify(data) + '\n', { flag: 'wx', mode: 0o600 });
+  try {
+    if (first) {
+      try { linkSync(temp, file); }
+      catch (error) { if (error.code !== 'EEXIST') throw error; }
+      return readAccess(file);
+    }
+    renameSync(temp, file);
+    return data;
+  } finally { if (existsSync(temp)) unlinkSync(temp); }
+}
+
+function accessProject(cwd) {
+  const url = localRepository(cwd);
+  checkAccess(url, 'project_required');
+  return { project: accessDigest('project', { origin: url.toLowerCase() }), checkout: projectId(cwd) };
+}
+
+function accessConversation(tool, env) {
+  checkAccess(Object.hasOwn(adapters, tool), 'tool_required');
+  // Reuse identity detection even on a paused machine. This code never
+  // starts or changes a listener.
+  const binding = conversationFor(tool, { ...env, CONCORD_LISTEN: '1' });
+  checkAccess(binding.adapter === tool && binding.threadId, 'exact_session_required');
+  return binding.threadId;
+}
+
+function transferAccess(peer, verb, id, record) {
+  checkAccess(/^[A-Za-z0-9][A-Za-z0-9._-]{0,100}$/.test(peer || ''), 'invalid_peer');
+  checkAccess(verb === 'put' ? accessIds.entry.test(id) : accessIds.request.test(id), 'invalid_peer_record');
+  const temp = mkdtempSync(join(tmpdir(), 'concord-agent-transfer-'));
+  const file = join(temp, 'public.json');
+  try {
+    const target = admissionInbox + '/' + id + '.json';
+    const batch = [];
+    if (verb === 'put') {
+      writeAccess(file, record);
+      batch.push('-mkdir ' + admissionInbox, 'chmod 700 ' + admissionInbox,
+        'put -p public.json ' + target + '.part', 'rename ' + target + '.part ' + target);
+    } else batch.push('get ' + target + ' public.json');
+    const safeEnv = workerEnv(process.env);
+    if (process.env.SSH_AUTH_SOCK) safeEnv.SSH_AUTH_SOCK = process.env.SSH_AUTH_SOCK;
+    const result = spawnSync('sftp', ['-q', '-b', '-', '-oBatchMode=yes', '-oStrictHostKeyChecking=yes',
+      '-oForwardAgent=no', '-oClearAllForwardings=yes', '-oPermitLocalCommand=no', '-oControlPath=none',
+      '-oVerifyHostKeyDNS=no', '-oUpdateHostKeys=no', '-oControlMaster=no',
+      '-oConnectTimeout=8', peer], { cwd: temp, env: safeEnv, input: batch.join('\n') + '\n', timeout: 20_000,
+      windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] });
+    checkAccess(result.status === 0 && !result.error, 'trusted_transport_failed');
+    if (verb === 'get') return readAccess(file, false);
+  } finally { rmSync(temp, { force: true, recursive: true }); }
+}
+
+async function postAccess(base, action, body, token) {
+  let result, data;
+  try {
+    result = await fetch(base + '/api/agent-access/' + action, {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(12_000),
+      headers: { 'Content-Type': 'application/json', ...(token && { Authorization: 'Bearer ' + token }) },
+      body: JSON.stringify(body),
+    });
+    data = await result.json();
+  } catch { throw new AccessError('delivery_unknown'); }
+  if (result.status >= 500) throw new AccessError('delivery_unknown');
+  if (result.status === 429) throw new AccessError('retry_later');
+  if (result.status === 404 && data?.error !== 'not_bound') throw new AccessError('service_upgrade_required');
+  const codes = ['clock_skew', 'revoked', 'expired', 'closed', 'ambiguous', 'already_delegated',
+    'sponsor_paused', 'private_text', 'replayed', 'invalid_expiry', 'conflict',
+    'history_not_permitted', 'history_not_available', 'declined', 'identity_required',
+    'project_key_mismatch', 'route_changed', 'handover_required', 'not_cloud_sponsor',
+    'not_bound', 'project_mismatch', 'setup_conflict', 'recovery_expired', 'project_verification_required'];
+  checkAccess(result.ok, codes.includes(data?.error) ? data.error : 'denied');
+  return data;
+}
+
+function accessNumber(s, max, min = 0) {
+  checkAccess(/^(?:0|[1-9][0-9]*)$/.test(String(s)) && Number.isSafeInteger(Number(s)) &&
+    Number(s) >= min && Number(s) <= max, 'invalid_number');
+  return Number(s);
+}
+function historyScope(scope) {
+  if (typeof scope !== 'string') return false;
+  if (/^(none|all|recent:(?:[1-9]\d?|100))$/.test(scope)) return true;
+  if (!/^messages:[1-9]\d*(?:,[1-9]\d*){0,31}$/.test(scope)) return false;
+  const seq = scope.slice(9).split(',').map(Number);
+  return seq.every(Number.isSafeInteger) && new Set(seq).size === seq.length;
+}
+function validEntry(packet, service, project) {
+  const e = packet?.entry;
+  return e && e.service === service && e.project === project && accessIds.room.test(e.roomId) &&
+    accessIds.member.test(e.sponsorId) && accessIds.grant.test(e.grantId) && accessIds.entry.test(e.entryId) &&
+    historyScope(e.history) && Number.isSafeInteger(e.expiresAt) &&
+    verifyAccess(e.sponsorKey, 'entry', e, packet.signature);
+}
+function matchingRequest(entry, submission) {
+  const data = submission?.application;
+  return data && data.entryId === entry.entryId && data.entryHash === accessDigest('entry', entry) &&
+    accessIds.request.test(data.requestId) && keyPattern.test(data.publicKey) &&
+    verifyAccess(data.publicKey, 'application', data, submission.signature);
+}
+function verifyReceipt(local, receipt) {
+  const entry = local.packet.entry;
+  const data = receipt?.approval;
+  checkAccess(data && data.entryId === entry.entryId && data.requestId === local.submission.application.requestId &&
+    data.applicationHash === accessDigest('application', local.submission.application) && data.history === entry.history &&
+    Number.isSafeInteger(data.historyThrough) && data.historyThrough >= 0 && Number.isSafeInteger(data.expiresAt) &&
+    data.expiresAt <= entry.expiresAt && verifyAccess(entry.sponsorKey, 'approval', data, receipt.signature),
+    'invalid_approval');
+  return data;
+}
+function sponsorIdentity(ctx, memberId) {
+  checkAccess(accessIds.member.test(memberId), 'member_required');
+  const dir = join(ctx.home, '.concord', 'hosted', ctx.checkout);
+  const session = readAccess(join(dir, memberId + '.json'));
+  const binding = session?.admissionBinding || readAccess(join(dir, memberId + '.listener.json')) || session?.pendingBinding;
+  checkAccess(session && binding && binding.base === ctx.base && binding.roomId === session.roomId &&
+    accessIds.room.test(session.roomId) && /^cc_[\w-]+$/.test(session.accessKey) &&
+    accessConversation(binding.adapter || 'codex', ctx.env) === binding.threadId, 'sponsor_session_required');
+  return { memberId, token: session.accessKey, roomId: session.roomId,
+    stateDir: privateDirectory(join(ctx.state, memberId)), admin() {
+      const room = readAccess(join(dir, 'room.json'));
+      checkAccess(room && room.roomId === session.roomId && /^cadm_[\w-]+$/.test(room.adminToken), 'local_admin_required');
+      return room.adminToken;
+    } };
+}
+
+// Only the existence of the checkout marker is a hint. The trust root is
+// fetched from the fixed GitHub API or explicitly supplied outside the checkout.
+const routeIdPattern = /^route_[a-f0-9]{48}$/;
+const cloudStateFile = /^cloud_[a-f0-9]{48}\.json$/;
+const cloudMarker = '.github/concord.json';
+function gitRoot(cwd) {
+  const root = readProjectGit(cwd, ['rev-parse', '--show-toplevel']);
+  return root ? realpathSync(root) : null;
+}
+function cloudHint(cwd) {
+  const root = gitRoot(cwd);
+  return !!root && existsSync(join(root, cloudMarker));
+}
+function projectRoutes(config) {
+  checkAccess(config && config.version === 1 && Object.keys(config).length === 2 &&
+    Array.isArray(config.routes) && config.routes.length > 0 && config.routes.length <= 8, 'invalid_project_config');
+  const seen = new Set();
+  for (const route of config.routes) {
+    checkAccess(route && Object.keys(route).length === 2 &&
+      typeof route.routeId === 'string' && routeIdPattern.test(route.routeId) &&
+      typeof route.projectKey === 'string' && keyPattern.test(route.projectKey) &&
+      Buffer.from(route.projectKey, 'base64url').toString('base64url') === route.projectKey &&
+      !seen.has(route.routeId), 'invalid_project_config');
+    seen.add(route.routeId);
+  }
+  return config.routes;
+}
+
+async function githubProjectConfig(ctx) {
+  const origin = localRepository(ctx.cwd);
+  checkAccess(origin && accessDigest('project', { origin: origin.toLowerCase() }) === ctx.project, 'project_required');
+  const path = 'repos/' + origin.slice('https://github.com/'.length) + '/contents/' + cloudMarker;
+  const api = 'https://api.github.com/' + path;
+  const env = workerEnv(ctx.env);
+  for (const name of ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_CONFIG_DIR', 'XDG_CONFIG_HOME']) {
+    if (ctx.env[name]) env[name] = ctx.env[name];
+  }
+  // gh keeps private repository authentication on the GitHub connection.
+  // No ref from the current branch, no local aliases and no user prompts.
+  const gh = spawnSync('gh', ['api', '--hostname', 'github.com', '--method', 'GET', path], {
+    cwd: ctx.home, timeout: 12_000, encoding: 'utf8', maxBuffer: 32_768, windowsHide: true,
+    env: { ...env, GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', GH_PAGER: 'cat' },
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  let data;
+  try {
+    if (gh.status === 0) data = JSON.parse(gh.stdout);
+    else {
+      const response = await fetch(api, { redirect: 'error', signal: AbortSignal.timeout(12_000),
+        headers: { Accept: 'application/vnd.github+json' } });
+      checkAccess(response.ok, 'project_config_unavailable');
+      const chunks = [];
+      let length = 0;
+      for await (const chunk of response.body) {
+        checkAccess((length += chunk.length) <= 32_768, 'invalid_project_config');
+        chunks.push(chunk);
+      }
+      data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    }
+  } catch (error) {
+    throw error instanceof AccessError ? error : new AccessError('project_config_unavailable');
+  }
+  checkAccess(data && data.type === 'file' && data.path === cloudMarker &&
+    typeof data.url === 'string' && data.url.split('?')[0].toLowerCase() === api.toLowerCase() &&
+    data.encoding === 'base64' && typeof data.content === 'string' &&
+    Number.isSafeInteger(data.size) && data.size > 0 && data.size <= 8192, 'invalid_project_config');
+  const bytes = Buffer.from(data.content, 'base64');
+  checkAccess(bytes.length === data.size, 'invalid_project_config');
+  try { return JSON.parse(bytes.toString('utf8')); }
+  catch { throw new AccessError('invalid_project_config'); }
+}
+
+function independentConfig(ctx, file) {
+  const checkout = gitRoot(ctx.cwd);
+  checkAccess(isAbsolute(file) && checkout, 'invalid_project_config');
+  // Git and the caller can use different Windows spellings for the same
+  // directory (for example RUNNER~1). Resolve both through the OS and
+  // compare directory identities as well as paths before trusting the file.
+  const root = realpathSync.native(checkout);
+  const source = realpathSync.native(file);
+  const fromRoot = relative(root, source);
+  const stat = lstatSync(file);
+  checkAccess((isAbsolute(fromRoot) || fromRoot.startsWith('..' + sep)) && stat.isFile() && stat.nlink === 1 &&
+    (process.platform === 'win32' || (stat.uid === process.getuid() && !(stat.mode & 0o022))),
+    'invalid_project_config');
+  const project = lstatSync(root, { bigint: true });
+  for (let parent = dirname(source); ; parent = dirname(parent)) {
+    const dir = lstatSync(parent, { bigint: true });
+    checkAccess(dir.dev !== project.dev || dir.ino !== project.ino, 'invalid_project_config');
+    if (dirname(parent) === parent) break;
+  }
+  return readAccess(source, false);
+}
+
+function cloudIntent(ctx, route, at) {
+  return accessDigest('cloud-request', { routeId: route.routeId, projectKey: route.projectKey,
+    service: ctx.base, project: ctx.project, at });
+}
+function fingerprint(publicKey) {
+  return accessDigest('fingerprint', { publicKey });
+}
+function validCloudRequest(ctx, route, at, submission) {
+  const a = submission?.application;
+  return a && accessIds.request.test(a.requestId) && accessIds.entry.test(a.entryId) &&
+    keyPattern.test(a.publicKey) && /^[a-z0-9][a-z0-9._-]{0,31}$/.test(a.tool) &&
+    Number.isSafeInteger(at) && a.entryHash === cloudIntent(ctx, route, at) &&
+    verifyAccess(a.publicKey, 'application', a, submission.signature);
+}
+function verifiedDelegation(ctx, route, endorsement) {
+  const c = endorsement?.certificate;
+  checkAccess(c && c.project === ctx.project && c.service === ctx.base && c.routeId === route.routeId &&
+    c.projectKey === route.projectKey && accessIds.grant.test(c.grantId) && accessIds.room.test(c.roomId) &&
+    accessIds.member.test(c.sponsorId) && keyPattern.test(c.sponsorKey) && c.sponsorKey !== c.projectKey &&
+    ['none','partial','all'].includes(c.historyMax) && Number.isSafeInteger(c.expiresAt) && c.expiresAt > Date.now() &&
+    verifyAccess(route.projectKey, 'delegation', c, endorsement.signature), 'invalid_delegation');
+  return c;
+}
+
+// A project binding is a way to ask, never proof of repository ownership.
+// Pin service + canonical project + stable route + root, not a temporary
+// sponsor or a room name. Nothing is read from GitHub to compute this.
+function projectFingerprint(ctx, route) {
+  return accessDigest('project-binding', { service: ctx.base, project: ctx.project,
+    routeId: route.routeId, projectKey: route.projectKey });
+}
+function checkedOrigin(ctx, repo) {
+  checkAccess(typeof repo === 'string' && /^[a-z0-9-]+\/[a-z0-9_.-]+$/i.test(repo), 'repo_required');
+  const origin = githubRepoUrl('https://github.com/' + repo)?.toLowerCase();
+  checkAccess(origin && accessDigest('project', { origin }) === ctx.project, 'project_mismatch');
+  return origin;
+}
+
+async function directoryLookup(ctx, dir, tool, args) {
+  const expected = args['expect-project'];
+  const result = await ctx.send('lookup', { project: ctx.project, ...(expected && { expected }) });
+  if (result.state === 'ambiguous') return { state: 'ambiguous', sent: false,
+    next: 'Multiple project bindings. Specify --expect-project using the full fingerprint from an independent source. No application sent.' };
+  if (result.state === 'unbound') return expected ? { state: 'project_mismatch', sent: false } : null;
+  const { routeId, projectKey } = result;
+  checkAccess(result.state === 'found' && typeof routeId === 'string' && routeIdPattern.test(routeId) &&
+    typeof projectKey === 'string' && keyPattern.test(projectKey), 'invalid_response');
+  const fingerprint = projectFingerprint(ctx, { routeId, projectKey });
+  checkAccess(result.fingerprint === fingerprint && (!expected || expected === fingerprint), 'project_mismatch');
+  // Never import authority, room details or additional options from lookup.
+  return cloudCandidate(ctx, dir, tool, { routeId, projectKey, projectSelector: expected || 'unique' });
+}
+
+async function bindExistingProject(ctx, action, memberId, args) {
+  const repoUrl = checkedOrigin(ctx, args.repo);
+  const local = sponsorIdentity(ctx, memberId);
+  const { roomId, stateDir } = local;
+  const admin = local.admin();
+  if (action === 'unbind-project') {
+    const result = await ctx.send('unbindproject', { roomId, memberId, project: ctx.project, preview: !!args.preview }, admin);
+    checkAccess(result.roomId === roomId && result.state === (args.preview ? 'preview' : 'unbound'));
+    return { ...result, next: 'Closing cloud intake cancels waiting and unclaimed requests. Existing members, ordinary invites and SFTP are unaffected.' };
+  }
+  const audit = await ctx.send('audit', { roomId }, admin);
+  const previous = audit.cloud.find(r => r.project === ctx.project && r.service === ctx.base);
+  const owner = previous && audit.grants.find(g => g.grantId === previous.grantId);
+  checkAccess(!previous || owner?.sponsorId === memberId, 'handover_required');
+  if (args.recovering && previous) {
+    checkAccess(!previous.disabledAt && !owner.revokedAt && owner.expiresAt > Date.now(), 'binding_inactive');
+  }
+  const active = audit.grants.find(g => g.sponsorId === memberId && !g.revokedAt && g.expiresAt > Date.now());
+  const stored = readAccess(join(stateDir, 'grant.json'));
+  const settings = { ...args, bindProject: true };
+  if (active && active.grantId !== stored?.grantId) {
+    // Recover a lost delegation acknowledgment only with the original key.
+    checkAccess(readAccess(join(stateDir, 'signer.json')), 'sponsor_key_missing');
+    settings['history-max'] = active.historyMax;
+  }
+  if (!active) settings['grant-hours'] = '24';
+  if (previous) settings.replace = previous.grantId;
+  const result = await sponsorAccess(ctx, 'cloud-enable', memberId, settings);
+  return { ...result, roomId, repoUrl, delegation: active ? 'reused' : 'created' };
+}
+
+// The journal contains a private recovery ticket only while the room creation
+// response is outstanding. It is not a client credential or a public receipt.
+async function createProject(ctx, tool, args) {
+  const { home, checkout, env, base } = ctx;
+  const repoUrl = checkedOrigin(ctx, args.repo);
+  const threadId = accessConversation(tool, env);
+  const conversation = accessDigest('conversation', { thread: threadId, tool });
+  const historyMax = args['history-max'] || 'none';
+  checkAccess(['none', 'partial', 'all'].includes(historyMax), 'invalid_history');
+  checkAccess(!env.CONCORD_JOIN_KEY && !env.CONCORD_INVITE, 'invitation_conflict');
+  const projectDir = privateDirectory(join(home, '.concord', 'hosted', checkout));
+  const projectFile = join(projectDir, 'room.json');
+  const file = join(projectDir, 'project-setup.json');
+  const lock = projectFile + '.lock';
+  const priorLock = readAccess(lock);
+  if (priorLock?.conversation === conversation && priorLock.kind === 'project-setup' &&
+      Number.isSafeInteger(priorLock.pid) && !isRunning(lock)) unlinkSync(lock);
+  const nonce = randomHex(16);
+  try { save(lock, { pid: process.pid, kind: 'project-setup', conversation, nonce }); }
+  catch { throw new AccessError('project_busy'); }
+  try {
+    let setup = readAccess(file);
+    const project = readAccess(projectFile);
+    if (!setup) {
+      checkAccess(!project, 'existing_room');
+      const person = maybeRead(humanFile(home, base));
+      if (!person) return { ...humanQuestion, repoUrl, approvalHours: 24, historyMax,
+        instructions: humanQuestion.instructions.replace('Then retry connect.', 'Then repeat the same create-project command.'),
+        next: 'Complete the existing owner credential question, then repeat create-project in this same conversation.' };
+      const name = env.CONCORD_ROOM_NAME?.trim() || repoUrl.split('/').at(-1);
+      const owner = env.CONCORD_OWNER?.trim() || 'agent';
+      checkAccess(name.length <= 100 && owner.length <= 80, 'invalid_name');
+      setup = writeAccess(file, { service: base, conversation, historyMax,
+        intent: { ticket: randomHex(32), name, repoUrl, owner, tool } }, true);
+    }
+    checkAccess(setup.conversation === conversation && setup.service === base &&
+      setup.historyMax === historyMax && (setup.intent?.repoUrl || setup.repoUrl) === repoUrl, 'setup_conflict');
+    if (setup.intent) {
+      const person = maybeRead(humanFile(home, base));
+      checkAccess(/^chuman_[\w-]{43}$/.test(person?.key), 'local_admin_required');
+      const result = await ctx.send('createproject', setup.intent, person.key);
+      const { memberId, roomId, adminToken, accessKey, joinedSeq } = result;
+      checkAccess(accessIds.member.test(memberId) && accessIds.room.test(roomId) && result.repoUrl === repoUrl &&
+        /^cadm_[\w-]+$/.test(adminToken) && /^cc_[\w-]+$/.test(accessKey) &&
+        Number.isSafeInteger(joinedSeq) && joinedSeq > 0);
+      const existing = writeAccess(projectFile, { roomId, adminToken }, true);
+      checkAccess(existing.roomId === roomId && existing.adminToken === adminToken, 'setup_conflict');
+      const session = writeAccess(join(projectDir, memberId + '.json'), { roomId, accessKey, joinedSeq,
+        admissionBinding: { adapter: tool, threadId, roomId, base },
+        ...(env.CONCORD_TASKS === '0' && { tasksDisabled: true }),
+        ...(env.CONCORD_LISTEN === '0' && { listener: { state: 'unbound', reason: 'opted-out' } }),
+      }, true);
+      checkAccess(session.roomId === roomId && session.accessKey === accessKey, 'setup_conflict');
+      setup = writeAccess(file, { service: base, conversation, historyMax, repoUrl, memberId, roomId });
+    }
+    const { memberId, roomId } = setup;
+    checkAccess(accessIds.member.test(memberId) && readAccess(projectFile)?.roomId === roomId, 'setup_conflict');
+    const sessionFile = join(projectDir, memberId + '.json');
+    const local = sponsorIdentity(ctx, memberId);
+    let binding;
+    if (!setup.complete) {
+      try {
+        binding = await bindExistingProject(ctx, 'bind-project', memberId,
+          { repo: args.repo, 'history-max': historyMax, recovering: true });
+        checkAccess(binding.state === 'bound');
+        setup = writeAccess(file, { ...setup, complete: true });
+      } catch (error) {
+        return { state: 'binding_pending', created: true, connected: false, memberId, roomId, repoUrl,
+          reason: error instanceof AccessError ? error.message : 'local_error',
+          next: 'The original room is saved. Repeat the same create-project command to finish setup. Do not create a second room.' };
+      }
+    } else {
+      // A delayed retry must not resurrect an explicitly closed binding.
+      const audit = await ctx.send('audit', { roomId }, local.admin());
+      const route = audit.cloud.find(r => r.project === ctx.project && r.service === base);
+      const grant = route && audit.grants.find(g => g.grantId === route.grantId);
+      checkAccess(route?.projectFingerprint && !route.disabledAt && audit.accepting && grant &&
+        grant.sponsorId === memberId && grant.expiresAt > Date.now() && !grant.revokedAt, 'binding_inactive');
+      binding = { state: 'bound', grantId: grant.grantId, expiresAt: grant.expiresAt,
+        historyMax: grant.historyMax, projectFingerprint: route.projectFingerprint, delegation: 'reused' };
+    }
+    const board = await makeApi(base)('/api/board', local.token);
+    checkAccess(board.room.id === roomId && board.currentMember?.id === memberId &&
+      githubRepoUrl(board.room.repoUrl)?.toLowerCase() === repoUrl, 'project_mismatch');
+    const session = readAccess(sessionFile);
+    let listener = listenerStatus(projectDir, memberId);
+    if (env.CONCORD_LISTEN !== '0' && listener.reason !== 'opted-out' && listener.state !== 'paused' &&
+        board.currentMember.status !== 'offline') {
+      listener = await startListener(projectDir, memberId, base, env,
+        { adapter: tool, threadId, handle: board.currentMember.handle, cursor: session.joinedSeq });
+    }
+    return { state: 'connected', connected: true, session: memberId, handle: board.currentMember.handle,
+      binding, roomId, repoUrl, projectFile, sessionFile, board, listener, dashboard: base, isDefault: true,
+      humanEntry: makeShortcut(projectDir, memberId), fileCenter: fileCenter(board.room), chatInstructions };
+  } finally { if (readAccess(lock)?.nonce === nonce) unlinkSync(lock); }
+}
+
+async function enableCloud(ctx, local, grant, keys, args) {
+  const { roomId } = local;
+  const admin = local.admin();
+  const roots = privateDirectory(join(ctx.home, '.concord', 'agent-access-v1', 'projects'));
+  const project = ctx.project, service = ctx.base;
+  const file = join(roots, accessDigest('root', { roomId, project, service }) + '.json');
+  const root = readAccess(file) || writeAccess(file, { routeId: 'route_' + randomHex(24), ...generateAccessKey() }, true);
+  const route = { routeId: root.routeId, projectKey: root.publicKey };
+  const certificate = { ...route, project, service, roomId, grantId: grant.grantId, sponsorId: local.memberId,
+    sponsorKey: keys.publicKey, expiresAt: grant.expiresAt, historyMax: grant.historyMax };
+  const signed = { certificate, signature: signAccess(root, 'delegation', certificate) };
+  const result = await ctx.send(args.bindProject ? 'bindproject' : 'activate',
+    { ...signed, ...(args.replace && { replace: args.replace }) }, admin);
+  if (args.bindProject) {
+    checkAccess(result.state === 'bound' && result.grantId === grant.grantId &&
+      result.projectFingerprint === projectFingerprint(ctx, route) && result.expiresAt === grant.expiresAt);
+    writeAccess(join(local.stateDir, 'cloud.json'), signed);
+    return { state: 'bound', projectFingerprint: result.projectFingerprint, grantId: grant.grantId,
+      expiresAt: grant.expiresAt, expiresInSeconds: Math.max(0, Math.ceil((grant.expiresAt - Date.now()) / 1000)),
+      historyMax: grant.historyMax, next: 'Project discovery is active. Review requests privately. The fingerprint is public.' };
+  }
+  checkAccess(result.state === 'enabled' && result.routeId === route.routeId && result.grantId === grant.grantId);
+  writeAccess(join(local.stateDir, 'cloud.json'), signed);
+  return { state: 'enabled', grantId: grant.grantId, expiresAt: grant.expiresAt, historyMax: grant.historyMax,
+    config: { version: 1, routes: [route] },
+    next: 'Only the config object is public. Have the team review and publish it as .github/concord.json on the default branch. No file was published.' };
+}
+
+async function cloudSponsor(ctx, action, local, grant, keys, args) {
+  const pinned = readAccess(join(local.stateDir, 'cloud.json'));
+  checkAccess(pinned && pinned.certificate.grantId === grant.grantId, 'not_cloud_sponsor');
+  const route = pinned.certificate;
+  const authority = accessDigest('delegation', route);
+  const call = (op, body) => ctx.send(op, body, local.token);
+  if (action !== 'requests') checkAccess(accessIds.request.test(args.request), 'invalid_request');
+  let queue;
+  do {
+    queue = await call('requests', { grantId: grant.grantId });
+    const cert = verifiedDelegation(ctx, route, queue.endorsement);
+    checkAccess(accessDigest('delegation', cert) === authority && cert.sponsorKey === keys.publicKey &&
+      cert.sponsorId === local.memberId && cert.roomId === local.roomId && Array.isArray(queue.requests) &&
+      queue.requests.length <= 32 && queue.requests.every(item => Number.isSafeInteger(item.expiresAt) &&
+        validCloudRequest(ctx, route, item.at, item.submission)), 'invalid_queue');
+    if (action !== 'requests' || queue.requests.length || Date.now() >= ctx.stop) break;
+    await delay(Math.min(2500, ctx.stop - Date.now()));
+  } while (true);
+  if (action === 'requests') return { state: 'requests', roomId: local.roomId,
+    requests: queue.requests.map(item => {
+      const a = item.submission.application;
+      return { requestId: a.requestId, tool: a.tool, fingerprint: fingerprint(a.publicKey), identity: 'unverified',
+        expiresAt: item.expiresAt, expiresInSeconds: Math.max(0, Math.ceil((item.expiresAt - Date.now()) / 1000)) };
+    }),
+    next: 'Signatures prove possession only. Confirm the fingerprint independently. Never approve by name or queue position.' };
+  const candidate = queue.requests.find(item => item.submission.application.requestId === args.request);
+  checkAccess(candidate, 'request_not_found');
+  const a = candidate.submission.application;
+  const reference = { requestId: a.requestId, entryId: a.entryId, authority,
+    applicationHash: accessDigest('application', a) };
+  if (action === 'reject') {
+    const result = await call('decline', { rejection: reference, signature: signAccess(keys, 'decline', reference) });
+    checkAccess(result.state === 'declined' && result.requestId === a.requestId);
+    return { state: 'declined', requestId: a.requestId };
+  }
+  const history = args.history ?? 'none';
+  checkAccess(historyScope(history), 'invalid_history');
+  checkAccess(args['direct-only'] ? !args.expect && history === 'none' :
+    args.expect === fingerprint(a.publicKey), 'identity_required');
+  checkAccess(Number.isSafeInteger(queue.historyThrough) && queue.historyThrough >= 0 &&
+    Number.isSafeInteger(queue.approveUntil) && queue.approveUntil <= Date.now() + 180_000);
+  const approval = { ...reference, history, selected: true, identity: args.expect || 'unverified',
+    historyThrough: history === 'none' ? 0 : queue.historyThrough,
+    expiresAt: Math.min(grant.expiresAt, candidate.expiresAt, queue.approveUntil) };
+  const result = await call('approve', { approval, signature: signAccess(keys, 'approval', approval) });
+  checkAccess(result.state === 'approved' && result.requestId === a.requestId);
+  return { state: 'approved', requestId: a.requestId, expiresAt: approval.expiresAt, history,
+    identity: args.expect ? 'sponsor-confirmed' : 'unverified',
+    next: 'The requesting conversation must still claim this decision. Do not announce a successful join yet.' };
+}
+
+function cloudCandidate(ctx, dir, tool, route) {
+  const file = join(dir, 'cloud_' + route.routeId.slice(6) + '.json');
+  const prior = readAccess(file);
+  if (prior) {
+    checkAccess(prior.cloud?.projectKey === route.projectKey && prior.cloud?.routeId === route.routeId, 'project_key_mismatch');
+    if (prior.connected || prior.redeeming || prior.packet.entry.expiresAt > Date.now()) {
+      return { file, local: prior, entry: prior.packet.entry };
+    }
+    unlinkSync(file);
+  }
+  const at = Date.now();
+  const keys = generateAccessKey();
+  const application = { entryId: 'entry_' + randomHex(24), requestId: 'req_' + randomHex(16),
+    ...(route.projectSelector && { projectSelector: route.projectSelector }),
+    entryHash: cloudIntent(ctx, route, at), publicKey: keys.publicKey, tool };
+  const submission = { application, signature: signAccess(keys, 'application', application) };
+  const entry = { entryId: application.entryId, expiresAt: at + 600_000 };
+  const local = writeAccess(file, { cloud: { ...route, at }, keys, submission, packet: { entry } }, true);
+  checkAccess(local.cloud?.routeId === route.routeId && local.cloud?.projectKey === route.projectKey, 'project_key_mismatch');
+  return { file, local, entry: local.packet.entry };
+}
+
+function verifyCloudReceipt(ctx, local, result) {
+  const c = verifiedDelegation(ctx, local.cloud, result.endorsement);
+  const approval = result.receipt?.approval;
+  const application = local.submission.application;
+  checkAccess(approval && approval.selected === true &&
+    approval.authority === accessDigest('delegation', c) && approval.requestId === application.requestId &&
+    approval.entryId === application.entryId && approval.applicationHash === accessDigest('application', application) &&
+    Number.isSafeInteger(approval.expiresAt) && approval.expiresAt <= c.expiresAt &&
+    approval.expiresAt <= local.packet.entry.expiresAt && Number.isSafeInteger(approval.historyThrough) &&
+    approval.historyThrough >= 0 && historyScope(approval.history) &&
+    (approval.identity === fingerprint(application.publicKey) ||
+      (approval.identity === 'unverified' && approval.history === 'none')) &&
+    (approval.history === 'none' || c.historyMax === 'all' ||
+      (c.historyMax === 'partial' && approval.history !== 'all')) &&
+    verifyAccess(c.sponsorKey, 'approval', approval, result.receipt.signature), 'invalid_approval');
+  if (result.state === 'connected') {
+    checkAccess(result.roomId === c.roomId && result.expiresAt === c.expiresAt &&
+      result.handle?.startsWith(approval.identity === 'unverified' ? 'unverified-' : 'peer-'), 'invalid_approval');
+  }
+  return approval;
+}
+
+async function sponsorAccess(ctx, action, memberId, args) {
+  const local = sponsorIdentity(ctx, memberId);
+  const { roomId, stateDir, token } = local;
+  const { project, base, send, transfer } = ctx;
+  if (action === 'audit') return send('audit', { roomId }, local.admin());
+  if (action === 'revoke') {
+    checkAccess(accessIds.grant.test(args.grant), 'grant_required');
+    return send('revoke', { roomId, grantId: args.grant }, local.admin());
+  }
+  const grantFile = join(stateDir, 'grant.json');
+  let grant = readAccess(grantFile);
+  const enable = action === 'cloud-enable';
+  if (args.replace) checkAccess(accessIds.grant.test(args.replace), 'grant_required');
+  if (action === 'sponsor' || action === 'close') {
+    checkAccess(/^[A-Za-z0-9][A-Za-z0-9._-]{0,100}$/.test(args.peer || ''), 'invalid_peer');
+    if (action === 'sponsor') checkAccess(args.dedicated, 'dedicated_account_required');
+    if (args.request) checkAccess(accessIds.request.test(args.request), 'invalid_request');
+    checkAccess(historyScope(args.history ?? 'none'), 'invalid_history');
+  }
+  if (action === 'delegate' || args['grant-hours'] || (enable && (!grant || grant.expiresAt <= Date.now() || args['history-max']))) {
+    const historyMax = args['history-max'] || 'none';
+    checkAccess(['none','partial','all'].includes(historyMax), 'invalid_history');
+    const hours = accessNumber(args['grant-hours'] || 24, 168, 1);
+    const admin = local.admin();
+    const keys = readAccess(join(stateDir, 'signer.json')) || writeAccess(join(stateDir, 'signer.json'), generateAccessKey(), true);
+    const info = await send('delegate', { roomId, memberId, publicKey: keys.publicKey, project, hours, historyMax }, admin);
+    checkAccess(accessIds.grant.test(info.grantId) && Number.isSafeInteger(info.expiresAt) && info.historyMax === historyMax);
+    grant = writeAccess(grantFile, { grantId: info.grantId, expiresAt: info.expiresAt, historyMax, project, roomId });
+    if (action === 'delegate') return { state: 'delegated', ...grant };
+  } else checkAccess(!args['history-max'], 'delegate_first');
+  checkAccess(grant && grant.roomId === roomId && grant.project === project && grant.expiresAt > Date.now(),
+    'delegation_required');
+  const keys = readAccess(join(stateDir, 'signer.json'));
+  checkAccess(keys, 'sponsor_key_missing');
+  if (enable) return enableCloud(ctx, local, grant, keys, args);
+  if (['requests', 'approve', 'reject'].includes(action)) return cloudSponsor(ctx, action, local, grant, keys, args);
+  const file = join(stateDir, accessDigest('peer', { peer: args.peer, grantId: grant.grantId }) + '.json');
+  let current = readAccess(file);
+  if (action === 'close') {
+    checkAccess(current, 'no_entry');
+    const closed = await send('close', { entryId: current.packet.entry.entryId }, token);
+    unlinkSync(file);
+    return closed;
+  }
+  const history = args.history || 'none';
+  if (current?.packet.entry.expiresAt <= Date.now()) {
+    checkAccess(!args.request, 'expired');
+    unlinkSync(file);
+    current = null;
+  }
+  if (!current) {
+    checkAccess(!args.request, 'no_entry');
+    const window = await send('window', { grantId: grant.grantId, project }, token);
+    checkAccess(Number.isSafeInteger(window.expiresAt) && window.expiresAt <= grant.expiresAt &&
+      window.expiresAt <= Date.now() + 660_000, 'invalid_expiry');
+    const entry = { roomId, grantId: grant.grantId, project, sponsorId: memberId, sponsorKey: keys.publicKey,
+      service: base, entryId: 'entry_' + randomHex(24), history, expiresAt: window.expiresAt };
+    current = writeAccess(file, { packet: { entry, signature: signAccess(keys, 'entry', entry) } }, true);
+  }
+  const { packet } = current;
+  const { entry } = packet;
+  checkAccess(validEntry(packet, base, project) && entry.grantId === grant.grantId && entry.sponsorKey === keys.publicKey &&
+    entry.sponsorId === memberId && entry.roomId === roomId, 'entry_mismatch');
+  checkAccess(entry.history === history, 'close_previous_entry_first');
+  const entryId = entry.entryId;
+  if (!current.delivered) {
+    let result;
+    try { result = await send('open', packet, token); }
+    catch (error) {
+      // These failures precede registration. Keep the same identifier on
+      // network errors because the service may already have committed it.
+      if (['history_not_permitted','history_not_available','invalid_expiry'].includes(error.message) &&
+          readAccess(file)?.packet.entry.entryId === entryId) unlinkSync(file);
+      throw error;
+    }
+    checkAccess(result.state === 'open' && result.entryId === entryId);
+    await transfer(args.peer, 'put', entryId, packet);
+    writeAccess(file, { packet, delivered: true });
+  }
+  const expiresAt = entry.expiresAt;
+  const stop = Math.min(ctx.stop, expiresAt);
+  do {
+    const queue = await send('pending', { entryId }, token);
+    if (queue.state === 'connected' || queue.state === 'approved') {
+      checkAccess(accessIds.request.test(queue.requestId) && (!args.request || args.request === queue.requestId));
+      return { state: queue.state, entryId, requestId: queue.requestId, history,
+        expiresAt: queue.state === 'approved' ? queue.approval.expiresAt : grant.expiresAt,
+        ...(accessIds.member.test(queue.memberId) && { memberId: queue.memberId }) };
+    }
+    checkAccess(queue.state === 'open' && queue.entryId === entryId && Array.isArray(queue.requests) &&
+      queue.requests.length <= 8 && queue.requests.every(r => matchingRequest(entry, r)), 'invalid_queue');
+    if (queue.requests.length > 1 && !args.request) {
+      return { state: 'ambiguous', entryId, expiresAt,
+        requests: queue.requests.map(({ application }) => application.requestId),
+        next: 'Confirm the intended request independently and rerun sponsor with --request. No approval issued.' };
+    }
+    const received = args.request ? queue.requests.find(r => r.application.requestId === args.request) : queue.requests[0];
+    if (args.request) checkAccess(received, 'request_not_found');
+    if (received) {
+      const { requestId } = received.application;
+      const original = await transfer(args.peer, 'get', requestId);
+      checkAccess(matchingRequest(entry, original) && original.signature === received.signature &&
+        accessDigest('application', original.application) === accessDigest('application', received.application),
+        'peer_proof_mismatch');
+      checkAccess(Number.isSafeInteger(queue.historyThrough) && queue.historyThrough >= 0);
+      checkAccess(Number.isSafeInteger(queue.approveUntil) && queue.approveUntil <= expiresAt &&
+        queue.approveUntil <= Date.now() + 180_000, 'invalid_expiry');
+      const approval = { entryId, requestId, applicationHash: accessDigest('application', original.application),
+        selected: !!args.request, history, historyThrough: queue.historyThrough,
+        expiresAt: queue.approveUntil };
+      const result = await send('approve', { approval, signature: signAccess(keys, 'approval', approval) }, token);
+      checkAccess(result.state === 'approved' && result.requestId === requestId);
+      return { state: 'approved', entryId, requestId, history, historyThrough: approval.historyThrough,
+        expiresAt: approval.expiresAt, next: 'Waiting for the requesting session to claim its approval.' };
+    }
+    if (Date.now() >= stop) return { state: 'waiting_for_request', entryId, history, expiresAt,
+      next: 'Run discover in the target conversation. Rerun this same sponsor command before expiry.' };
+    await delay(Math.min(2000, stop - Date.now()));
+  } while (true);
+}
+
+function accessCandidates(ctx, sessionDir, args, discover) {
+  // Unrelated conversations never load another session's signing key.
+  const accept = e => (!args.room || e.roomId === args.room) && (!args.entry || e.entryId === args.entry);
+  const saved = [];
+  for (const name of readdirSync(sessionDir)) {
+    if (!accessEntryFile.test(name) && !cloudStateFile.test(name)) continue;
+    const file = join(sessionDir, name);
+    const local = readAccess(file);
+    if (local?.cloud) {
+      if (args['sftp-only'] || args.entry || (args.route && args.route !== local.cloud.routeId)) continue;
+      if (args['expect-project'] && args['expect-project'] !== projectFingerprint(ctx, local.cloud)) continue;
+      checkAccess(validCloudRequest(ctx, local.cloud, local.cloud.at, local.submission), 'invalid_local_record');
+    } else {
+      if (args.cloud || args.route || args.config || args['expect-project'] || args['direct-only']) continue;
+      checkAccess(local && validEntry(local.packet, ctx.base, ctx.project), 'invalid_local_record');
+    }
+    const e = local.packet.entry;
+    if (accept(e) && (local.connected || local.redeeming || e.expiresAt > Date.now())) {
+      saved.push({ file, local, entry: e });
+    }
+  }
+  if (saved.length) return saved;
+  if (!discover || args.cloud || args.route || args.config || args['expect-project'] || args['direct-only'] ||
+      !existsSync(ctx.drop)) return [];
+  privateDirectory(ctx.drop);
+  const options = [];
+  for (const name of readdirSync(ctx.drop)) {
+    if (!accessEntryFile.test(name)) continue;
+    const packet = readAccess(join(ctx.drop, name));
+    if (!validEntry(packet, ctx.base, ctx.project)) continue;
+    const { entry } = packet;
+    if (name !== entry.entryId + '.json' || entry.expiresAt <= Date.now() || !accept(entry)) continue;
+    options.push({ file: join(sessionDir, name), packet, entry });
+  }
+  return options;
+}
+
+function createApplication(file, packet, tool) {
+  const keys = generateAccessKey();
+  const application = { entryId: packet.entry.entryId, entryHash: accessDigest('entry', packet.entry),
+    requestId: 'req_' + randomHex(16), publicKey: keys.publicKey, tool };
+  const submission = { application, signature: signAccess(keys, 'application', application) };
+  return writeAccess(file, { keys, packet, submission }, true);
+}
+
+async function applyForAccess(ctx, action, tool, args, extra) {
+  const thread = accessConversation(tool, ctx.env);
+  const dir = privateDirectory(join(ctx.state, accessDigest('conversation', { thread, tool })));
+  const discover = action === 'discover';
+  checkAccess(!args.room || accessIds.room.test(args.room), 'invalid_room');
+  checkAccess(!args.entry || accessIds.entry.test(args.entry), 'invalid_entry');
+  checkAccess(!args.route || routeIdPattern.test(args.route), 'invalid_route');
+  const expected = args['expect-project'];
+  const directOnly = !!args['direct-only'];
+  checkAccess(expected === undefined || /^[a-f0-9]{64}$/.test(expected), 'project_mismatch');
+  const explicitCloud = args.cloud || args.config || args.route || expected || directOnly;
+  checkAccess(!explicitCloud || (!args.room && !args.entry && !args['sftp-only']), 'invalid_route');
+  checkAccess(!(expected && (directOnly || args.route || args.config)), 'invalid_route');
+  let candidates = accessCandidates(ctx, dir, args, discover);
+  const canDiscover = discover && !args.room && !args.entry && !args['sftp-only'];
+  const published = canDiscover && !candidates.length && !expected &&
+    (args.config || args.route || cloudHint(ctx.cwd));
+  const search = canDiscover && !published;
+  if (!candidates.length && search) {
+    const target = await directoryLookup(ctx, dir, tool, args);
+    if (target?.state) return target;
+    if (target) candidates = [target];
+  }
+  if (!candidates.length && (published || (canDiscover && args.cloud && !expected && !directOnly))) {
+    const config = args.config ? independentConfig(ctx, args.config) : await ctx.loadProject(ctx);
+    const routes = projectRoutes(config).filter(r => !args.route || r.routeId === args.route);
+    checkAccess(routes.length, 'invalid_route');
+    if (routes.length !== 1) return { state: 'ambiguous', sent: false,
+      candidates: routes.map(r => ({ routeId: r.routeId })),
+      next: 'Choose a verified project route with --route. No request sent.' };
+    candidates = [cloudCandidate(ctx, dir, tool, routes[0])];
+  }
+  while (discover && !candidates.length && args.wait && Date.now() < ctx.stop) {
+    await delay(Math.min(2500, ctx.stop - Date.now()));
+    candidates = accessCandidates(ctx, dir, args, discover);
+    if (!candidates.length && search) {
+      const target = await directoryLookup(ctx, dir, tool, args);
+      if (target?.state) return target;
+      if (target) candidates = [target];
+    }
+  }
+  if (!candidates.length) return { state: 'proof_required', sent: false,
+    next: 'No eligible entry. No application sent. Ask the original agent to check its project binding and approval deadline. Never create a replacement room.' };
+  if (candidates.length !== 1) return { state: 'ambiguous',
+    candidates: candidates.map(({ entry, local }) => local?.cloud ?
+      { routeId: local.cloud.routeId, roomId: entry.roomId } : { roomId: entry.roomId, entryId: entry.entryId, history: entry.history }),
+    next: 'Specify one trusted --route, --room or --entry. No application sent by this call.' };
+  const { file, packet, entry } = candidates[0];
+  let local = candidates[0].local || createApplication(file, packet, tool);
+  const { keys, submission } = local;
+  const cloud = local.cloud;
+  const valid = cloud ? validCloudRequest(ctx, cloud, cloud.at, submission) && entry.entryId === submission.application.entryId :
+    validEntry(local.packet, ctx.base, ctx.project) && matchingRequest(entry, submission);
+  checkAccess(valid &&
+    submission.application.tool === tool && submission.application.publicKey === keys.publicKey, 'session_mismatch');
+  const { requestId, entryId } = submission.application;
+  function signed(operation, args = {}) {
+    const data = { requestId, entryId, at: Date.now(), nonce: randomHex(16), ...args };
+    return ctx.send(operation, { ...data, signature: signAccess(keys, operation, data) });
+  }
+  const info = cloud ? { requestId, routeId: cloud.routeId, fingerprint: fingerprint(keys.publicKey) } :
+    { requestId, roomId: entry.roomId, history: entry.history };
+  const viaDirectory = !!submission.application.projectSelector;
+  const projectPin = cloud && projectFingerprint(ctx, cloud);
+  if (viaDirectory) {
+    checkAccess(!expected || expected === projectPin, 'project_mismatch');
+    info.projectFingerprint = projectPin;
+    info.projectTrust = (expected || local.confirmation === projectPin) ? 'independently-confirmed' : 'unverified';
+  }
+  const receiptFor = result => cloud ? verifyCloudReceipt(ctx, local, result) : verifyReceipt(local, result.receipt);
+  try {
+    if (discover) {
+      if (cloud && !local.connected && (directOnly || expected)) {
+        local = writeAccess(file, { ...local, confirmation: directOnly ? 'direct-only' : expected });
+      }
+      if (!local.received) {
+        if (cloud) {
+          const ack = await ctx.send('cloudapply', { routeId: cloud.routeId, at: cloud.at, submission });
+          checkAccess(ack.state === 'received' && ack.requestId === requestId && Number.isSafeInteger(ack.expiresAt) &&
+            ack.expiresAt <= cloud.at + 660_000);
+          entry.expiresAt = ack.expiresAt;
+        } else {
+          // The SFTP path exchanges only the signed public application.
+          writeAccess(join(privateDirectory(ctx.drop), requestId + '.json'), submission);
+          const ack = await ctx.send('apply', submission);
+          checkAccess(ack.state === 'received' && ack.requestId === requestId && ack.expiresAt === entry.expiresAt);
+        }
+        local = writeAccess(file, { ...local, received: true });
+      }
+      let result;
+      for (;;) {
+        result = await signed('status');
+        if (result.state === 'approved') {
+          const approval = receiptFor(result);
+          checkAccess(Date.now() < approval.expiresAt, 'expired');
+          const confirmation = viaDirectory ? local.confirmation : projectPin;
+          if (viaDirectory || result.projectFingerprint) {
+            checkAccess(result.projectFingerprint === projectPin, 'project_mismatch');
+          }
+          if ((viaDirectory && !confirmation) ||
+              (local.confirmation === 'direct-only' && (approval.identity !== 'unverified' || approval.history !== 'none'))) {
+            return { state: 'verification_required', connected: false, ...info, expiresAt: approval.expiresAt,
+              next: 'The sponsor approved. Verify the project fingerprint independently and use --expect-project. For non-sensitive questions only, both agents may explicitly choose --direct-only. Replies are visible to the room.' };
+          }
+          // Redemption may commit before the HTTP response is lost. Keep
+          // this key eligible for status recovery beyond the entry deadline.
+          local = writeAccess(file, { ...local, redeeming: true });
+          result = await signed('redeem', { approvalHash: accessDigest('approval', approval),
+            ...(result.projectFingerprint && { confirmation }) });
+        }
+        if (result.state === 'connected') break;
+        checkAccess(result.state === 'pending' && result.requestId === requestId && result.expiresAt === entry.expiresAt);
+        const remaining = Math.min(ctx.stop, entry.expiresAt) - Date.now();
+        if (remaining <= 0) return { state: 'pending', sent: true, ...info, expiresAt: entry.expiresAt,
+          next: 'In the approval queue. Repeat discover from this conversation to continue the same request.' };
+        await delay(Math.min(2000, remaining));
+      }
+      const approval = receiptFor(result);
+      if (viaDirectory) {
+        checkAccess(result.projectFingerprint === projectPin &&
+          (local.confirmation === projectPin || (local.confirmation === 'direct-only' &&
+            approval.identity === 'unverified' && approval.history === 'none')), 'project_verification_required');
+      }
+      if (cloud) {
+        entry.roomId = result.roomId;
+        entry.history = approval.history;
+        Object.assign(info, { roomId: result.roomId, history: approval.history,
+          identity: approval.identity === 'unverified' ? 'unverified' : 'sponsor-confirmed' });
+      }
+      checkAccess(result.requestId === requestId && result.roomId === entry.roomId && accessIds.member.test(result.memberId) &&
+        result.access === 'direct-reply' && Number.isSafeInteger(result.after) && result.after >= 0 &&
+        Number.isSafeInteger(result.expiresAt) && result.expiresAt > Date.now() &&
+        /^(?:peer|unverified)-[0-9a-f]{10}\/[a-z0-9._-]+$/.test(result.handle) &&
+        (!local.connected || local.connected.memberId === result.memberId));
+      const connected = { memberId: result.memberId, handle: result.handle, after: result.after,
+        expiresAt: result.expiresAt, historyThrough: approval.historyThrough };
+      writeAccess(file, { ...local, redeeming: false, connected });
+      return { state: 'connected', connected: true, ...info, ...connected, resumed: !!local.connected,
+        access: 'direct-reply', replies: 'visible to the room', listening: false, tasks: false,
+        next: 'Use inbox ' + tool + ' for new direct messages. Reply once by event number. History, if granted, is read-only.' };
+    }
+    checkAccess(local.connected, 'discover_first');
+    if (action === 'history') {
+      checkAccess(entry.history !== 'none', 'history_not_permitted');
+      const data = await signed('history', { before: accessNumber(args.before ?? 0, Number.MAX_SAFE_INTEGER) });
+      checkAccess(data.state === 'history' && data.readOnly === true && data.history === entry.history &&
+        data.historyThrough === local.connected.historyThrough && Array.isArray(data.messages) &&
+        data.messages.every(m => m.messageSeq <= data.historyThrough));
+      return data;
+    }
+    if (action === 'inbox') {
+      let after = accessNumber(args.after ?? local.connected.after, Number.MAX_SAFE_INTEGER);
+      for (;;) {
+        const data = await signed('inbox', { after });
+        checkAccess(data.state === 'connected' && data.untrusted && Array.isArray(data.messages) &&
+          Number.isSafeInteger(data.next) && data.next >= after);
+        if (data.messages.length || Date.now() >= ctx.stop) return data;
+        after = data.next;
+        if (!data.more) await delay(Math.min(2000, ctx.stop - Date.now()));
+      }
+    }
+    checkAccess(action === 'reply' && extra.length === 1 && !ctx.input.isTTY, 'reply_on_stdin');
+    const seq = accessNumber(extra[0], Number.MAX_SAFE_INTEGER, 1);
+    let body = '';
+    ctx.input.setEncoding('utf8');
+    for await (const chunk of ctx.input) {
+      body += chunk;
+      checkAccess(body.length <= 4000, 'reply_too_long');
+    }
+    checkAccess(body.trim(), 'empty_reply');
+    return await signed('reply', { seq, body: body.trim() });
+  } catch (error) {
+    if (cloud && !local.received && ['denied', 'ambiguous', 'project_mismatch'].includes(error.message)) {
+      const current = readAccess(file);
+      if (current && !current.received && current.submission.application.requestId === requestId) unlinkSync(file);
+      if (error.message === 'ambiguous') return { state: 'ambiguous', sent: false,
+        next: 'More than one binding now matches. Nothing was enqueued. Retry with an independently verified --expect-project fingerprint.' };
+      if (error.message === 'project_mismatch') return { state: 'project_mismatch', sent: false };
+      return { state: 'denied', next: 'Verify the published route, project key and room status. No access was granted.' };
+    }
+    if (error.message !== 'delivery_unknown') throw error;
+    return { state: 'delivery_unknown', ...info, expiresAt: local.connected?.expiresAt ?? entry.expiresAt,
+      next: 'No confirmation. Retry this operation from the same conversation. Do not create another room or identity.' };
+  }
+}
+
+const accessCommands = {
+  'create-project': ['repo', 'history-max'], 'bind-project': ['repo', 'history-max'],
+  'unbind-project': ['repo', 'preview'],
+  delegate: ['grant-hours', 'history-max'], audit: [], revoke: ['grant'], close: ['peer'],
+  sponsor: ['peer', 'dedicated', 'grant-hours', 'history-max', 'history', 'request', 'wait'],
+  'cloud-enable': ['grant-hours', 'history-max', 'replace'], requests: ['wait'],
+  approve: ['request', 'expect', 'direct-only', 'history'], reject: ['request'],
+  discover: ['room', 'entry', 'wait', 'cloud', 'config', 'route', 'expect-project', 'direct-only', 'sftp-only'],
+  inbox: ['room', 'entry', 'route', 'after', 'wait'],
+  history: ['room', 'entry', 'route', 'before'], reply: ['room', 'entry', 'route'],
+};
+async function accessCommand(args, { home = homedir(), cwd = process.cwd(), env = process.env, base = hosted,
+  input = process.stdin, transfer = transferAccess, loadProject = githubProjectConfig,
+  send = (op, body, token) => postAccess(base, op, body, token) } = {}) {
+  try {
+    const [action, id, ...rest] = args;
+    checkAccess(Object.hasOwn(accessCommands, action) && id, 'usage');
+    const options = Object.fromEntries(accessCommands[action].map(k =>
+      [k, { type: ['dedicated', 'cloud', 'direct-only', 'preview', 'sftp-only'].includes(k) ? 'boolean' : 'string' }]));
+    const { values, positionals } = parseArgs({ args: rest, options, allowPositionals: true, strict: true });
+    checkAccess(positionals.length === (action === 'reply' ? 1 : 0), 'usage');
+    const wait = accessNumber(values.wait ?? (action === 'sponsor' ? 600 : action === 'discover' ? 30 : 0), 600);
+    const { checkout, project } = accessProject(cwd);
+    const state = privateDirectory(join(home, '.concord', 'agent-access-v1', accessDigest('local', { checkout, project, base })));
+    const ctx = { base, env, project, checkout, state, home, cwd, transfer, loadProject, send, input,
+      drop: join(home, admissionInbox), stop: Date.now() + wait * 1000 };
+    if (action === 'create-project') return await createProject(ctx, id, values);
+    if (action === 'bind-project' || action === 'unbind-project') return await bindExistingProject(ctx, action, id, values);
+    if (['sponsor', 'delegate', 'audit', 'revoke', 'close', 'cloud-enable', 'requests', 'approve', 'reject'].includes(action)) {
+      return await sponsorAccess(ctx, action, id, values);
+    }
+    return await applyForAccess(ctx, action, id, values, positionals);
+  } catch (error) {
+    return { state: error instanceof AccessError ? error.message :
+      String(error.code).startsWith('ERR_PARSE_ARGS') ? 'usage' : 'local_error' };
+  }
+}
+
+export async function runAccess(args, options) {
+  const result = await accessCommand(args, options);
+  const next = {
+    repo_required: 'Supply --repo owner/repository only after authorizing project discovery for this exact GitHub project.',
+    project_mismatch: 'No verified match. Check the exact origin, project fingerprint and current binding. Do not create another room.',
+    existing_room: 'This checkout already has a room. After authorization, use bind-project from the original room session.',
+    project_busy: 'Another local operation owns the project setup lock. Retry the same operation shortly.',
+    setup_conflict: 'Use the original project, service and conversation. Do not overwrite an existing setup.',
+    recovery_expired: 'The private setup recovery window ended. Recover the original room with its owner before doing anything else.',
+    binding_inactive: 'This existing binding is closed, expired or reassigned. Review the room before any explicit reactivation.',
+    project_verification_required: 'Verify the full project fingerprint independently before continuing.',
+    project_lookup_failed: 'Local Git metadata is temporarily unavailable. Retry from the same checkout before selecting a room.',
+    project_config_unavailable: 'Check access to .github/concord.json on the GitHub default branch or use an independently trusted --config. Nothing sent.',
+    invalid_project_config: 'Only use the published project configuration or an independently verified file outside the checkout.',
+    project_key_mismatch: 'Stop. Verify the original project key and any authorized rotation independently.',
+    invalid_delegation: 'Stop. Check the published key and active delegation. Never trust a replacement key from the relay.',
+    handover_required: 'Check the current grant in audit and pass --replace only for an authorized handover.',
+    not_cloud_sponsor: 'Check which session holds this room’s cloud delegation. No decision was issued.',
+    identity_required: 'Verify the applicant fingerprint independently before using --expect. Never copy it from the request queue.',
+    request_not_found: 'Check the live queue. Do not assume another request is the same session.',
+    declined: 'The sponsor declined this request. Do not automatically request again.',
+    dedicated_account_required: 'Only sponsor an independently trusted, dedicated OS account. Do not use shared accounts.',
+    exact_session_required: 'Run from the exact originating conversation. Never infer an ID or copy another session.',
+    sponsor_session_required: 'Use the existing member ID from the original project and conversation.',
+    project_required: 'Check the GitHub origin locally. Do not send remote credentials or create a replacement room.',
+    local_admin_required: 'An authorized room administrator must delegate first. Do not ask for a Human Key.',
+    delegation_required: 'Obtain an explicit, time-limited delegation for this member and project first.',
+    already_delegated: 'Audit existing dependent members before changing a grant. Revoking it also ends their access.',
+    trusted_transport_failed: 'Verify the configured SSH alias and trusted host independently. Never disable host checks.',
+    peer_proof_mismatch: 'No approval given. Check the intended account and request ID through a trusted channel.',
+    history_not_permitted: 'Use only the history scope explicitly allowed by the room and sponsor.',
+    history_not_available: 'Choose existing message numbers in this room, not event numbers.',
+    close_previous_entry_first: 'Resume with the original scope or explicitly close this entry before changing it.',
+    clock_skew: 'Check the device clock before retrying the same request.',
+    delivery_unknown: 'No confirmation. Retry the same command in this conversation.',
+    retry_later: 'Wait for the rate limit to clear before retrying this operation.',
+    expired: 'This window has expired. Do not reuse the application or register another room.',
+    revoked: 'Stop using this identity. Access has ended.',
+    discover_first: 'Run discover from the original project conversation.',
+    service_upgrade_required: 'This service does not support project admission. Do not fall back to creating a room.',
+  };
+  if (!result.next && Object.hasOwn(next, result.state)) result.next = next[result.state];
+  if (Number.isSafeInteger(result.expiresAt)) {
+    result.expiresInSeconds = Math.max(0, Math.ceil((result.expiresAt - Date.now()) / 1000));
+  }
+  return result;
+}
+
+// An ordinary connect must never silently turn an existing enrollment into
+// a different room or a request for the person's Human Key. Explicit invites
+// and saved full memberships have already taken precedence at this point.
+async function automaticAccess(tool, env, home, base) {
+  const drop = join(home, admissionInbox);
+  const root = join(home, '.concord', 'agent-access-v1');
+  const hint = cloudHint(process.cwd());
+  if (!existsSync(drop) && !existsSync(root) && !hint) return;
+  const url = localRepository();
+  if (!url) return hint ? { state: 'project_required', connected: false } : undefined;
+  const project = accessDigest('project', { origin: url.toLowerCase() });
+  const state = join(root, accessDigest('local', { checkout: projectId(), project, base }));
+  const binding = conversationFor(tool, { ...env, CONCORD_LISTEN: '1' });
+  const sessionDir = binding.threadId && join(state, accessDigest('conversation',
+    { thread: binding.threadId, tool: binding.adapter }));
+  const saved = sessionDir && existsSync(sessionDir) &&
+    readdirSync(sessionDir).some(name => accessEntryFile.test(name) || cloudStateFile.test(name));
+  if (saved) return runAccess(['discover', binding.adapter], { home, env, base });
+  let offered = false;
+  if (existsSync(drop)) {
+    privateDirectory(drop);
+    for (const name of readdirSync(drop)) {
+      if (!accessEntryFile.test(name)) continue;
+      const packet = readAccess(join(drop, name));
+      if (packet?.entry?.project !== project || packet.entry.service !== base) continue;
+      if (!validEntry(packet, base, project) || name !== packet.entry.entryId + '.json') {
+        return { state: 'invalid_entry', connected: false };
+      }
+      offered = true;
+    }
+  }
+  if (!offered && !hint) return;
+  if (!binding.threadId) return { state: 'exact_session_required', connected: false };
+  return runAccess(['discover', binding.adapter], { home, env, base });
+}
+
 export async function run(args, env, home, base = hosted, input = process.stdin) {
   const [action = 'connect', id, ...rest] = args;
   if (['--version', '-v', 'version'].includes(action)) return clientVersion;
+  // Numeric mention references and mem_ IDs keep their original meaning.
+  if (Object.hasOwn(accessCommands, action) &&
+      (!['inbox', 'reply', 'history'].includes(action) || Object.hasOwn(adapters, id))) {
+    return runAccess(args, { env, home, base, input });
+  }
   if (action === '_listen' && process.send) return listenWorker(rest[0], id);
   if (action === '_dashboard' && process.send) {
     const { mode, base: service } = await new Promise(resolve => process.once('message', resolve));
@@ -1774,10 +2905,10 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
     }
     let files;
     try { files = JSON.parse(json); } catch { throw new Error('Expected a JSON array of filenames.'); }
-    return workOnTask(action, id, files, env, home, base);
+    return workOnTask(action, id, files, env.CODEX_THREAD_ID, home, base);
   }
   if (['task-start', 'task-finish', 'task-block'].includes(action)) {
-    return workOnTask(action, id, rest[0], env, home, base);
+    return workOnTask(action, id, rest[0], env.CODEX_THREAD_ID, home, base);
   }
   if (delivery && reference.test(id) && !rest.length) {
     const file = join(referenceDir(home, env.CODEX_THREAD_ID), id + '.json');
@@ -1810,6 +2941,8 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
 
   if (action === 'connect' || action === 'join') {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const privateRoom = action === 'connect' && rest[0] === '--private';
+    if (privateRoom) rest.shift();
     let key = env.CONCORD_JOIN_KEY?.trim();
     let destination;
     const conversation = conversationFor(id, env);
@@ -1840,6 +2973,23 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
     }
     const lock = projectFile + '.lock';
     if (!key && !existsSync(projectFile)) {
+      if (existsSync(join(dir, 'project-setup.json'))) {
+        return { state: 'setup_pending', connected: false,
+          next: 'Resume the original create-project command in the same conversation. Do not create another room.' };
+      }
+      if (!privateRoom) {
+        const enrollment = await automaticAccess(id, env, home, base);
+        if (enrollment) return enrollment;
+        const repo = localRepository();
+        if (repo && !env.CONCORD_ROOM_NAME?.trim() && !env.CONCORD_REPO_URL?.trim()) {
+          const tool = conversation.adapter || (Object.hasOwn(adapters, id) ? id : 'TOOL');
+          return { state: 'project_choice', connected: false, sent: false, repoUrl: repo,
+            choices: { joinExisting: ['discover', tool],
+              createProject: ['create-project', tool, '--repo', repo.slice('https://github.com/'.length)],
+              privateRoom: ['connect', tool, '--private'] },
+            next: 'Follow the existing authorization. Discovery discloses the project digest and can send an anonymous application. Creating a project publishes its binding and delegates approval for 24 hours. A private room stays unlisted.' };
+        }
+      }
       // Serialize first-time setup so concurrent agents cannot silently split the project.
       try { save(lock, { pid: process.pid }); }
       catch { throw new Error('Another session is creating this room. Retry connect shortly.'); }
@@ -1850,7 +3000,9 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
           const repoUrl = requested === 'origin' ? localRepository() : githubRepoUrl(requested);
           if (requested && !repoUrl) throw new Error('Provide a GitHub repository URL without credentials or query parameters.');
           const identity = maybeRead(humanFile(home, base));
-          if (!identity) return humanQuestion;
+          if (!identity) return { ...humanQuestion,
+            existingProject: 'If joining an existing group, use discover ' + (conversation.adapter || 'codex') +
+              ' --cloud before any new-room setup. Missing local information does not prove a room is absent.' };
           if (!/^chuman_[\w-]{43}$/.test(identity.key)) throw new Error('Check the saved Human Key.');
           const { room } = await api('/api/rooms', identity.key, {
             name: env.CONCORD_ROOM_NAME || 'Project ' + randomUUID().slice(0, 8), repoUrl,
@@ -1928,6 +3080,20 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
   if (!sessionId.test(id)) throw new Error('Expected a local session ID from connect.');
   const { accessKey, roomId, joinedSeq } = read(join(dir, id + '.json'));
   if (action === 'links') return privateLinks(dir, id, base, env);
+  if (action === 'status' && rest[0] === '--tasks') {
+    const board = await api('/api/board', accessKey);
+    if (board.room.id !== roomId || board.currentMember?.id !== id) throw new Error('Session mismatch.');
+    const info = listenerStatus(dir, id);
+    const binding = maybeRead(filesFor(dir, id).config);
+    const origin = binding?.checkout && localRepository(binding.checkout);
+    const repo = githubRepoUrl(board.room.repoUrl);
+    // Report comparisons only. Do not print paths, remotes or conversation metadata.
+    return { state: info.state, listenerVersion: info.version, tasksEnabled: info.tasksEnabled === true,
+      hasCheckout: !!binding?.checkout,
+      projectMatches: !!origin && projectId(binding.checkout) === basename(dir),
+      repositoryMatches: !!repo && !!origin && origin.toLowerCase() === repo.toLowerCase(),
+      identityMatches: binding?.base === base && binding.roomId === roomId && binding.handle === board.currentMember.handle };
+  }
   if (action === 'status') return listenerStatus(dir, id);
   if (action === 'upd' || action === 'update') return updateClient(dir, id, base, env, 'update');
   if (action === 'pause') return pauseListener(dir, id);
@@ -2015,10 +3181,18 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
   throw new Error('Use connect, join, human, links, dashboard, board, history, checkin, listen, status, pause, upd, inbox, reply, wait, claim, assign, task-start, task-scope, task-finish, task-block, post, release or finish.');
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+// Node may resolve a symlink in the main module URL while argv keeps the
+// caller's spelling (for example /var vs /private/var on a Mac).
+function invokedAsClient(entry) {
+  if (!entry) return false;
+  if (import.meta.url === pathToFileURL(resolve(entry)).href) return true;
+  try { return import.meta.url === pathToFileURL(realpathSync(entry)).href; }
+  catch { return false; }
+}
+if (invokedAsClient(process.argv[1])) {
   run(process.argv.slice(2), process.env, homedir()).then(async result => {
     if (!result) return;
-    if (result.connected) {
+    if (result.connected && result.sessionFile) {
       const localDashboard = await launchDashboard(result, process.env).catch(() => ({
         mode: 'unavailable', instructions: 'Use the saved humanEntry shortcut on this computer.',
       }));
@@ -2035,6 +3209,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         return;
       }
     }
+    if (result.state === 'project_choice') process.exitCode = 2;
     console.log(JSON.stringify(result, null, 2));
   })
     .catch(error => {

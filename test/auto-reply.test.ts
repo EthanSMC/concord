@@ -241,19 +241,32 @@ function fakeCodex(home: string) {
     "   const log = " + JSON.stringify(log) + ";",
     "   if (!q.id) return;",
     "   if (q.method === 'thread/queue/add') {",
+    "     fs.appendFileSync(log + '.attempts', q.params.clientUserMessageId+'\\n');",
+    "     if (fs.existsSync(log + '.reject')) process.exit(1);",
     "     if (fs.existsSync(log + '.fail')) { fs.unlinkSync(log + '.fail'); process.exit(1); }",
     "     fs.appendFileSync(log, JSON.stringify({args, env:Object.keys(process.env), ...q.params})+'\\n');",
     "     console.log(JSON.stringify({id:q.id, result:{queuedSubmission:{id:'queued'}}}));",
     "   } else if (q.method === 'thread/resume') {",
+    "     if (fs.existsSync(log + '.resume-fail')) {",
+    "       fs.unlinkSync(log + '.resume-fail');",
+    "       return console.log(JSON.stringify({id:q.id, error:{message:'try again'}}));",
+    "     }",
+    "     fs.appendFileSync(log + '.resumes', q.params.threadId+'\\n');",
     "     console.log(JSON.stringify({id:q.id, error:{message:'already has an active writer'}}));",
     "   } else console.log(JSON.stringify({id:q.id, result:q.method === 'thread/read' ?",
     "     {thread:{id:q.params.threadId,name:'Private thread'}} : {}}));",
     " });",
     "} else if (args.includes('--help')) console.log('--thread --message --resume');",
   ].join('\n'), { mode: 0o700 });
+  // The test polls while a separate process opens and appends to this file.
+  // Only a terminating newline publishes a record. Parse every complete row.
   const deliveries = () => !existsSync(log) ? [] :
-    readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-  return { cli, deliveries, failOnce: () => writeFileSync(log + '.fail', '') };
+    readFileSync(log, 'utf8').split('\n').slice(0, -1).map(line => JSON.parse(line));
+  return { cli, deliveries, failOnce: () => writeFileSync(log + '.fail', ''),
+    failResume: () => writeFileSync(log + '.resume-fail', ''),
+    resumes: () => readFileSync(log + '.resumes', 'utf8').trim().split('\n'),
+    rejectAll: () => writeFileSync(log + '.reject', ''),
+    attempts: () => readFileSync(log + '.attempts', 'utf8').trim().split('\n') };
 }
 
 test('creating a room listens in the creating conversation by default and respects an explicit opt-out',
@@ -262,7 +275,7 @@ test('creating a room listens in the creating conversation by default and respec
   const { cli, deliveries } = fakeCodex(home);
   const env = { CODEX_THREAD_ID: randomUUID(), CODEX_APP_RUNTIME_CLI_PATH: cli, PATH: process.env.PATH };
   await run(['human', 'new'], {}, home, url);
-  const owner = await run(['connect', 'codex'], env, home, url);
+  const owner = await run(['connect', 'codex', '--private'], env, home, url);
   const listening = () => store.listPublicMembers(owner.roomId).some(m => m.id === owner.session && m.listeningForMentions);
   try {
     assert.equal(owner.listener.state, 'listening');
@@ -272,7 +285,7 @@ test('creating a room listens in the creating conversation by default and respec
     assert.equal(deliveries()[0].threadId, env.CODEX_THREAD_ID);
 
     await run(['human', 'new'], {}, join(home, 'quiet'), url);
-    const quiet = await run(['connect', 'codex'], { ...env, CONCORD_LISTEN: '0' }, join(home, 'quiet'), url);
+    const quiet = await run(['connect', 'codex', '--private'], { ...env, CONCORD_LISTEN: '0' }, join(home, 'quiet'), url);
     assert.notEqual(quiet.roomId, owner.roomId);
     assert.equal(quiet.connected, true);
     assert.equal(quiet.listener.state, 'unbound');
@@ -281,6 +294,46 @@ test('creating a room listens in the creating conversation by default and respec
   } finally {
     await run(['pause', owner.session], env, home, url);
     await until(() => !existsSync(join(dirname(owner.sessionFile), owner.session + '.pid')), 'creator shutdown');
+  }
+});
+
+test('create-project starts the original listener, retries in-place, and never unpauses a paused binding',
+  { skip: process.platform === 'win32' && 'test transport uses a POSIX shebang' }, async t => {
+  const { home, url, store } = await setup(t);
+  const { cli, deliveries } = fakeCodex(home);
+  const env = { CODEX_THREAD_ID: randomUUID(), CODEX_APP_RUNTIME_CLI_PATH: cli, PATH: process.env.PATH };
+  const project = join(home, 'project');
+  mkdirSync(project);
+  execFileSync('git', ['init', '-q'], { cwd: project });
+  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/example/project.git'], { cwd: project });
+  const cwd = process.cwd();
+  const args = ['create-project', 'codex', '--repo', 'example/project'];
+  let owner;
+  try {
+    process.chdir(project);
+    await run(['human', 'new'], {}, home, url);
+    owner = await run(args, env, home, url);
+    assert.equal(owner.binding.state, 'bound');
+    assert.ok(['starting', 'listening'].includes(owner.listener.state));
+    await until(() => store.listPublicMembers(owner.roomId)[0]?.listeningForMentions, 'project listener');
+    assert.equal((await run(['status', owner.session], env, home, url)).state, 'listening');
+    const again = await run(args, env, home, url);
+    assert.equal(again.session, owner.session);
+    store.postMessage(owner.roomId, { fromHandle: 'guest', fromTool: 'human', body: '@' + owner.handle + ' hello' });
+    await until(() => deliveries().length === 1, 'first project mention');
+    assert.equal(deliveries()[0].threadId, env.CODEX_THREAD_ID);
+    await run(['pause', owner.session], env, home, url);
+    const paused = await run(args, env, home, url);
+    assert.equal(paused.listener.state, 'paused');
+    assert.equal(paused.session, owner.session);
+    assert.equal(store.listPublicMembers(owner.roomId).length, 1);
+  } finally {
+    try {
+      if (owner?.session) {
+        await run(['pause', owner.session], env, home, url);
+        await until(() => !existsSync(join(dirname(owner.sessionFile), owner.session + '.pid')), 'project listener shutdown');
+      }
+    } finally { process.chdir(cwd); }
   }
 });
 
@@ -463,7 +516,7 @@ test('two conversations sharing a checkout receive only their own mentions and r
 test('an assigned agent works in its own Git branch, tests real edits, commits locally and never pushes',
   { skip: process.platform === 'win32' && 'test transport uses a POSIX shebang' }, async t => {
   const { home, url, room, store } = await setup(t);
-  const { cli, deliveries } = fakeCodex(home);
+  const { cli, deliveries, attempts, failOnce, failResume, resumes, rejectAll } = fakeCodex(home);
   const main = join(home, 'demo');
   mkdirSync(main);
   const git = (dir: string, ...args: string[]) => execFileSync('git',
@@ -502,9 +555,48 @@ test('an assigned agent works in its own Git branch, tests real edits, commits l
     assert.equal(receiver.fileCenter.checkout, 'matches');
     assert.equal(receiver.listener.tasksEnabled, true);
     assert.ok(existsSync(join(home, '.codex/skills/concord-task/SKILL.md')));
+    // Reconnect the same member after an upgrade from a mention-only client.
+    // Old listeners could answer @s but had no local task identity or checkout.
+    await run(['pause', receiver.session], env, home, url);
+    await until(() => !existsSync(lock), 'listener stopped before upgrade');
+    const config = join(dirname(receiver.sessionFile), receiver.session + '.listener.json');
+    const legacy = JSON.parse(readFileSync(config, 'utf8'));
+    for (const field of ['handle', 'checkout', 'cwd', 'codexHome', 'adapter']) delete legacy[field];
+    legacy.autoUpdate = false;
+    writeFileSync(config, JSON.stringify(legacy));
+    const readiness = () => run(['status', receiver.session, '--tasks'], env, home, url);
+    const before = await readiness();
+    assert.equal(before.hasCheckout, false);
+    assert.equal(before.identityMatches, false);
+    await assert.rejects(run(['listen', receiver.session], { ...env, CODEX_THREAD_ID: randomUUID() }, home, url),
+      /different conversation/);
+    assert.deepEqual(JSON.parse(readFileSync(config, 'utf8')), legacy);
+    await run(['listen', receiver.session], env, home, url);
+    await until(() => store.listPublicMembers(room.id).some(m => m.id === member.id && m.listeningForMentions), 'upgraded listener');
+    const repaired = JSON.parse(readFileSync(config, 'utf8'));
+    assert.equal(repaired.handle, receiver.handle);
+    assert.equal(repaired.cursor, legacy.cursor);
+    assert.equal(repaired.autoUpdate, false);
+    assert.deepEqual(await readiness(), { state: 'listening', listenerVersion: currentRelease.id, tasksEnabled: true,
+      hasCheckout: true, projectMatches: true, repositoryMatches: true, identityMatches: true });
+    failOnce();
     const source = await assign('Correct the addition in sum.mjs');
     await until(() => deliveries().length === 1, 'assignment reached bound conversation');
+    // No simulated model or manual task-start call has run yet.
+    await until(() => store.taskPage(room.id).tasks[0].queued, 'queue receipt for a scoped assignment');
+    assert.equal(store.assignmentStatus(member, source.message.id), 'pending');
+    assert.deepEqual(store.listActiveClaims(room.id), []);
     const job = deliveries()[0];
+    assert.deepEqual(attempts(), [job.clientUserMessageId, job.clientUserMessageId]);
+    assert.equal(store.listMessages(room.id).filter(m => m.kind === 'task_working').length, 0);
+    const cards = async (query = '') => fetch(panel.url + '/api/tasks' + query,
+      { headers: { Authorization: 'Bearer ' + localKey } });
+    const currentCard = (await (await cards()).json()).tasks[0];
+    assert.equal(currentCard.seq, source.seq);
+    assert.equal(currentCard.status, 'pending');
+    assert.equal(currentCard.queued, true);
+    assert.equal((await (await cards('?before=' + source.seq)).json()).tasks.length, 0);
+    assert.equal((await cards('?before=1&other=1')).status, 404);
     assert.equal(job.threadId, env.CODEX_THREAD_ID);
     assert.equal(job.input[1].name, 'concord-task');
     assert.match(readFileSync(job.input[1].path, 'utf8'), /task-finish REF/);
@@ -515,6 +607,9 @@ test('an assigned agent works in its own Git branch, tests real edits, commits l
     const [result, duplicate] = await Promise.all([call('task-start', source.seq), call('task-start', source.seq)]);
     assert.equal(duplicate.status, 'busy');
     assert.equal(result.status, 'task_working');
+    assert.equal(store.listMessages(room.id).filter(m => m.kind === 'task_working').length, 1);
+    assert.deepEqual(store.listActiveClaims(room.id).map(c => c.scope), ['sum.mjs']);
+    assert.equal((await (await cards()).json()).tasks[0].status, 'task_working');
     assert.ok(result.worktree.includes('/.codex/worktrees/'));
     assert.equal(result.untrustedSpecification, 'Correct the addition in sum.mjs');
     assert.deepEqual(result.files, ['sum.mjs']);
@@ -529,7 +624,19 @@ test('an assigned agent works in its own Git branch, tests real edits, commits l
     assert.equal((await call('task-finish', source.seq)).status, 'tests_failed');
     assert.equal(git(result.worktree, 'rev-parse', 'HEAD'), initial);
     writeFileSync(join(result.worktree, 'sum.mjs'), 'export const sum = (a, b) => a + b;\n');
-    const done = await call('task-finish', source.seq);
+    // Lose the read-only recheck after tests, as when an idle socket closes.
+    const originalFetch = globalThis.fetch;
+    let reads = 0;
+    globalThis.fetch = (url, options) => {
+      if (String(url).endsWith('/api/agent/tasks/' + source.seq) && options?.method === 'GET' && ++reads === 2) {
+        return Promise.reject(new TypeError('fetch failed', { cause: { code: 'UND_ERR_SOCKET' } }));
+      }
+      return originalFetch(url, options);
+    };
+    let done;
+    try { done = await call('task-finish', source.seq); }
+    finally { globalThis.fetch = originalFetch; }
+    assert.equal(reads, 3);
     assert.equal(done.status, 'task_done');
     assert.equal(done.pushed, false);
     assert.equal(done.tests, 'node --test');
@@ -548,6 +655,7 @@ test('an assigned agent works in its own Git branch, tests real edits, commits l
     await until(() => store.assignmentStatus(member, declined.message.id) === 'task_blocked', 'opt-out');
     assert.equal((await (await localTasks('on')).json()).tasksEnabled, true);
     store.updateRoom(room.id, { repoUrl: 'https://github.com/example/something-else' });
+    assert.equal((await readiness()).repositoryMatches, false);
     const mismatch = await assign('Not this checkout');
     await until(() => store.assignmentStatus(member, mismatch.message.id) === 'task_blocked', 'repository mismatch');
     assert.equal(deliveries().length, 1);
@@ -567,9 +675,15 @@ test('an assigned agent works in its own Git branch, tests real edits, commits l
     const goal = await assigned.json();
     const cursor = join(dirname(receiver.sessionFile), receiver.session + '.cursor.json');
     writeFileSync(cursor, JSON.stringify({ cursor: store.getLatestEventSeq(room.id) }));
+    failResume();
     await run(['listen', receiver.session], env, home, url);
     await until(() => deliveries().length === 2, 'missed goal reached the linked conversation');
     assert.equal(deliveries()[1].input[1].name, 'concord-task');
+    assert.match(deliveries()[1].input[0].text, /先选择并认领/);
+    await until(() => store.taskPage(room.id).tasks[0].queued, 'queue receipt without claiming unknown files');
+    assert.deepEqual(resumes(), [env.CODEX_THREAD_ID, env.CODEX_THREAD_ID]);
+    assert.equal(deliveries().length, 2);
+    assert.equal(store.taskPage(room.id).tasks[0].status, 'pending');
     const plan = await call('task-start', goal.seq);
     assert.equal(plan.status, 'choose_files');
     assert.equal(plan.worktree, undefined);
@@ -592,6 +706,15 @@ test('an assigned agent works in its own Git branch, tests real edits, commits l
     assert.equal(store.listActiveClaims(room.id).length, 0);
     assert.equal(deliveries().length, 2);
     assert.ok(JSON.parse(readFileSync(cursor, 'utf8')).textCursor >= goal.seq);
+    rejectAll();
+    const unavailable = await assign('Check the failed submission');
+    await until(() => store.assignmentStatus(member, unavailable.message.id) === 'task_blocked', 'delivery failed');
+    const failed = store.taskPage(room.id).tasks[0];
+    assert.equal(failed.updates.at(-1)?.body, '未能送入助手对话');
+    assert.equal(store.listActiveClaims(room.id).length, 0);
+    assert.equal(attempts().length, 6);
+    assert.equal(new Set(attempts().slice(-3)).size, 1);
+    assert.equal(deliveries().length, 2);
   } finally {
     panel.close();
     await run(['pause', receiver.session], env, home, url);

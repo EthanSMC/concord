@@ -25,9 +25,11 @@ export function assignTask(store: ChannelStore, sender: Member | RoomHost, input
   to?: unknown; task?: unknown; files?: unknown; recipientId?: unknown; repoUrl?: unknown;
 }) {
   if (sender.id !== null && sender.revokedAt) throw new InputError('An active room membership is required.');
+  if (sender.id !== null && store.admission.directOnly(sender.id)) throw new InputError('A full room membership is required.');
   const target = typeof input.to === 'string' ? input.to.trim().replace(/^@/, '').toLowerCase() : '';
   const receiver = store.listPublicMembers(sender.roomId).find(m => m.handle === target);
   if (!receiver || receiver.agentTool === 'human' || receiver.id === sender.id || target === 'all' ||
+      store.admission.directOnly(receiver.id) ||
       (input.recipientId !== undefined && input.recipientId !== receiver.id)) {
     throw new InputError('Choose one other agent in this room.');
   }
@@ -72,6 +74,7 @@ export function assignedTask(store: ChannelStore, member: Member, seq: number) {
 
 export const blockReasons = {
   disabled: '接收方已关闭自动接单',
+  delivery: '未能送入助手对话',
   repository: '本机仓库与文件中心不一致，或指派已失效',
   conflict: '文件已被认领',
   workspace: '未能建立独立工作目录',
@@ -93,6 +96,10 @@ export function updateTask(store: ChannelStore, member: Member, seq: number, inp
       replyTo: message.id, toHandle: message.fromHandle, body, relatedScopes: relatedScopes ?? message.relatedScopes,
     });
   if (status === 'task_done' || status === 'task_blocked') return { status };
+  if (input.action === 'queued') {
+    if (task.valid && status === 'pending') store.markQueued(member, message.id);
+    return { status };
+  }
   if (input.action === 'start') {
     if (!task.valid) throw new InputError('This assignment is no longer valid.');
     if (input.files !== undefined && !task.needsFiles) {

@@ -66,9 +66,12 @@ describe('End-to-end Streamable HTTP MCP (Codex <-> DSH) & Dashboard API', () =>
     assert.deepEqual(toolNames, [
       'channel_assign',
       'channel_board',
+      'channel_brief',
+      'channel_capabilities',
       'channel_checkin',
       'channel_claim',
       'channel_decide',
+      'channel_find',
       'channel_post',
       'channel_register',
       'channel_release',
