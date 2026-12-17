@@ -56,7 +56,8 @@ test('customer review register agrees with the ballots and only approved revisio
       implemented.add(id);
     }
   }
-  for (const id of ['F02.3', 'F05.2', 'F15', 'F03.3', 'F03.4', 'F04.2', 'F04.3', 'F04.4', 'F04.6']) {
+  for (const id of ['F02.3', 'F05.2', 'F15', 'F03.3', 'F03.4', 'F04.2', 'F04.3', 'F04.4', 'F04.6',
+    'F03.6', 'F03.7', 'F04.7', 'F04.9']) {
     assert.ok(implemented.has(id), 'Missing release record for ' + id);
   }
 });
