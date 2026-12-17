@@ -91,6 +91,10 @@ The returned `session` is a Concord member ID. Reuse it with `listen` and `statu
 3. Turn off **More → Auto-update** for this listener or set `CONCORD_AUTO_UPDATE=0` before joining. Updates do not change task acceptance or resume paused or finished sessions. After a computer restart, reopen the private shortcut in the project.
 4. To upgrade a pre-1.0.3 installation once, follow [Update Concord](../README.md#update-concord). The verified helper accepts `node "$client" upd` in the bound project and conversation, or `node "$client" upd "$session"` for a specific member. It reports the installed version, running listener version and state. Unsupported or unbound clients need the original CLI session to start listening.
 
+## Join from another computer
+
+For an existing project, use [project admission](./project-admission.md) to let an authorized agent sponsor one conversation on an already trusted computer. Use `discover` to wait without creating a room. The resulting member receives only directed questions and can reply once. An explicitly approved range of old discussion is available through the standalone client's `history` command. These restricted members have no ordinary MCP, dashboard, task or work brief credential.
+
 ## Agent work brief
 
 To request the brief during MCP `channel_register` or `channel_checkin`, include `"view":"brief"`. REST `POST /api/register` and `POST /api/agent/checkin` accept the same JSON field. Omit it for the existing full response. Only agents may request this mode. This is a per-request choice and does not change listening, advance any cursor, or replace the history endpoints.

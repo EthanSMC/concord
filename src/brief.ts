@@ -12,9 +12,10 @@ const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 
 // All free text comes from room participants. Only project the fields used by
 // this view. Neither registration data nor a chat/event history is fetched.
-function clean(value: string) {
+export function redactCredentials(value: string) {
   return value.replace(/(?:cadm|cjoin|cc|chuman|clogin|cbrowser)_[\w-]{12,}|#local=[\w-]+/gi, '[redacted]');
 }
+const clean = redactCredentials;
 
 // Measure escaped UTF-8, including JSON control escapes. Never show part of a
 // path as if it were a real claim. Full details require a deliberate ref read.

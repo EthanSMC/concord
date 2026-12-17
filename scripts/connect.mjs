@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Standalone client. Only Node built-ins, no installation or MCP restart needed.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { createHash, randomInt, randomUUID, verify } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, randomInt, randomUUID, sign, verify } from 'node:crypto';
 import {
   existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, watch, writeFileSync,
 } from 'node:fs';
@@ -13,6 +13,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
 
 const hosted = 'https://concord.siduslab.tech';
 // Pinned downloads run without package.json. CI checks this against the server.
@@ -1810,9 +1811,548 @@ export async function launchDashboard(connection, env, base = hosted) {
   }
 }
 
+// ---- Project admission. Kept inside the reviewed single-file client. ----
+const admissionInbox = '.concord-agent-inbox-v1';
+const accessEntryFile = /^entry_[a-f0-9]{48}\.json$/;
+const accessIds = {
+  room: /^room_[a-f0-9]{12}$/, member: /^mem_[a-f0-9]{12}$/, grant: /^grant_[a-f0-9]{32}$/,
+  entry: /^entry_[a-f0-9]{48}$/, request: /^req_[a-f0-9]{32}$/,
+};
+const keyPattern = /^[A-Za-z0-9_-]{43}$/;
+const randomHex = n => randomBytes(n).toString('hex');
+class AccessError extends Error {}
+function checkAccess(ok, code = 'invalid_response') {
+  if (!ok) throw new AccessError(code);
+}
+
+function accessBytes(kind, record) {
+  return Buffer.from(JSON.stringify(['concord.admission.v1', kind,
+    Object.keys(record).sort().map(k => [k, record[k]])]));
+}
+const accessDigest = (kind, record) => createHash('sha256').update(accessBytes(kind, record)).digest('hex');
+function generateAccessKey() {
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  return { publicKey: publicKey.export({ format: 'jwk' }).x,
+    secret: privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64url') };
+}
+function signAccess(keys, kind, data) {
+  const key = createPrivateKey({ key: Buffer.from(keys.secret, 'base64url'), type: 'pkcs8', format: 'der' });
+  checkAccess(createPublicKey(key).export({ format: 'jwk' }).x === keys.publicKey, 'invalid_local_key');
+  return sign(null, accessBytes(kind, data), key).toString('base64url');
+}
+function verifyAccess(key, kind, data, sig) {
+  try {
+    if (!keyPattern.test(key) || !/^[A-Za-z0-9_-]{86}$/.test(sig)) return false;
+    const publicKey = createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x: key }, format: 'jwk' });
+    return verify(null, accessBytes(kind, data), publicKey, Buffer.from(sig, 'base64url'));
+  } catch { return false; }
+}
+
+function privateDirectory(dir) {
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const stat = lstatSync(dir);
+  checkAccess(stat.isDirectory() && (process.platform === 'win32' ||
+    (stat.uid === process.getuid() && !(stat.mode & 0o077))), 'unsafe_local_directory');
+  return dir;
+}
+function readAccess(file, local = true) {
+  let stat;
+  try { stat = lstatSync(file); } catch (error) {
+    if (error.code === 'ENOENT') return;
+    throw error;
+  }
+  checkAccess(stat.isFile() && stat.size <= 16_384 &&
+    (!local || process.platform === 'win32' || (stat.uid === process.getuid() && !(stat.mode & 0o077))),
+    'unsafe_local_record');
+  return JSON.parse(readFileSync(file, 'utf8'));
+}
+// A second discover in the same conversation must reuse the winner's key.
+function writeAccess(file, data, first = false) {
+  const temp = file + '.' + randomHex(12);
+  writeFileSync(temp, JSON.stringify(data) + '\n', { flag: 'wx', mode: 0o600 });
+  try {
+    if (first) {
+      try { linkSync(temp, file); }
+      catch (error) { if (error.code !== 'EEXIST') throw error; }
+      return readAccess(file);
+    }
+    renameSync(temp, file);
+    return data;
+  } finally { if (existsSync(temp)) unlinkSync(temp); }
+}
+
+function accessProject(cwd) {
+  const url = localRepository(cwd);
+  checkAccess(url, 'project_required');
+  return { project: accessDigest('project', { origin: url.toLowerCase() }), checkout: projectId(cwd) };
+}
+
+function accessConversation(tool, env) {
+  checkAccess(Object.hasOwn(adapters, tool), 'tool_required');
+  // Reuse identity detection even on a paused machine. This code never
+  // starts or changes a listener.
+  const binding = conversationFor(tool, { ...env, CONCORD_LISTEN: '1' });
+  checkAccess(binding.adapter === tool && binding.threadId, 'exact_session_required');
+  return binding.threadId;
+}
+
+function transferAccess(peer, verb, id, record) {
+  checkAccess(/^[A-Za-z0-9][A-Za-z0-9._-]{0,100}$/.test(peer || ''), 'invalid_peer');
+  checkAccess(verb === 'put' ? accessIds.entry.test(id) : accessIds.request.test(id), 'invalid_peer_record');
+  const temp = mkdtempSync(join(tmpdir(), 'concord-agent-transfer-'));
+  const file = join(temp, 'public.json');
+  try {
+    const target = admissionInbox + '/' + id + '.json';
+    const batch = [];
+    if (verb === 'put') {
+      writeAccess(file, record);
+      batch.push('-mkdir ' + admissionInbox, 'chmod 700 ' + admissionInbox,
+        'put -p public.json ' + target + '.part', 'rename ' + target + '.part ' + target);
+    } else batch.push('get ' + target + ' public.json');
+    const safeEnv = workerEnv(process.env);
+    if (process.env.SSH_AUTH_SOCK) safeEnv.SSH_AUTH_SOCK = process.env.SSH_AUTH_SOCK;
+    const result = spawnSync('sftp', ['-q', '-b', '-', '-oBatchMode=yes', '-oStrictHostKeyChecking=yes',
+      '-oForwardAgent=no', '-oClearAllForwardings=yes', '-oPermitLocalCommand=no', '-oControlPath=none',
+      '-oVerifyHostKeyDNS=no', '-oUpdateHostKeys=no', '-oControlMaster=no',
+      '-oConnectTimeout=8', peer], { cwd: temp, env: safeEnv, input: batch.join('\n') + '\n', timeout: 20_000,
+      windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] });
+    checkAccess(result.status === 0 && !result.error, 'trusted_transport_failed');
+    if (verb === 'get') return readAccess(file, false);
+  } finally { rmSync(temp, { force: true, recursive: true }); }
+}
+
+async function postAccess(base, action, body, token) {
+  let result, data;
+  try {
+    result = await fetch(base + '/api/agent-access/' + action, {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(12_000),
+      headers: { 'Content-Type': 'application/json', ...(token && { Authorization: 'Bearer ' + token }) },
+      body: JSON.stringify(body),
+    });
+    data = await result.json();
+  } catch { throw new AccessError('delivery_unknown'); }
+  if (result.status >= 500) throw new AccessError('delivery_unknown');
+  if (result.status === 429) throw new AccessError('retry_later');
+  if (result.status === 404) throw new AccessError('service_upgrade_required');
+  const codes = ['clock_skew', 'revoked', 'expired', 'closed', 'ambiguous', 'already_delegated',
+    'sponsor_paused', 'private_text', 'replayed', 'invalid_expiry', 'conflict',
+    'history_not_permitted', 'history_not_available'];
+  checkAccess(result.ok, codes.includes(data?.error) ? data.error : 'denied');
+  return data;
+}
+
+function accessNumber(s, max, min = 0) {
+  checkAccess(/^(?:0|[1-9][0-9]*)$/.test(String(s)) && Number.isSafeInteger(Number(s)) &&
+    Number(s) >= min && Number(s) <= max, 'invalid_number');
+  return Number(s);
+}
+function historyScope(scope) {
+  if (typeof scope !== 'string') return false;
+  if (/^(none|all|recent:(?:[1-9]\d?|100))$/.test(scope)) return true;
+  if (!/^messages:[1-9]\d*(?:,[1-9]\d*){0,31}$/.test(scope)) return false;
+  const seq = scope.slice(9).split(',').map(Number);
+  return seq.every(Number.isSafeInteger) && new Set(seq).size === seq.length;
+}
+function validEntry(packet, service, project) {
+  const e = packet?.entry;
+  return e && e.service === service && e.project === project && accessIds.room.test(e.roomId) &&
+    accessIds.member.test(e.sponsorId) && accessIds.grant.test(e.grantId) && accessIds.entry.test(e.entryId) &&
+    historyScope(e.history) && Number.isSafeInteger(e.expiresAt) &&
+    verifyAccess(e.sponsorKey, 'entry', e, packet.signature);
+}
+function matchingRequest(entry, submission) {
+  const data = submission?.application;
+  return data && data.entryId === entry.entryId && data.entryHash === accessDigest('entry', entry) &&
+    accessIds.request.test(data.requestId) && keyPattern.test(data.publicKey) &&
+    verifyAccess(data.publicKey, 'application', data, submission.signature);
+}
+function verifyReceipt(local, receipt) {
+  const entry = local.packet.entry;
+  const data = receipt?.approval;
+  checkAccess(data && data.entryId === entry.entryId && data.requestId === local.submission.application.requestId &&
+    data.applicationHash === accessDigest('application', local.submission.application) && data.history === entry.history &&
+    Number.isSafeInteger(data.historyThrough) && data.historyThrough >= 0 && Number.isSafeInteger(data.expiresAt) &&
+    data.expiresAt <= entry.expiresAt && verifyAccess(entry.sponsorKey, 'approval', data, receipt.signature),
+    'invalid_approval');
+  return data;
+}
+function sponsorIdentity(ctx, memberId) {
+  checkAccess(accessIds.member.test(memberId), 'member_required');
+  const dir = join(ctx.home, '.concord', 'hosted', ctx.checkout);
+  const session = readAccess(join(dir, memberId + '.json'));
+  const binding = readAccess(join(dir, memberId + '.listener.json')) || session?.pendingBinding;
+  checkAccess(session && binding && binding.base === ctx.base && binding.roomId === session.roomId &&
+    accessIds.room.test(session.roomId) && /^cc_[\w-]+$/.test(session.accessKey) &&
+    accessConversation(binding.adapter || 'codex', ctx.env) === binding.threadId, 'sponsor_session_required');
+  return { memberId, token: session.accessKey, roomId: session.roomId,
+    stateDir: privateDirectory(join(ctx.state, memberId)), admin() {
+      const room = readAccess(join(dir, 'room.json'));
+      checkAccess(room && room.roomId === session.roomId && /^cadm_[\w-]+$/.test(room.adminToken), 'local_admin_required');
+      return room.adminToken;
+    } };
+}
+
+async function sponsorAccess(ctx, action, memberId, args) {
+  const local = sponsorIdentity(ctx, memberId);
+  const { roomId, stateDir, token } = local;
+  const { project, base, send, transfer } = ctx;
+  if (action === 'audit') return send('audit', { roomId }, local.admin());
+  if (action === 'revoke') {
+    checkAccess(accessIds.grant.test(args.grant), 'grant_required');
+    return send('revoke', { roomId, grantId: args.grant }, local.admin());
+  }
+  const grantFile = join(stateDir, 'grant.json');
+  let grant = readAccess(grantFile);
+  if (action === 'sponsor' || action === 'close') {
+    checkAccess(/^[A-Za-z0-9][A-Za-z0-9._-]{0,100}$/.test(args.peer || ''), 'invalid_peer');
+    if (action === 'sponsor') checkAccess(args.dedicated, 'dedicated_account_required');
+    if (args.request) checkAccess(accessIds.request.test(args.request), 'invalid_request');
+    checkAccess(historyScope(args.history ?? 'none'), 'invalid_history');
+  }
+  if (action === 'delegate' || args['grant-hours']) {
+    const historyMax = args['history-max'] || 'none';
+    checkAccess(['none','partial','all'].includes(historyMax), 'invalid_history');
+    const hours = accessNumber(args['grant-hours'] || 24, 168, 1);
+    const admin = local.admin();
+    const keys = readAccess(join(stateDir, 'signer.json')) || writeAccess(join(stateDir, 'signer.json'), generateAccessKey(), true);
+    const info = await send('delegate', { roomId, memberId, publicKey: keys.publicKey, project, hours, historyMax }, admin);
+    checkAccess(accessIds.grant.test(info.grantId) && Number.isSafeInteger(info.expiresAt) && info.historyMax === historyMax);
+    grant = writeAccess(grantFile, { grantId: info.grantId, expiresAt: info.expiresAt, historyMax, project, roomId });
+    if (action === 'delegate') return { state: 'delegated', ...grant };
+  } else checkAccess(!args['history-max'], 'delegate_first');
+  checkAccess(grant && grant.roomId === roomId && grant.project === project && grant.expiresAt > Date.now(),
+    'delegation_required');
+  const keys = readAccess(join(stateDir, 'signer.json'));
+  checkAccess(keys, 'sponsor_key_missing');
+  const file = join(stateDir, accessDigest('peer', { peer: args.peer, grantId: grant.grantId }) + '.json');
+  let current = readAccess(file);
+  if (action === 'close') {
+    checkAccess(current, 'no_entry');
+    const closed = await send('close', { entryId: current.packet.entry.entryId }, token);
+    unlinkSync(file);
+    return closed;
+  }
+  const history = args.history || 'none';
+  if (current?.packet.entry.expiresAt <= Date.now()) {
+    checkAccess(!args.request, 'expired');
+    unlinkSync(file);
+    current = null;
+  }
+  if (!current) {
+    checkAccess(!args.request, 'no_entry');
+    const window = await send('window', { grantId: grant.grantId, project }, token);
+    checkAccess(Number.isSafeInteger(window.expiresAt) && window.expiresAt <= grant.expiresAt &&
+      window.expiresAt <= Date.now() + 660_000, 'invalid_expiry');
+    const entry = { roomId, grantId: grant.grantId, project, sponsorId: memberId, sponsorKey: keys.publicKey,
+      service: base, entryId: 'entry_' + randomHex(24), history, expiresAt: window.expiresAt };
+    current = writeAccess(file, { packet: { entry, signature: signAccess(keys, 'entry', entry) } }, true);
+  }
+  const { packet } = current;
+  const { entry } = packet;
+  checkAccess(validEntry(packet, base, project) && entry.grantId === grant.grantId && entry.sponsorKey === keys.publicKey &&
+    entry.sponsorId === memberId && entry.roomId === roomId, 'entry_mismatch');
+  checkAccess(entry.history === history, 'close_previous_entry_first');
+  const entryId = entry.entryId;
+  if (!current.delivered) {
+    let result;
+    try { result = await send('open', packet, token); }
+    catch (error) {
+      // These failures precede registration. Keep the same identifier on
+      // network errors because the service may already have committed it.
+      if (['history_not_permitted','history_not_available','invalid_expiry'].includes(error.message) &&
+          readAccess(file)?.packet.entry.entryId === entryId) unlinkSync(file);
+      throw error;
+    }
+    checkAccess(result.state === 'open' && result.entryId === entryId);
+    await transfer(args.peer, 'put', entryId, packet);
+    writeAccess(file, { packet, delivered: true });
+  }
+  const expiresAt = entry.expiresAt;
+  const stop = Math.min(ctx.stop, expiresAt);
+  do {
+    const queue = await send('pending', { entryId }, token);
+    if (queue.state === 'connected' || queue.state === 'approved') {
+      checkAccess(accessIds.request.test(queue.requestId) && (!args.request || args.request === queue.requestId));
+      return { state: queue.state, entryId, requestId: queue.requestId, history,
+        expiresAt: queue.state === 'approved' ? queue.approval.expiresAt : grant.expiresAt,
+        ...(accessIds.member.test(queue.memberId) && { memberId: queue.memberId }) };
+    }
+    checkAccess(queue.state === 'open' && queue.entryId === entryId && Array.isArray(queue.requests) &&
+      queue.requests.length <= 8 && queue.requests.every(r => matchingRequest(entry, r)), 'invalid_queue');
+    if (queue.requests.length > 1 && !args.request) {
+      return { state: 'ambiguous', entryId, expiresAt,
+        requests: queue.requests.map(({ application }) => application.requestId),
+        next: 'Confirm the intended request independently and rerun sponsor with --request. No approval issued.' };
+    }
+    const received = args.request ? queue.requests.find(r => r.application.requestId === args.request) : queue.requests[0];
+    if (args.request) checkAccess(received, 'request_not_found');
+    if (received) {
+      const { requestId } = received.application;
+      const original = await transfer(args.peer, 'get', requestId);
+      checkAccess(matchingRequest(entry, original) && original.signature === received.signature &&
+        accessDigest('application', original.application) === accessDigest('application', received.application),
+        'peer_proof_mismatch');
+      checkAccess(Number.isSafeInteger(queue.historyThrough) && queue.historyThrough >= 0);
+      checkAccess(Number.isSafeInteger(queue.approveUntil) && queue.approveUntil <= expiresAt &&
+        queue.approveUntil <= Date.now() + 180_000, 'invalid_expiry');
+      const approval = { entryId, requestId, applicationHash: accessDigest('application', original.application),
+        selected: !!args.request, history, historyThrough: queue.historyThrough,
+        expiresAt: queue.approveUntil };
+      const result = await send('approve', { approval, signature: signAccess(keys, 'approval', approval) }, token);
+      checkAccess(result.state === 'approved' && result.requestId === requestId);
+      return { state: 'approved', entryId, requestId, history, historyThrough: approval.historyThrough,
+        expiresAt: approval.expiresAt, next: 'Waiting for the requesting session to claim its approval.' };
+    }
+    if (Date.now() >= stop) return { state: 'waiting_for_request', entryId, history, expiresAt,
+      next: 'Run discover in the target conversation. Rerun this same sponsor command before expiry.' };
+    await delay(Math.min(2000, stop - Date.now()));
+  } while (true);
+}
+
+function accessCandidates(ctx, sessionDir, args, discover) {
+  // Unrelated conversations never load another session's signing key.
+  const accept = e => (!args.room || e.roomId === args.room) && (!args.entry || e.entryId === args.entry);
+  const saved = [];
+  for (const name of readdirSync(sessionDir)) {
+    if (!accessEntryFile.test(name)) continue;
+    const file = join(sessionDir, name);
+    const local = readAccess(file);
+    checkAccess(local && validEntry(local.packet, ctx.base, ctx.project), 'invalid_local_record');
+    const e = local.packet.entry;
+    if (accept(e) && (local.connected || local.redeeming || e.expiresAt > Date.now())) {
+      saved.push({ file, local, entry: e });
+    }
+  }
+  if (saved.length) return saved;
+  if (!discover || !existsSync(ctx.drop)) return [];
+  privateDirectory(ctx.drop);
+  const options = [];
+  for (const name of readdirSync(ctx.drop)) {
+    if (!accessEntryFile.test(name)) continue;
+    const packet = readAccess(join(ctx.drop, name));
+    if (!validEntry(packet, ctx.base, ctx.project)) continue;
+    const { entry } = packet;
+    if (name !== entry.entryId + '.json' || entry.expiresAt <= Date.now() || !accept(entry)) continue;
+    options.push({ file: join(sessionDir, name), packet, entry });
+  }
+  return options;
+}
+
+function createApplication(file, packet, tool) {
+  const keys = generateAccessKey();
+  const application = { entryId: packet.entry.entryId, entryHash: accessDigest('entry', packet.entry),
+    requestId: 'req_' + randomHex(16), publicKey: keys.publicKey, tool };
+  const submission = { application, signature: signAccess(keys, 'application', application) };
+  return writeAccess(file, { keys, packet, submission }, true);
+}
+
+async function applyForAccess(ctx, action, tool, args, extra) {
+  const thread = accessConversation(tool, ctx.env);
+  const dir = privateDirectory(join(ctx.state, accessDigest('conversation', { thread, tool })));
+  const discover = action === 'discover';
+  checkAccess(!args.room || accessIds.room.test(args.room), 'invalid_room');
+  checkAccess(!args.entry || accessIds.entry.test(args.entry), 'invalid_entry');
+  let candidates = accessCandidates(ctx, dir, args, discover);
+  while (discover && !candidates.length && args.wait && Date.now() < ctx.stop) {
+    await delay(Math.min(1000, ctx.stop - Date.now()));
+    candidates = accessCandidates(ctx, dir, args, discover);
+  }
+  if (!candidates.length) return { state: 'proof_required', sent: false,
+    next: 'Nothing sent. Ask an authorized project agent to sponsor this dedicated computer. No Human Key or invite needed.' };
+  if (candidates.length !== 1) return { state: 'ambiguous',
+    candidates: candidates.map(({ entry }) => ({ roomId: entry.roomId, entryId: entry.entryId, history: entry.history })),
+    next: 'Specify one trusted --room or --entry. No application sent by this call.' };
+  const { file, packet, entry } = candidates[0];
+  let local = candidates[0].local || createApplication(file, packet, tool);
+  const { keys, submission } = local;
+  checkAccess(validEntry(local.packet, ctx.base, ctx.project) && matchingRequest(entry, submission) &&
+    submission.application.tool === tool && submission.application.publicKey === keys.publicKey, 'session_mismatch');
+  const { requestId, entryId } = submission.application;
+  function signed(operation, args = {}) {
+    const data = { requestId, entryId, at: Date.now(), nonce: randomHex(16), ...args };
+    return ctx.send(operation, { ...data, signature: signAccess(keys, operation, data) });
+  }
+  const info = { requestId, roomId: entry.roomId, history: entry.history };
+  try {
+    if (discover) {
+      if (!local.received) {
+        // Write only the public application into the SFTP exchange directory.
+        // Its private half never leaves the conversation directory.
+        writeAccess(join(privateDirectory(ctx.drop), requestId + '.json'), submission);
+        const ack = await ctx.send('apply', submission);
+        checkAccess(ack.state === 'received' && ack.requestId === requestId && ack.expiresAt === entry.expiresAt);
+        local = writeAccess(file, { ...local, received: true });
+      }
+      let result;
+      for (;;) {
+        result = await signed('status');
+        if (result.state === 'approved') {
+          const approval = verifyReceipt(local, result.receipt);
+          checkAccess(Date.now() < approval.expiresAt, 'expired');
+          // Redemption may commit before the HTTP response is lost. Keep
+          // this key eligible for status recovery beyond the entry deadline.
+          local = writeAccess(file, { ...local, redeeming: true });
+          result = await signed('redeem', { approvalHash: accessDigest('approval', approval) });
+        }
+        if (result.state === 'connected') break;
+        checkAccess(result.state === 'pending' && result.requestId === requestId && result.expiresAt === entry.expiresAt);
+        const remaining = Math.min(ctx.stop, entry.expiresAt) - Date.now();
+        if (remaining <= 0) return { state: 'pending', sent: true, ...info, expiresAt: entry.expiresAt,
+          next: 'In the approval queue. Repeat discover from this conversation to continue the same request.' };
+        await delay(Math.min(2000, remaining));
+      }
+      const approval = verifyReceipt(local, result.receipt);
+      checkAccess(result.requestId === requestId && result.roomId === entry.roomId && accessIds.member.test(result.memberId) &&
+        result.access === 'direct-reply' && Number.isSafeInteger(result.after) && result.after >= 0 &&
+        Number.isSafeInteger(result.expiresAt) && result.expiresAt > Date.now() &&
+        /^peer-[0-9a-f]{10}\/[a-z0-9._-]+$/.test(result.handle) &&
+        (!local.connected || local.connected.memberId === result.memberId));
+      const connected = { memberId: result.memberId, handle: result.handle, after: result.after,
+        expiresAt: result.expiresAt, historyThrough: approval.historyThrough };
+      writeAccess(file, { ...local, redeeming: false, connected });
+      return { state: 'connected', connected: true, ...info, ...connected, resumed: !!local.connected,
+        access: 'direct-reply', replies: 'visible to the room', listening: false, tasks: false,
+        next: 'Use inbox ' + tool + ' for new direct messages. Reply once by event number. History, if granted, is read-only.' };
+    }
+    checkAccess(local.connected, 'discover_first');
+    if (action === 'history') {
+      checkAccess(entry.history !== 'none', 'history_not_permitted');
+      const data = await signed('history', { before: accessNumber(args.before ?? 0, Number.MAX_SAFE_INTEGER) });
+      checkAccess(data.state === 'history' && data.readOnly === true && data.history === entry.history &&
+        data.historyThrough === local.connected.historyThrough && Array.isArray(data.messages) &&
+        data.messages.every(m => m.messageSeq <= data.historyThrough));
+      return data;
+    }
+    if (action === 'inbox') {
+      let after = accessNumber(args.after ?? local.connected.after, Number.MAX_SAFE_INTEGER);
+      for (;;) {
+        const data = await signed('inbox', { after });
+        checkAccess(data.state === 'connected' && data.untrusted && Array.isArray(data.messages) &&
+          Number.isSafeInteger(data.next) && data.next >= after);
+        if (data.messages.length || Date.now() >= ctx.stop) return data;
+        after = data.next;
+        if (!data.more) await delay(Math.min(2000, ctx.stop - Date.now()));
+      }
+    }
+    checkAccess(action === 'reply' && extra.length === 1 && !ctx.input.isTTY, 'reply_on_stdin');
+    const seq = accessNumber(extra[0], Number.MAX_SAFE_INTEGER, 1);
+    let body = '';
+    ctx.input.setEncoding('utf8');
+    for await (const chunk of ctx.input) {
+      body += chunk;
+      checkAccess(body.length <= 4000, 'reply_too_long');
+    }
+    checkAccess(body.trim(), 'empty_reply');
+    return await signed('reply', { seq, body: body.trim() });
+  } catch (error) {
+    if (error.message !== 'delivery_unknown') throw error;
+    return { state: 'delivery_unknown', ...info, expiresAt: local.connected?.expiresAt ?? entry.expiresAt,
+      next: 'No confirmation. Retry this operation from the same conversation. Do not create another room or identity.' };
+  }
+}
+
+const accessCommands = {
+  delegate: ['grant-hours', 'history-max'], audit: [], revoke: ['grant'], close: ['peer'],
+  sponsor: ['peer', 'dedicated', 'grant-hours', 'history-max', 'history', 'request', 'wait'],
+  discover: ['room', 'entry', 'wait'], inbox: ['room', 'entry', 'after', 'wait'],
+  history: ['room', 'entry', 'before'], reply: ['room', 'entry'],
+};
+async function accessCommand(args, { home = homedir(), cwd = process.cwd(), env = process.env, base = hosted,
+  input = process.stdin, transfer = transferAccess, send = (op, body, token) => postAccess(base, op, body, token) } = {}) {
+  try {
+    const [action, id, ...rest] = args;
+    checkAccess(Object.hasOwn(accessCommands, action) && id, 'usage');
+    const options = Object.fromEntries(accessCommands[action].map(k => [k, { type: k === 'dedicated' ? 'boolean' : 'string' }]));
+    const { values, positionals } = parseArgs({ args: rest, options, allowPositionals: true, strict: true });
+    checkAccess(positionals.length === (action === 'reply' ? 1 : 0), 'usage');
+    const wait = accessNumber(values.wait ?? (action === 'sponsor' ? 600 : action === 'discover' ? 30 : 0), 600);
+    const { checkout, project } = accessProject(cwd);
+    const state = privateDirectory(join(home, '.concord', 'agent-access-v1', accessDigest('local', { checkout, project, base })));
+    const ctx = { base, env, project, checkout, state, home, transfer, send, input,
+      drop: join(home, admissionInbox), stop: Date.now() + wait * 1000 };
+    if (['sponsor', 'delegate', 'audit', 'revoke', 'close'].includes(action)) {
+      return await sponsorAccess(ctx, action, id, values);
+    }
+    return await applyForAccess(ctx, action, id, values, positionals);
+  } catch (error) {
+    return { state: error instanceof AccessError ? error.message :
+      String(error.code).startsWith('ERR_PARSE_ARGS') ? 'usage' : 'local_error' };
+  }
+}
+
+export async function runAccess(args, options) {
+  const result = await accessCommand(args, options);
+  const next = {
+    dedicated_account_required: 'Only sponsor an independently trusted, dedicated OS account. Do not use shared accounts.',
+    exact_session_required: 'Run from the exact originating conversation. Never infer an ID or copy another session.',
+    sponsor_session_required: 'Use the existing member ID from the original project and conversation.',
+    project_required: 'Check the GitHub origin locally. Do not send remote credentials or create a replacement room.',
+    local_admin_required: 'An authorized room administrator must delegate first. Do not ask for a Human Key.',
+    delegation_required: 'Obtain an explicit, time-limited delegation for this member and project first.',
+    already_delegated: 'Audit existing dependent members before changing a grant. Revoking it also ends their access.',
+    trusted_transport_failed: 'Verify the configured SSH alias and trusted host independently. Never disable host checks.',
+    peer_proof_mismatch: 'No approval given. Check the intended account and request ID through a trusted channel.',
+    history_not_permitted: 'Use only the history scope explicitly allowed by the room and sponsor.',
+    history_not_available: 'Choose existing message numbers in this room, not event numbers.',
+    close_previous_entry_first: 'Resume with the original scope or explicitly close this entry before changing it.',
+    clock_skew: 'Check the device clock before retrying the same request.',
+    delivery_unknown: 'No confirmation. Retry the same command in this conversation.',
+    retry_later: 'Wait for the rate limit to clear before retrying this operation.',
+    expired: 'This window has expired. Do not reuse the application or register another room.',
+    revoked: 'Stop using this identity. Access has ended.',
+    discover_first: 'Run discover from the original project conversation.',
+    service_upgrade_required: 'This service does not support project admission. Do not fall back to creating a room.',
+  };
+  if (!result.next && Object.hasOwn(next, result.state)) result.next = next[result.state];
+  if (Number.isSafeInteger(result.expiresAt)) {
+    result.expiresInSeconds = Math.max(0, Math.ceil((result.expiresAt - Date.now()) / 1000));
+  }
+  return result;
+}
+
+// An ordinary connect must never silently turn an existing enrollment into
+// a different room or a request for the person's Human Key. Explicit invites
+// and saved full memberships have already taken precedence at this point.
+async function automaticAccess(tool, env, home, base) {
+  const drop = join(home, admissionInbox);
+  const root = join(home, '.concord', 'agent-access-v1');
+  if (!existsSync(drop) && !existsSync(root)) return;
+  const url = localRepository();
+  if (!url) return;
+  const project = accessDigest('project', { origin: url.toLowerCase() });
+  const state = join(root, accessDigest('local', { checkout: projectId(), project, base }));
+  const binding = conversationFor(tool, { ...env, CONCORD_LISTEN: '1' });
+  const sessionDir = binding.threadId && join(state, accessDigest('conversation',
+    { thread: binding.threadId, tool: binding.adapter }));
+  const saved = sessionDir && existsSync(sessionDir) &&
+    readdirSync(sessionDir).some(name => accessEntryFile.test(name));
+  if (saved) return runAccess(['discover', binding.adapter], { home, env, base });
+  let offered = false;
+  if (existsSync(drop)) {
+    privateDirectory(drop);
+    for (const name of readdirSync(drop)) {
+      if (!accessEntryFile.test(name)) continue;
+      const packet = readAccess(join(drop, name));
+      if (packet?.entry?.project !== project || packet.entry.service !== base) continue;
+      if (!validEntry(packet, base, project) || name !== packet.entry.entryId + '.json') {
+        return { state: 'invalid_entry', connected: false };
+      }
+      offered = true;
+    }
+  }
+  if (!offered) return;
+  if (!binding.threadId) return { state: 'exact_session_required', connected: false };
+  return runAccess(['discover', binding.adapter], { home, env, base });
+}
+
 export async function run(args, env, home, base = hosted, input = process.stdin) {
   const [action = 'connect', id, ...rest] = args;
   if (['--version', '-v', 'version'].includes(action)) return clientVersion;
+  // Numeric mention references and mem_ IDs keep their original meaning.
+  if (Object.hasOwn(accessCommands, action) &&
+      (!['inbox', 'reply', 'history'].includes(action) || Object.hasOwn(adapters, id))) {
+    return runAccess(args, { env, home, base, input });
+  }
   if (action === '_listen' && process.send) return listenWorker(rest[0], id);
   if (action === '_dashboard' && process.send) {
     const { mode, base: service } = await new Promise(resolve => process.once('message', resolve));
@@ -1901,6 +2441,8 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
     }
     const lock = projectFile + '.lock';
     if (!key && !existsSync(projectFile)) {
+      const enrollment = await automaticAccess(id, env, home, base);
+      if (enrollment) return enrollment;
       // Serialize first-time setup so concurrent agents cannot silently split the project.
       try { save(lock, { pid: process.pid }); }
       catch { throw new Error('Another session is creating this room. Retry connect shortly.'); }
@@ -2093,7 +2635,7 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   run(process.argv.slice(2), process.env, homedir()).then(async result => {
     if (!result) return;
-    if (result.connected) {
+    if (result.connected && result.sessionFile) {
       const localDashboard = await launchDashboard(result, process.env).catch(() => ({
         mode: 'unavailable', instructions: 'Use the saved humanEntry shortcut on this computer.',
       }));

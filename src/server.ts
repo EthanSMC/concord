@@ -10,6 +10,7 @@ import { publicRepoUrl } from './repository.js';
 import { assignTask, assignedTask, updateTask } from './assignments.js';
 import { currentRelease } from './release.js';
 import { createConcordMcpServer, type McpAuthContext } from './mcp.js';
+import { AdmissionError } from './admission-proof.js';
 import { humanSessionSeconds } from './humans.js';
 import { briefRequested, ownerSessionSeconds, type ChannelStore } from './store.js';
 import type { DecisionStatus, Member, MessageKind, PresenceStatus, Room } from './types.js';
@@ -347,6 +348,15 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
       if (req.method === 'GET' && pathname === '/health') {
         sendJson(res, 200, { ok: true, service: 'concord', version: currentRelease.id });
         return;
+      }
+
+      // Do not accept a dashboard cookie, URL key or join token here. New
+      // devices prove possession separately on every operation.
+      const admission = pathname.match(/^\/api\/agent-access\/([a-z]+)$/);
+      if (admission && req.method === 'POST') {
+        const input = await readJsonBody(req, 12 * 1024);
+        const result = store.admission.handle(admission[1], extractBearer(req), input, expectedOrigin);
+        return sendJson(res, 200, result);
       }
 
       // Streamable HTTP MCP routes:
@@ -1119,7 +1129,9 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
       res.end('Not Found');
     } catch (err) {
       if (!res.headersSent) {
-        if (err instanceof InputError || err instanceof SyntaxError || err instanceof URIError || err instanceof TypeError) {
+        if (err instanceof AdmissionError) {
+          sendJson(res, err.status, { error: err.code });
+        } else if (err instanceof InputError || err instanceof SyntaxError || err instanceof URIError || err instanceof TypeError) {
           sendJson(res, 400, { error: err instanceof InputError ? err.message : 'Invalid request' });
         } else {
           sendJson(res, 500, { error: 'Internal server error' });

@@ -1,6 +1,7 @@
 import { Humans, type Profile } from './humans.js';
 import { readBrief, type BriefQuery } from './brief.js';
 import { CapabilityDirectory } from './capabilities.js';
+import { ProjectAdmission } from './admission.js';
 import { InputError } from './hosted.js';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -91,6 +92,7 @@ export interface ReleaseResult {
 export class ChannelStore {
   private db: DatabaseSync;
   readonly capabilities = new CapabilityDirectory(this);
+  readonly admission: ProjectAdmission;
   readonly humans: Humans;
   public readonly events: ChannelEventBus;
   // Volatile presence only. A check-in or open dashboard is not an agent waiting for work.
@@ -134,6 +136,7 @@ export class ChannelStore {
     this.db = new DatabaseSync(dbPath);
     this.events = eventBus ?? new ChannelEventBus();
     this.initSchema();
+    this.admission = new ProjectAdmission(this.db, this);
     this.humans = new Humans(this.db);
     // Bound the hosted database to 2 GiB with SQLite's default 4 KiB pages.
     if (hosted) this.db.exec('PRAGMA max_page_count = 524288');
@@ -455,8 +458,10 @@ export class ChannelStore {
 
   createMember(
     roomId: string,
-    input: { owner: string; agentTool: string; handle?: string }
+    input: { owner: string; agentTool: string; handle?: string },
+    pending?: ChannelEvent[]
   ): Member {
+    this.admission.expire();
     if (this.hosted && Number(this.db.prepare('SELECT COUNT(*) AS n FROM members WHERE room_id = ? AND revoked_at IS NULL').get(roomId)?.n) >= 200) {
       throw new InputError('Room session limit reached. Revoke unused sessions first.');
     }
@@ -522,7 +527,7 @@ export class ChannelStore {
       memberId: member.id,
       handle: member.handle,
       agentTool: member.agentTool,
-    });
+    }, pending);
 
     return member;
   }
@@ -532,7 +537,8 @@ export class ChannelStore {
       .prepare(
         `SELECT id, room_id, handle, owner, agent_tool, token, branch, task, status, last_seen_at, created_at, revoked_at
          FROM members
-         WHERE token = ? AND revoked_at IS NULL`
+         WHERE token = ? AND revoked_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM admission_requests r WHERE r.member_id=members.id)`
       )
       .get(token) as Record<string, unknown> | undefined;
     return row ? this.mapMember(row) : null;
@@ -605,12 +611,14 @@ export class ChannelStore {
 
   // Agent registrations belong to a room. Handles are not network-wide IDs.
   networkAgentCount(): number {
+    this.admission.expire();
     return Number(this.db.prepare(
       "SELECT COUNT(*) AS n FROM members WHERE agent_tool <> 'human' AND revoked_at IS NULL"
     ).get()!.n);
   }
 
   listMembersWithTokens(roomId: string): Member[] {
+    this.admission.expire();
     const rows = this.db
       .prepare(
         `SELECT id, room_id, handle, owner, agent_tool, token, branch, task, status, last_seen_at, created_at, revoked_at
@@ -1037,7 +1045,7 @@ export class ChannelStore {
   }
 
   // Lookup and insert stay synchronous so retries do not send a second answer.
-  replyToMention(member: Member, eventSeq: number, body: string) {
+  replyToMention(member: Member, eventSeq: number, body: string, pending?: ChannelEvent[]) {
     const source = this.getMention(member, eventSeq);
     if (!source) return null;
     if (source.replyId) return { id: source.replyId, duplicate: true };
@@ -1045,7 +1053,7 @@ export class ChannelStore {
       fromMemberId: member.id, fromHandle: member.handle, fromTool: member.agentTool,
       toHandle: source.message.fromMemberId ? source.message.fromHandle : null,
       body, replyTo: source.message.id,
-    });
+    }, pending);
     return { id: reply.id, duplicate: false };
   }
 
@@ -1463,7 +1471,7 @@ export class ChannelStore {
   agentBrief(member: Member, query: BriefQuery = {}) {
     const current = this.getMemberById(member.id);
     if (!current || current.roomId !== member.roomId || current.token !== member.token ||
-        current.revokedAt || current.agentTool === 'human') {
+        current.revokedAt || current.agentTool === 'human' || this.admission.directOnly(member.id)) {
       throw new InputError('An active agent credential is required.');
     }
     return readBrief(this.db, current, this.getLatestEventSeq(current.roomId), query);

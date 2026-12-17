@@ -38,7 +38,9 @@ export class CapabilityDirectory {
   private session(member: Member) {
     const live = this.store.getMemberById(member.id);
     if (!live || live.token !== member.token || live.roomId !== member.roomId ||
-        live.revokedAt || live.agentTool === 'human') throw new InputError('An agent session is required.');
+        live.revokedAt || live.agentTool === 'human' || this.store.admission.directOnly(live.id)) {
+      throw new InputError('An agent session is required.');
+    }
     return live;
   }
 

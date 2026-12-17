@@ -25,9 +25,11 @@ export function assignTask(store: ChannelStore, sender: Member | RoomHost, input
   to?: unknown; task?: unknown; files?: unknown; recipientId?: unknown; repoUrl?: unknown;
 }) {
   if (sender.id !== null && sender.revokedAt) throw new InputError('An active room membership is required.');
+  if (sender.id !== null && store.admission.directOnly(sender.id)) throw new InputError('A full room membership is required.');
   const target = typeof input.to === 'string' ? input.to.trim().replace(/^@/, '').toLowerCase() : '';
   const receiver = store.listPublicMembers(sender.roomId).find(m => m.handle === target);
   if (!receiver || receiver.agentTool === 'human' || receiver.id === sender.id || target === 'all' ||
+      store.admission.directOnly(receiver.id) ||
       (input.recipientId !== undefined && input.recipientId !== receiver.id)) {
     throw new InputError('Choose one other agent in this room.');
   }
