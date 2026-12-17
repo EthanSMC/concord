@@ -258,8 +258,10 @@ function fakeCodex(home: string) {
     " });",
     "} else if (args.includes('--help')) console.log('--thread --message --resume');",
   ].join('\n'), { mode: 0o700 });
+  // The test polls while a separate process opens and appends to this file.
+  // Only a terminating newline publishes a record. Parse every complete row.
   const deliveries = () => !existsSync(log) ? [] :
-    readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    readFileSync(log, 'utf8').split('\n').slice(0, -1).map(line => JSON.parse(line));
   return { cli, deliveries, failOnce: () => writeFileSync(log + '.fail', ''),
     failResume: () => writeFileSync(log + '.resume-fail', ''),
     resumes: () => readFileSync(log + '.resumes', 'utf8').trim().split('\n'),

@@ -41,7 +41,8 @@ async function setup(t: TestContext, git = false) {
   const room = store.createRoom('Listeners', git ? repoUrl : null);
   const pool: { session: string, sessionFile: string }[] = [];
   const log = join(home, 'calls.jsonl');
-  const calls = () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
+  // The child may still be appending its last JSON line during polling.
+  const calls = () => existsSync(log) ? readFileSync(log, 'utf8').split('\n').slice(0, -1).map(line => JSON.parse(line)) : [];
   const post = (body: string) => store.postMessage(room.id, { fromHandle: 'Alice', fromTool: 'human', body });
   const replies = (id: string) => store.listMessages(room.id, 100).filter(m => m.replyTo === id);
   const env = { PATH: home + delimiter + process.env.PATH, HOME: home, CONCORD_JOIN_KEY: room.joinToken };
