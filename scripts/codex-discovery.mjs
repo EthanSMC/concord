@@ -89,7 +89,7 @@ export function configure(action, args, home = homedir(), env = process.env) {
   if (action === 'install') {
     const { root, owner } = args;
     check(root && isAbsolute(root) && /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(owner || ''), 'root_and_owner_required');
-    const scope = realpathSync(root);
+    const scope = realpathSync.native(root);
     check(lstatSync(scope).isDirectory() && dirname(scope) !== scope, 'invalid_root');
     code = readFileSync(source, 'utf8').replace(/\r\n/g, '\n');
     next = { root: scope, owner: owner.toLowerCase(), scriptHash: sha(code), node: process.execPath };
@@ -145,7 +145,9 @@ function projectAt(cwd, policy) {
   const paths = git('rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir').split(/\r?\n/);
   if (paths.length !== 2 || !paths.every(isAbsolute)) return;
   const [root, common] = paths;
-  const top = realpathSync(root), shared = realpathSync(common);
+  // On Windows Git may expand a short directory name such as RUNNER~1.
+  // Resolve both sides of the boundary with the same OS-native operation.
+  const top = realpathSync.native(root), shared = realpathSync.native(common);
   if (!inside(policy.root, top) || !inside(top, cwd) || !inside(policy.root, shared)) return;
   const match = git('remote', 'get-url', 'origin').match(
     /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([a-z0-9-]+)\/([a-z0-9_.-]+)\/?$/i);
@@ -153,7 +155,8 @@ function projectAt(cwd, policy) {
   const name = match[2].replace(/\.git$/i, '').toLowerCase();
   if (!name || /^\.{1,2}$/.test(name)) return;
   const project = digest('project', { origin: 'https://github.com/' + policy.owner + '/' + name });
-  return { top, checkout: sha(shared).slice(0, 24), project };
+  // Keep the exact local namespace used by the signed client's projectId.
+  return { top, checkout: sha(realpathSync(common)).slice(0, 24), project };
 }
 const names = path => existsSync(path) ? readdirSync(path) : [];
 const entryFile = /^entry_[a-f0-9]{48}\.json$/;
@@ -203,8 +206,10 @@ export async function sessionStart(event, id, {
   const paths = localPaths(home, env);
   if (!existsSync(paths.policy)) return nothing;
   const policy = json(paths.policy);
-  if (scopeId(policy) !== id || !isAbsolute(event.cwd) || realpathSync(event.cwd) !== realpathSync(cwd)) return nothing;
-  const repo = projectAt(realpathSync(cwd), policy);
+  if (scopeId(policy) !== id || !isAbsolute(event.cwd)) return nothing;
+  const directory = realpathSync.native(cwd);
+  if (realpathSync.native(event.cwd) !== directory) return nothing;
+  const repo = projectAt(directory, policy);
   if (!repo) return nothing;
   const { checkout, project } = repo;
   const session = join(home, '.concord', 'agent-access-v1', digest('local', { checkout, project, base }),
@@ -212,7 +217,8 @@ export async function sessionStart(event, id, {
   const journal = join(session, 'startup.json');
   const active = () => {
     if (!existsSync(paths.policy) || scopeId(json(paths.policy)) !== id) return false;
-    const current = projectAt(realpathSync(cwd), policy);
+    if (realpathSync.native(cwd) !== directory) return false;
+    const current = projectAt(directory, policy);
     return current?.checkout === checkout && current.project === project && !existing(home, repo, session);
   };
   if (existing(home, repo, session)) return nothing;

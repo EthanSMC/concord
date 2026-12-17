@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -150,6 +150,20 @@ test('the configured scope excludes unrelated roots, owners, linked metadata and
   }
   assert.deepEqual(f.operations, []);
   assert(!existsSync(join(f.fresh.home, '.concord', 'agent-access-v1')));
+});
+
+test('an authorized real directory matches its local alias and a nested working directory', async t => {
+  const f = await setup(t);
+  const alias = join(f.root, 'allowed-link');
+  symlinkSync(f.fresh.cwd, alias, 'junction');
+  const nested = join(f.fresh.cwd, 'deep');
+  mkdirSync(nested);
+  const installed = f.install({ root: alias });
+  assert.equal(installed.root, realpathSync.native(f.fresh.cwd));
+  await f.bind();
+  const r = await f.trigger({ cwd: join(alias, 'deep') }, { cwd: realpathSync.native(nested) });
+  assert.equal(r.state, 'pending');
+  assert.equal((await f.queue()).requests[0].requestId, r.requestId);
 });
 
 test('an existing room, paused member, setup, published marker or dedicated entry takes precedence', async t => {
