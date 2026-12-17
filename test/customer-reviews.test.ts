@@ -57,7 +57,8 @@ test('customer review register agrees with the ballots and only approved revisio
     }
   }
   for (const id of ['F02.3', 'F05.2', 'F15', 'F03.3', 'F03.4', 'F04.2', 'F04.3', 'F04.4', 'F04.6',
-    'F03.6', 'F03.7', 'F04.7', 'F04.9', 'F04.10', 'F16.3', 'F03.8', 'F03.9', 'F04.11', 'F16.4', 'F16.5']) {
+    'F03.6', 'F03.7', 'F04.7', 'F04.9', 'F04.10', 'F16.3', 'F03.8', 'F03.9', 'F04.11', 'F16.4', 'F16.5',
+    'F21', 'F22.2']) {
     assert.ok(implemented.has(id), 'Missing release record for ' + id);
   }
 });
