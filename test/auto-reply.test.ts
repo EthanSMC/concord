@@ -155,6 +155,85 @@ test('exact mention routing is shared by long polling, inbox, replies, and MCP',
   } finally { await mcp.close(); }
 });
 
+test('REST and MCP replies settle the same mention only for the answering member', async t => {
+  const { store, room, api, url, post } = await setup(t);
+  const a = store.createMember(room.id, { owner: 'alice', agentTool: 'codex' });
+  const b = store.createMember(room.id, { owner: 'bob', agentTool: 'codex' });
+  const other = store.createRoom('unrelated');
+  const foreign = store.postMessage(other.id, { fromHandle: 'host', fromTool: 'human', body: 'unrelated' });
+  const send = (replyTo: unknown) => fetch(url + '/api/messages', { method: 'POST',
+    headers: { Authorization: 'Bearer ' + a.token, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ body: 'reviewed', replyTo }) });
+  const initial = post('@all verify CI-482');
+  const seq = store.getLatestEventSeq(room.id);
+  const watches = 'wait?mentions_only=true&include_own_responses=true&since_seq=' + seq;
+  const ownWait = api(watches, a.token).then(r => r.json());
+  await until(() => !!store.listPublicMembers(room.id).find(m => m.id === a.id)?.listeningForMentions, 'waiting for receipt');
+  assert.equal((await send(foreign.id)).status, 400);
+  assert.equal((await send(seq)).status, 400);
+  const reply = (await (await send(initial.id)).json()).message;
+  assert.equal(reply.notifiedAgents, 0);
+  assert.equal(reply.replyTo, initial.id);
+  assert.equal((await ownWait).events[0].payload.message.id, reply.id);
+  assert.equal(store.getMention(a, seq)?.replyId, reply.id);
+  assert.equal(store.getMention(b, seq)?.replyId, null);
+  assert.deepEqual(store.replyToMention(a, seq, 'retry'), { duplicate: true, id: reply.id });
+  const mcp = new Client({ name: 'reply-test', version: '1' });
+  await mcp.connect(new StreamableHTTPClientTransport(new URL(url + '/mcp'),
+    { requestInit: { headers: { Authorization: 'Bearer ' + b.token } } }));
+  try {
+    const postReply = (id: string) => mcp.callTool({ name: 'channel_post', arguments: { body: 'checked', reply_to: id } });
+    assert.ok((await postReply(foreign.id)).isError);
+    assert.ok(!(await postReply(initial.id)).isError);
+    const answered = store.getMention(b, seq)?.replyId;
+    assert.ok(answered && answered !== reply.id);
+    assert.deepEqual((await store.waitForEvents(b, { sinceSeq: seq, mentionsOnly: true,
+      includeOwnResponses: true })).events.map(e => (e.payload.message as any).id), [answered]);
+    const followup = post('@' + a.handle + ' next');
+    const normal = await store.waitForEvents(a, { sinceSeq: seq, mentionsOnly: true });
+    assert.deepEqual(normal.events.map(e => (e.payload.message as any).id), [followup.id]);
+  } finally { await mcp.close(); }
+});
+
+test('notifications stay pending for ambiguous or unrelated work, broadcasts and other senders', async t => {
+  const { store, room, api } = await setup(t);
+  const a = store.createMember(room.id, { owner: 'alice', agentTool: 'codex' });
+  const b = store.createMember(room.id, { owner: 'bob', agentTool: 'codex' });
+  const c = store.createMember(room.id, { owner: 'other', agentTool: 'codex' });
+  const post = (from: typeof a, toHandle: string, body: string, kind: 'question' | 'update' | 'handoff' = 'update') => {
+    store.postMessage(room.id, { fromMemberId: from.id, fromHandle: from.handle, fromTool: 'codex', toHandle, kind, body });
+    return store.getLatestEventSeq(room.id);
+  };
+  const check = async (seq: number) => {
+    const item = await (await api('mentions/' + seq, a.token)).json();
+    assert.ok(item.message);
+    assert.equal(item.replyId, null);
+    assert.equal(item.updateId, undefined);
+  };
+  const q = post(b, a.handle, 'CI-482 status?', 'question');
+  post(c, b.handle, 'CI-482 done');
+  post(a, c.handle, 'CI-482 done');
+  post(a, b.handle, 'CI-482 @all');
+  post(a, b.handle, 'CI-482 @' + c.handle);
+  post(a, b.handle, 'CI-482 finished?', 'question');
+  post(a, b.handle, 'CI-482 follow up?', 'update');
+  post(a, b.handle, 'CI-482', 'handoff');
+  for (const text of ['no ID', 'CI-4820', 'CI-482 and CI-593', 'https://example.test/CI-482']) {
+    post(a, b.handle, text);
+  }
+  await check(q);
+  const q2 = post(b, a.handle, 'CI-482 other question', 'question');
+  post(a, b.handle, 'CI-482 status update');
+  await check(q);
+  await check(q2);
+  const all = post(c, 'all', '@all CI-482', 'question');
+  post(a, c.handle, 'CI-482 finished');
+  await check(all);
+  const multi = post(c, a.handle, 'CI-482 @' + b.handle, 'question');
+  post(a, c.handle, 'CI-482 finished');
+  await check(multi);
+});
+
 test('explicit @all reaches current members exactly once, including offline catch-up, without reply loops', async t => {
   const { store, room, post, api } = await setup(t);
   const agent = (owner: string) => store.createMember(room.id, { owner, agentTool: 'codex' });
@@ -240,12 +319,30 @@ function fakeCodex(home: string) {
     "   const q = JSON.parse(line);",
     "   const log = " + JSON.stringify(log) + ";",
     "   if (!q.id) return;",
-    "   if (q.method === 'thread/queue/add') {",
+    "   const done = result => console.log(JSON.stringify({id:q.id,result}));",
+    "   const records = file => fs.existsSync(file) ? fs.readFileSync(file,'utf8').split('\\n').slice(0,-1).map(x=>JSON.parse(x)) : [];",
+    "   if (q.method === 'thread/turns/list') {",
+    "     const active = fs.existsSync(log+'.active') && q.params.itemsView==='notLoaded' && q.params.limit===1;",
+    "     done({data:active ? [{id:'active',status:'inProgress'}] : []});",
+    "   } else if (q.method === 'turn/steer') {",
+    "     if (fs.existsSync(log+'.ended')) return console.log(JSON.stringify({id:q.id,error:{message:'turn ended'}}));",
+    "     fs.appendFileSync(log+'.steers', JSON.stringify(q.params)+'\\n'); done({turnId:'active'});",
+    "   } else if (q.method === 'thread/queue/list') {",
+    "     const removed = records(log+'.deletes').map(row=>row.queuedSubmissionId);",
+    "     const data = records(log).filter(row=>row.threadId===q.params.threadId && !removed.includes(row.id));",
+    "     if (fs.existsSync(log+'.edited') && data[0]) data[0].input[0].text='My edit';",
+    "     const index = Number(q.params.cursor || 0);",
+    "     done({data:data.slice(index,index+1), nextCursor:index+1<data.length?String(index+1):null});",
+    "   } else if (q.method === 'thread/queue/delete') {",
+    "     fs.appendFileSync(log+'.deletes',JSON.stringify(q.params)+'\\n'); done({deleted:true});",
+    "   } else if (q.method === 'thread/queue/add') {",
     "     fs.appendFileSync(log + '.attempts', q.params.clientUserMessageId+'\\n');",
     "     if (fs.existsSync(log + '.reject')) process.exit(1);",
     "     if (fs.existsSync(log + '.fail')) { fs.unlinkSync(log + '.fail'); process.exit(1); }",
-    "     fs.appendFileSync(log, JSON.stringify({args, env:Object.keys(process.env), ...q.params})+'\\n');",
-    "     console.log(JSON.stringify({id:q.id, result:{queuedSubmission:{id:'queued'}}}));",
+    "     const id = require('node:crypto').randomUUID();",
+    "     fs.appendFileSync(log, JSON.stringify({id, args, env:Object.keys(process.env), ...q.params})+'\\n');",
+    "     if (fs.existsSync(log+'.lost')) { fs.unlinkSync(log+'.lost'); process.exit(1); }",
+    "     done({queuedSubmission:{id}});",
     "   } else if (q.method === 'thread/resume') {",
     "     if (fs.existsSync(log + '.resume-fail')) {",
     "       fs.unlinkSync(log + '.resume-fail');",
@@ -260,9 +357,11 @@ function fakeCodex(home: string) {
   ].join('\n'), { mode: 0o700 });
   // The test polls while a separate process opens and appends to this file.
   // Only a terminating newline publishes a record. Parse every complete row.
-  const deliveries = () => !existsSync(log) ? [] :
-    readFileSync(log, 'utf8').split('\n').slice(0, -1).map(line => JSON.parse(line));
-  return { cli, deliveries, failOnce: () => writeFileSync(log + '.fail', ''),
+  const records = (suffix = '') => !existsSync(log + suffix) ? [] :
+    readFileSync(log + suffix, 'utf8').split('\n').slice(0, -1).map(line => JSON.parse(line));
+  return { cli, deliveries: () => records(), removed: () => records('.deletes'), steered: () => records('.steers'),
+    flag: (name: string) => writeFileSync(log + '.' + name, ''),
+    failOnce: () => writeFileSync(log + '.fail', ''),
     failResume: () => writeFileSync(log + '.resume-fail', ''),
     resumes: () => readFileSync(log + '.resumes', 'utf8').trim().split('\n'),
     rejectAll: () => writeFileSync(log + '.reject', ''),
@@ -465,6 +564,136 @@ test('joining binds its own conversation, delivers once in the background and re
     await until(() => !existsSync(lock), 'listener shutdown');
   }
 });
+
+async function notificationFixture(t: TestContext) {
+  let stop: (() => Promise<void>) | undefined;
+  t.after(async () => { await stop?.(); });
+  const fixture = await setup(t);
+  const { home, room, store, url } = fixture;
+  const transport = fakeCodex(home);
+  const env = { CONCORD_INVITE: url + '/invite/' + room.joinToken, CODEX_THREAD_ID: randomUUID(),
+    PATH: process.env.PATH, CODEX_APP_RUNTIME_CLI_PATH: transport.cli };
+  const member = await run(['join', 'codex', room.id], env, home, url);
+  const me = store.getMemberById(member.session)!;
+  const peer = store.createMember(room.id, { owner: 'qa', agentTool: 'codex' });
+  const dir = dirname(member.sessionFile);
+  const listening = () => store.listPublicMembers(room.id).some(m => m.id === me.id && m.listeningForMentions);
+  const call = (action: string) => run([action, me.id], env, home, url);
+  const question = (body: string) => store.postMessage(room.id, { fromMemberId: peer.id, fromHandle: peer.handle,
+    fromTool: peer.agentTool, toHandle: me.handle, kind: 'question', body });
+  const send = (body: string, replyTo?: string) => fetch(url + '/api/messages', { method: 'POST',
+    headers: { Authorization: 'Bearer ' + me.token, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ body, toHandle: peer.handle, replyTo }) });
+  const paused = () => !existsSync(join(dir, me.id + '.pid'));
+  stop = async () => { await call('pause'); await until(paused, 'stopping listener'); };
+  await until(listening, 'connected listener');
+  return { ...fixture, ...transport, me, peer, question, send, call, paused, listening, env, dir };
+}
+
+const fakeCli = { skip: process.platform === 'win32' && 'test transport uses a POSIX shebang' };
+
+test('mentions steer a verified busy turn once and queue only if that turn rejects the input', fakeCli, async t => {
+  const { flag, question, steered, deliveries, env, listening } = await notificationFixture(t);
+  flag('active');
+  question('review the run');
+  await until(() => steered().length === 1 && listening(), 'active turn');
+  const [call] = steered();
+  assert.equal(call.threadId, env.CODEX_THREAD_ID);
+  assert.equal(call.expectedTurnId, 'active');
+  assert.match(call.input[0].text, /review the run/);
+  assert.equal(call.input[1].name, 'concord-mention');
+  assert.equal(deliveries().length, 0);
+  flag('ended');
+  question('follow up');
+  await until(() => deliveries().length === 1 && listening(), 'stale turn fallback');
+  assert.match(deliveries()[0].input[0].text, /follow up/);
+  assert.equal(steered().length, 1);
+});
+
+test('a lost queue receipt and a listener restart never enqueue twice, even before a reply', fakeCli, async t => {
+  const f = await notificationFixture(t);
+  f.flag('lost');
+  const source = f.question('check delivery');
+  await until(() => f.deliveries().length === 1, 'lost queue response');
+  await f.call('pause');
+  await until(f.paused, 'paused before resuming');
+  await f.call('listen');
+  await until(() => f.listening() && !!f.store.listMessages(f.room.id).find(m => m.id === source.id)?.queuedBy, 'queue recovery');
+  assert.deepEqual(f.attempts(), [f.deliveries()[0].clientUserMessageId]);
+  assert.equal((await f.send('done', source.id)).status, 201);
+  await until(() => f.removed().length === 1, 'withdrawal after reconnect');
+  assert.equal(f.removed()[0].queuedSubmissionId, f.deliveries()[0].id);
+});
+
+test('a reply during an outage can withdraw an accepted queue entry whose acknowledgement was lost', fakeCli, async t => {
+  const f = await notificationFixture(t);
+  f.flag('lost');
+  const source = f.question('during outage');
+  await until(() => f.deliveries().length === 1, 'accepted queue entry');
+  await f.call('pause');
+  await until(f.paused, 'paused after lost ack');
+  assert.equal((await f.send('already handled', source.id)).status, 201);
+  await f.call('listen');
+  await until(() => f.removed().length === 1 && f.listening(), 'withdraw original on reconnect');
+  assert.deepEqual(f.attempts(), [f.deliveries()[0].clientUserMessageId]);
+  assert.equal(f.removed()[0].queuedSubmissionId, f.deliveries()[0].id);
+});
+
+test('only a matching answer from this member cancels its exact unedited notification', fakeCli, async t => {
+  const f = await notificationFixture(t);
+  const first = f.question('first question');
+  const second = f.question('second question');
+  const ref = String(f.store.getLatestEventSeq(f.room.id));
+  await until(() => f.deliveries().length === 2 && f.listening(), 'two pending questions');
+  const original = f.deliveries();
+  const receipt = join(f.home, '.concord', 'mentions', f.env.CODEX_THREAD_ID, ref + '.json');
+  assert.ok(existsSync(receipt));
+  f.flag('edited');
+  const observer = f.store.createMember(f.room.id, { owner: 'third', agentTool: 'codex' });
+  f.store.postMessage(f.room.id, { fromMemberId: observer.id, fromHandle: observer.handle,
+    fromTool: observer.agentTool, body: 'also checking', replyTo: second.id });
+  await f.send('unrelated update');
+  assert.equal((await f.send('actual answer', second.id)).status, 201);
+  await until(() => !existsSync(receipt) && f.listening(), 'delete only second entry');
+  assert.deepEqual(f.removed(), [{ threadId: f.env.CODEX_THREAD_ID, queuedSubmissionId: original[1].id }]);
+  assert.deepEqual(await run(['inbox', ref], f.env, f.home, f.url), { unavailable: true });
+  assert.equal((await f.send('answer to first', first.id)).status, 201);
+  const third = f.question('third question');
+  await until(() => f.deliveries().length === 3 && f.listening(), 'next independent question');
+  assert.equal(f.removed().length, 1);
+  assert.equal(f.store.listMessages(f.room.id).filter(m => m.replyTo === third.id).length, 0);
+  assert.doesNotMatch(readFileSync(join(f.dir, f.me.id + '.cursor.json'), 'utf8'), /third question|actual answer|cc_|cjoin_/);
+});
+
+test('two direct test reports withdraw queued reminders without muting a new question or writing public replies',
+  fakeCli, async t => {
+    const f = await notificationFixture(t);
+    for (const [i, stage] of ['apply', 'revocation'].entries()) {
+      const msg = f.question('@' + f.me.handle + ' R-aBcD430P ' + stage);
+      const event = f.store.getLatestEventSeq(f.room.id);
+      assert.notEqual(msg.seq, event);
+      await until(() => f.deliveries().length === i + 1 && f.listening(), 'received unhandled question');
+      const response = await f.send('R-aBcD430P ' + stage + ' verified');
+      assert.equal(response.status, 201);
+      const update = (await response.json()).message;
+      assert.equal(update.replyTo, null);
+      assert.equal(update.notifiedAgents, 0);
+      await until(() => f.removed().length === i + 1 && f.listening(), 'withdraw matching report');
+      assert.equal(f.removed()[i].queuedSubmissionId, f.deliveries()[i].id);
+      assert.equal(f.store.getMention(f.me, event)?.replyId, null);
+      assert.equal((await (await f.api('mentions/' + event, f.me.token)).json()).updateId, update.id);
+    }
+    await f.call('pause');
+    await until(f.paused, 'pause before offline answers');
+    const already = f.question('direct answer while paused');
+    await f.send('done', already.id);
+    f.question('CI-482 rerun');
+    await f.send('CI-482 tests passed');
+    f.question('unrelated new work');
+    await f.call('listen');
+    await until(() => f.deliveries().length === 3 && f.listening(), 'skip already handled catch-up');
+    assert.match(f.deliveries()[2].input[0].text, /unrelated new work/);
+  });
 
 test('two conversations sharing a checkout receive only their own mentions and reconnect without stealing identities',
   { skip: process.platform === 'win32' && 'test transport uses a POSIX shebang' }, async t => {

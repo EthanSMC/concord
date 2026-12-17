@@ -613,7 +613,7 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
           .string()
           .optional()
           .describe('Target handle (e.g. "friend/dsh") or "all" (default "all")'),
-        reply_to: z.string().optional().describe('Optional message ID you are replying to'),
+        reply_to: z.string().optional().describe('Original room message ID. Set it when answering a mention to clear your pending reminder.'),
         related_scopes: z
           .array(z.string())
           .optional()
@@ -635,7 +635,7 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         toHandle: to ?? 'all',
         kind: kind ?? 'update',
         body,
-        replyTo: reply_to,
+        replyTo: store.replyTarget(member.roomId, reply_to),
         relatedScopes: related_scopes,
       });
 

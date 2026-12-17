@@ -1,4 +1,5 @@
 import { Humans, type Profile } from './humans.js';
+import { matchingUpdate } from './mention-receipts.js';
 import { readBrief, type BriefQuery } from './brief.js';
 import { CapabilityDirectory } from './capabilities.js';
 import { ProjectAdmission } from './admission.js';
@@ -1017,6 +1018,23 @@ export class ChannelStore {
     return { message, replyId: reply ? String(reply.id) : null };
   }
 
+  // This hint is local to the recipient's notification flow. It never alters
+  // how room history, other recipients, approvals or explicit replies work.
+  mentionDelivery(member: Member, eventSeq: number) {
+    const item = this.getMention(member, eventSeq);
+    if (!item || item.replyId) return item;
+    const updateId = matchingUpdate(this.db, member, item.message);
+    return updateId ? { ...item, updateId } : item;
+  }
+
+  replyTarget(roomId: string, value: unknown) {
+    if (value === undefined || value === null) return null;
+    if (typeof value !== 'string' || !this.db.prepare(
+      "SELECT 1 FROM messages WHERE room_id=? AND id=? AND kind NOT IN ('assignment','system')"
+    ).get(roomId, value)) throw new InputError('Use an original message ID from this room.');
+    return value;
+  }
+
   // A receipt acknowledges a handoff to the local queue, never a read or reply.
   // Like listening presence it is bounded, transient and does not wake waiters.
   markMentionQueued(member: Member, eventSeq: number) {
@@ -1343,6 +1361,7 @@ export class ChannelStore {
       mentionsOnly?: boolean;
       includeAssignments?: boolean;
       includeTextAssignments?: boolean;
+      includeOwnResponses?: boolean;
       signal?: AbortSignal;
     }
   ): Promise<{ events: ChannelEvent[]; latestSeq: number; timedOut: boolean;
@@ -1365,6 +1384,14 @@ export class ChannelStore {
       if (ev.seq <= sinceSeq) return false;
       if (notice?.seq === ev.seq) return true;
       if (mentionsOnly) {
+        // A listener can retract one of its own pending notifications as
+        // soon as its member answers through another client. Opt in so older
+        // listeners never interpret their own replies as new mentions.
+        if (options.includeOwnResponses && ev.type === 'message') {
+          const msg = ev.payload.message as Message;
+          if (msg.fromMemberId === member.id && (msg.replyTo ||
+              (msg.kind === 'update' && msg.toHandle && msg.toHandle !== 'all'))) return true;
+        }
         const request = ev.payload.assignment as { recipient?: string } | undefined;
         if (options.includeAssignments && ev.type === 'message' && request?.recipient === member.id) {
           // Older listeners would treat a missing file list as an invalid job.
@@ -1426,7 +1453,8 @@ export class ChannelStore {
           return;
         }
         if (matches(ev)) {
-          if (ev.type === 'message' && member.agentTool !== 'human') {
+          if (ev.type === 'message' && member.agentTool !== 'human' &&
+              (ev.payload.message as Message).fromMemberId !== member.id) {
             const reached = this.notified.get(ev) ?? new Set<string>();
             reached.add(member.id);
             this.notified.set(ev, reached);

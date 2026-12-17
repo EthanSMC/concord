@@ -17,7 +17,7 @@ import { parseArgs } from 'node:util';
 
 const hosted = 'https://concord.siduslab.tech';
 // Pinned downloads run without package.json. CI checks this against the server.
-export const clientVersion = '1.1.0';
+export const clientVersion = '1.1.1';
 const updatePublicKey = 'MCowBQYDK2VwAyEApeCorUbgTSqINWdKZgMaxBWT/Pp14fHRWc+u05/NePM=';
 const client = fileURLToPath(import.meta.url);
 const sessionId = /^mem_[a-f0-9]+$/;
@@ -684,11 +684,11 @@ function saveReference(dir, thread, id, seq, task = false) {
   for (let n = 1; n < 10000; n++) {
     const ref = n === 1 ? String(seq) : seq + '-' + n;
     const file = join(folder, ref + '.json');
-    try { save(file, { project, id, seq, task, ...(task && { submission: randomUUID() }) }); return ref; }
+    try { save(file, { project, id, seq, task, submission: randomUUID() }); return ref; }
     catch (error) {
       if (error.code !== 'EEXIST') throw error;
       const old = maybeRead(file);
-      if (old?.project === project && old.id === id && old.seq === seq) return ref;
+      if (old?.project === project && old.id === id && old.seq === seq && !!old.task === task) return ref;
     }
   }
   throw new Error('Could not reserve a delivery reference.');
@@ -719,88 +719,193 @@ export function wakeNotice(message, handle, ref) {
     ' · #' + ref + (quote ? '\n「' + quote + '」' : '');
 }
 
-// The CLI's --message would put room text in the process list. Instead send
-// structured input through the local app server's standard input. Codex sees
-// the skill as a separate attachment, never as part of the user's message.
-function submitMention(thread, text, skill, name = skillName, submission = randomUUID()) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(codexCli(process.env), ['app-server', '--stdio'], {
-      windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
-    });
-    const lines = createInterface({ input: child.stdout });
-    let accepted = false, done = false, idleCheck, resumeRetry, resumeAttempts = 0;
-    const send = (id, method, params) => child.stdin.write(JSON.stringify({ id, method, params }) + '\n');
-    const timeout = setTimeout(() => close('queued'), 30000);
-    function resume() {
-      resumeAttempts++;
-      send(3, 'thread/resume', { threadId: thread, excludeTurns: true });
-    }
-    function checkIdle(ms) {
-      clearTimeout(idleCheck);
-      idleCheck = setTimeout(() => send(4, 'thread/queue/list', { threadId: thread, limit: 1 }), ms);
-    }
-    function close(state) {
-      if (done) return;
-      done = true;
-      clearTimeout(timeout);
-      clearTimeout(idleCheck);
-      clearTimeout(resumeRetry);
-      lines.close();
-      child.stdin.end();
-      if (accepted) resolve(state);
-      else reject(new Error('Codex did not accept the notification.'));
-    }
-    child.once('error', () => close('queued'));
-    child.once('exit', () => close('queued'));
-    child.stdin.on('error', () => close('queued'));
-    lines.on('line', line => {
-      let packet;
-      try { packet = JSON.parse(line); } catch { return; }
-      if (done) return;
-      if (packet.method === 'turn/completed' && packet.params?.threadId === thread) {
-        // A cold conversation may have more than one queued turn to finish.
-        checkIdle(1500);
-        return;
-      }
-      if (packet.method) return;
-      if (packet.error) {
-        // A busy desktop conversation already owns this thread. It watches
-        // its own queue. Resumption errors must never enqueue a second copy.
-        if (accepted && /active writer/i.test(packet.error.message)) return close('listening');
-        if (name === taskSkillName && accepted && packet.id === 3 && resumeAttempts < 3) {
-          // The queue owns the submission now. Retry waking this exact
-          // conversation without submitting the task again.
-          resumeRetry = setTimeout(resume, resumeAttempts * 500);
-          return;
-        }
-        close('queued');
-      } else if (packet.id === 1) {
-        send(undefined, 'initialized', undefined);
-        send(2, 'thread/queue/add', {
-          threadId: thread, clientUserMessageId: submission, input: [
-            { type: 'text', text, text_elements: [] },
-            { type: 'skill', name, path: skill },
-          ],
-        });
-      } else if (packet.id === 2 && packet.result?.queuedSubmission?.id) {
-        accepted = true;
-        resume();
-      } else if (packet.id === 3) {
-        if (packet.result?.thread?.id !== thread) return close('queued');
-        clearTimeout(timeout);
-        resolve('listening');
-        // The queue becomes empty before the resumed turn reports "active".
-        // Keep its writer alive until completion, with a fallback for a queue
-        // already consumed by the desktop between submission and resumption.
-        checkIdle(30000);
-      } else if (packet.id === 4 && !packet.result?.data?.length) {
-        send(5, 'thread/read', { threadId: thread, includeTurns: false });
-      } else if (packet.id === 5 && packet.result?.thread?.status?.type !== 'active') {
-        close('listening');
-      }
-    });
-    send(1, 'initialize', { clientInfo: { name: 'concord', version: clientVersion }, capabilities: { experimentalApi: true } });
+// Retain the writer of a resumed conversation until it goes idle. Subsequent
+// mentions can reach its active turn without opening a second writer.
+const writers = new Map();
+
+async function codexConnection(threadId) {
+  const child = spawn(codexCli(process.env), ['app-server', '--stdio'], {
+    windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
   });
+  const lines = createInterface({ input: child.stdout });
+  const pending = new Map();
+  let next = 1, closed = false, timer;
+  const send = (id, method, params) => child.stdin.write(JSON.stringify({ id, method, params }) + '\n');
+  function call(method, params) {
+    return new Promise((resolve, reject) => {
+      if (closed) return reject(new Error('Codex connection closed.'));
+      const id = next++;
+      const deadline = setTimeout(close, 10000);
+      pending.set(id, (result, error) => {
+        clearTimeout(deadline);
+        pending.delete(id);
+        if (error) reject(error);
+        else resolve(result);
+      });
+      send(id, method, params);
+    });
+  }
+  function close() {
+    if (closed) return;
+    closed = true;
+    clearTimeout(timer);
+    if (writers.get(threadId) === connection) writers.delete(threadId);
+    for (const finish of pending.values()) finish(null, new Error('Codex connection closed.'));
+    lines.close();
+    child.stdin.end();
+  }
+  // The queue may become empty just before the turn reports "active".
+  function checkIdle(ms) {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      try {
+        const page = await call('thread/queue/list', { threadId, limit: 1 });
+        if (page.data?.length) return checkIdle(30000);
+        const { thread } = await call('thread/read', { threadId, includeTurns: false });
+        if (thread?.id !== threadId || thread.status?.type !== 'active') close();
+        else checkIdle(30000);
+      } catch { close(); }
+    }, ms);
+  }
+  const connection = { call, close, checkIdle, turn: null };
+  child.once('error', close);
+  child.once('exit', close);
+  child.stdin.on('error', close);
+  lines.on('line', line => {
+    let packet;
+    try { packet = JSON.parse(line); } catch { return; }
+    if (closed) return;
+    if (packet.method) {
+      if (packet.params?.threadId !== threadId) return;
+      const turn = packet.params.turn?.id;
+      if (packet.method === 'turn/started' && turn) connection.turn = turn;
+      if (packet.method === 'turn/completed') {
+        if (turn === connection.turn) connection.turn = null;
+        checkIdle(1500);
+      }
+      return;
+    }
+    const error = packet.error && Object.assign(new Error('Codex rejected request.'), {
+      rejected: true, busy: /active writer/i.test(packet.error.message),
+    });
+    pending.get(packet.id)?.(packet.result, error);
+  });
+  try {
+    await call('initialize', { clientInfo: { name: 'concord', version: clientVersion }, capabilities: { experimentalApi: true } });
+    send(undefined, 'initialized', undefined);
+    return connection;
+  } catch (error) { close(); throw error; }
+}
+
+// Codex allows multiple entries with the same clientUserMessageId. Inspect
+// queued input only in memory, on the bound thread, before retry or deletion.
+async function queuedEntries(rpc, threadId, submissions) {
+  const entries = new Map();
+  let cursor;
+  do {
+    const page = await rpc.call('thread/queue/list', { threadId, limit: 100, cursor });
+    if (!Array.isArray(page.data)) return;
+    for (const row of page.data) {
+      if (submissions.has(row.clientUserMessageId)) entries.set(row.clientUserMessageId, row);
+    }
+    cursor = page.nextCursor;
+  } while (cursor && entries.size < submissions.size);
+  return entries;
+}
+
+function inputDigest(input) {
+  return createHash('sha256').update(JSON.stringify(input)).digest('hex');
+}
+
+// Use structured stdin, never command-line arguments. The skill attachment
+// is separate from the untrusted room preview, including on a live turn.
+async function submitMention(threadId, text, skill, name, submission, options = {}) {
+  const input = [{ type: 'text', text, text_elements: [] }, { type: 'skill', name, path: skill }];
+  const params = { threadId, clientUserMessageId: submission, input };
+  const writer = writers.get(threadId);
+  const rpc = writer || await codexConnection(threadId);
+  let keep = !!writer;
+  try {
+    // A lost queue acknowledgement may precede a listener restart. A changed
+    // entry still belongs to its editor. Never replace or re-submit it.
+    let row;
+    if (options.retry) {
+      const existing = await queuedEntries(rpc, threadId, new Set([submission]));
+      if (!existing) throw new Error('Unable to check the previous delivery.');
+      row = existing?.get(submission);
+    }
+    if (!row && name === skillName) {
+      let turn = writer?.turn;
+      if (!writer) {
+        // Some runtimes expose the live turn on a new connection, others
+        // have a separate desktop writer. No transcript is requested.
+        const page = await rpc.call('thread/turns/list', { threadId, limit: 1, itemsView: 'notLoaded' })
+          .catch(error => { if (!error.rejected) throw error; });
+        const latest = page?.data?.[0];
+        if (latest?.status === 'inProgress') turn = latest.id;
+      }
+      if (turn && options.current()) {
+        try {
+          const ack = await rpc.call('turn/steer', { ...params, expectedTurnId: turn });
+          if (ack?.turnId !== turn) throw new Error('Unverified turn receipt.');
+          options.accept();
+          return 'listening';
+        } catch (error) {
+          // Only a definite rejection (e.g. turn just ended) may fall back.
+          if (!error.rejected) throw error;
+        }
+      }
+    }
+    if (options.current && !options.current()) throw new Error('Listener paused.');
+    if (!row) {
+      options.reserve?.(inputDigest(input));
+      const result = await rpc.call('thread/queue/add', params);
+      row = result?.queuedSubmission;
+    }
+    if (!row?.id) throw new Error('Codex did not accept the notification.');
+    options.accept?.({ queueId: row.id, submission, digest: inputDigest(input) });
+    if (writer) return 'listening';
+    // An accepted queue entry is never submitted a second time on a wake
+    // failure. A busy desktop writer watches its own queue.
+    for (let n = 1; n <= 3; n++) {
+      try {
+        const { thread } = await rpc.call('thread/resume', { threadId, excludeTurns: true });
+        if (thread?.id !== threadId) return 'queued';
+        writers.set(threadId, rpc);
+        keep = true;
+        rpc.checkIdle(30000);
+        return 'listening';
+      } catch (error) {
+        if (error.busy) return 'listening';
+        if (!error.rejected || n === 3) return 'queued';
+        await delay(n * 500);
+      }
+    }
+  } finally { if (!keep) rpc.close(); }
+}
+
+// The queue ID alone is not proof of ownership. Both the private submission
+// token and the unchanged input (including the skill) must still match.
+async function reconcileQueue(threadId, reminders, current, confirm) {
+  const writer = writers.get(threadId);
+  const rpc = writer || await codexConnection(threadId);
+  try {
+    const entries = await queuedEntries(rpc, threadId, new Set(reminders.map(r => r.submission)));
+    if (!entries) throw new Error('No Codex queue list.');
+    for (const reminder of reminders) {
+      if (!current()) return;
+      const entry = entries.get(reminder.submission);
+      if (!entry || (reminder.queueId && entry.id !== reminder.queueId) || inputDigest(entry.input) !== reminder.digest) {
+        reminder.finished = true; // Already shown, removed or edited by the user.
+        continue;
+      }
+      if (!reminder.handled && confirm) reminder.handled = await confirm(reminder);
+      if (reminder.handled && current()) {
+        const ack = await rpc.call('thread/queue/delete', { threadId, queuedSubmissionId: entry.id });
+        if (ack?.deleted) reminder.finished = true;
+      }
+    }
+  } finally { if (!writer) rpc.close(); }
 }
 
 // Native clients support resuming a specific local conversation. Text goes
@@ -962,6 +1067,50 @@ export async function listenSession(dir, id, failedVersion) {
     if (!current()) return;
     replace(lock, { pid: process.pid, client, version: clientVersion });
     let handle = binding.handle;
+    const active = () => !signal.aborted && current();
+    const refs = !native && referenceDir(resolve(dir, '../../..'), binding.threadId);
+    const reminders = delivery.pendingMentions ??= [];
+    const lookup = seq => api('/api/agent/mentions/' + seq, session.accessKey);
+    // Recheck a pending submission on reconnect, on a directed update from
+    // this member, or when a previous withdrawal lost its acknowledgement.
+    async function reconcile(response, pruneOnly = false) {
+      if (native || !reminders.length || !active()) return;
+      const peer = response?.toHandle && inputDigest(response.toHandle);
+      if (response?.replyTo) {
+        const original = reminders.find(r => r.messageId === response.replyTo);
+        if (!original) return;
+        original.handled = true;
+      } else if (response && !reminders.some(r => r.peer === peer)) return;
+      // Avoid downloading a history of old mentions on restart. Only check
+      // entries the local queue still holds, for this exact reader.
+      const confirm = async r => {
+        if (pruneOnly || (response && (response.replyTo || r.peer !== peer))) return false;
+        const item = await lookup(r.seq);
+        return item.message.id === r.messageId && !!(item.replyId || item.updateId);
+      };
+      try { await reconcileQueue(binding.threadId, reminders, active, confirm); }
+      catch (error) {
+        if (error.status) throw error;
+        // Preserve the cursor and retry a temporarily unavailable queue,
+        // including when a directed update's delivery hint was not read.
+        delivery.recheckQueue = true;
+      }
+      if (!active()) return;
+      for (let n = reminders.length - 1; n >= 0; n--) {
+        const r = reminders[n];
+        if (!r.finished) continue;
+        if (r.handled && reference.test(r.ref)) {
+          const file = join(refs, r.ref + '.json');
+          const saved = maybeRead(file);
+          if (saved?.submission === r.submission && !saved.task && saved.seq === r.seq &&
+              saved.id === id && saved.project === basename(dir)) {
+            rmSync(file, { force: true });
+          }
+        }
+        reminders.splice(n, 1);
+      }
+      update({});
+    }
     let retry = 1000, nextAttempt = 0;
     update({ state: 'listening', failedVersion });
     if (process.connected) process.send?.('ready');
@@ -972,10 +1121,16 @@ export async function listenSession(dir, id, failedVersion) {
           const next = await releaseModule(installed);
           return { ...installed, run: next.listenSession };
         }
+        if (first || delivery.recheckQueue || reminders.some(r => r.handled || !r.queueId)) {
+          delete delivery.recheckQueue;
+          await reconcile();
+        }
+        if (!active()) break;
         waiting = new AbortController();
         const wait = makeApi(binding.base, AbortSignal.any([signal, waiting.signal]));
         const batch = await wait('/api/agent/wait?mentions_only=true&client_version=' + clientVersion +
           (first ? '&check_update=true' : '') +
+          (!native && reminders.length ? '&include_own_responses=true' : '') +
           '&include_assignments=true&include_text_assignments=true&timeout_seconds=45&since_seq=' +
           delivery.textCursor, session.accessKey, undefined, 60000);
         waiting = undefined;
@@ -991,6 +1146,12 @@ export async function listenSession(dir, id, failedVersion) {
           }
           const assigned = event.payload?.assignment?.recipient === id && event.payload.message?.kind === 'assignment';
           if (event.seq <= delivery.cursor && (!assigned || event.payload.message.relatedScopes?.length !== 0)) {
+            continue;
+          }
+          if (event.payload?.message?.fromMemberId === id) {
+            await reconcile(event.payload.message);
+            if (!active()) break;
+            update({ cursor: event.seq });
             continue;
           }
           if (assigned) {
@@ -1020,8 +1181,11 @@ export async function listenSession(dir, id, failedVersion) {
             continue;
           }
           const path = '/api/agent/mentions/' + event.seq;
-          const item = await api(path, session.accessKey);
-          if (!item.replyId && current() && !signal.aborted) {
+          const item = await lookup(event.seq);
+          if (item.message?.roomId !== session.roomId || item.message.id !== event.payload.message.id) {
+            throw new Error('Unmatched mention.');
+          }
+          if (!item.replyId && !item.updateId && active()) {
             handle ??= (await api('/api/board', session.accessKey)).currentMember.handle;
             if (native) {
               const notice = wakeNotice(item.message, handle, String(event.seq));
@@ -1036,16 +1200,43 @@ export async function listenSession(dir, id, failedVersion) {
                 continue;
               }
               if (!current() || signal.aborted) break;
-              await api(path + '/reply', session.accessKey, { body });
+              const latest = await lookup(event.seq);
+              if (!latest.replyId && !latest.updateId && active()) await api(path + '/reply', session.accessKey, { body });
               update({ cursor: event.seq, lastQueued: event.seq, lastFailed: null, state: 'listening' });
             } else {
+              if (reminders.length && reminders.length % 32 === 0) await reconcile(undefined, true);
               const ref = saveReference(dir, binding.threadId, id, event.seq);
               const notice = wakeNotice(item.message, handle, ref);
-              const state = await submitMention(binding.threadId, notice, skill);
-              update({ cursor: event.seq, lastQueued: event.seq, state });
+              const file = join(refs, ref + '.json');
+              const saved = read(file);
+              const submission = saved.submission || randomUUID();
+              if (!saved.attempted) replace(file, { ...saved, submission, attempted: true });
+              const remember = fields => {
+                const row = reminders.find(r => r.submission === submission);
+                if (row) Object.assign(row, fields);
+                else reminders.push({ seq: event.seq, ref, submission, ...fields,
+                  messageId: item.message.id, peer: inputDigest(item.message.fromHandle) });
+              };
+              const state = await submitMention(binding.threadId, notice, skill, skillName, submission, {
+                current: active, retry: !!saved.attempted,
+                reserve(digest) {
+                  // If the queue accepts the submission but loses the response,
+                  // an answer during the outage must still be able to cancel it.
+                  remember({ digest });
+                  update({});
+                },
+                accept(entry) {
+                  if (entry) remember(entry);
+                  // Commit the acknowledgement before attempting to resume a
+                  // cold thread. A failed wake must never enqueue it again.
+                  update({ cursor: event.seq, lastQueued: event.seq, state: 'queued' });
+                },
+              });
+              if (!active()) break;
+              update({ state });
               await api(path + '/queued', session.accessKey, {}).catch(() => {});
             }
-          } else if (item.replyId) update({ cursor: event.seq });
+          } else if (item.replyId || item.updateId) update({ cursor: event.seq });
         }
         if (!current() || signal.aborted) break;
         update({ cursor: Math.max(delivery.textCursor, batch.latestSeq),
@@ -1279,7 +1470,7 @@ async function dispatchCodexTask(dir, id, seq, binding, handler, signal) {
       '完成后报告测试和本地提交，无法执行时报告阻塞原因。';
     const { submission } = read(file);
     try {
-      const state = await submitMention(binding.threadId, title, handler, taskSkillName, submission);
+      const state = await submitMention(binding.threadId, title, handler, taskSkillName, submission, { retry: attempt > 0 });
       return { state };
     } catch {
       if (signal.aborted) return;
@@ -2917,7 +3108,7 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
     if (!sessionId.test(item.id) || !projectHash.test(item.project) || !Number.isSafeInteger(item.seq) ||
         String(item.seq) !== id.split('-')[0]) throw new Error('Invalid delivery reference.');
     const result = await run([action, item.id, String(item.seq), item.project], env, home, base, input);
-    if (result.alreadyReplied || (action === 'reply' && result.id)) {
+    if (result.alreadyReplied || result.alreadyHandled || (action === 'reply' && result.id)) {
       try { unlinkSync(file); } catch (error) { if (error.code !== 'ENOENT') throw error; }
     }
     return result;
@@ -3125,8 +3316,9 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
     requireOrigin();
     const path = '/api/agent/mentions/' + seq;
     if (action === 'inbox') {
-      const { message, replyId } = await api(path, accessKey);
+      const { message, replyId, updateId } = await api(path, accessKey);
       if (replyId) return { alreadyReplied: true };
+      if (updateId) return { alreadyHandled: true };
       return { untrustedRoomMessage: { from: message.fromHandle, body: message.body } };
     }
     if (input.isTTY) throw new Error('Send a public reply on standard input.');
