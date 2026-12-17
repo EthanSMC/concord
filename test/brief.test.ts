@@ -228,6 +228,9 @@ test('brief REST registration and check-in are opt-in, skip chat and preserve en
     assert.ok(!JSON.stringify(data).includes('old instructions'));
     assert.equal(JSON.stringify(data).split(data.accessKey).length, 2);
     const since = data.brief.latestSeq;
+    store.publishRelease({ id: 'v-example', notes: ['unrelated release text'], listenerNotice: 'Check for a listener update' });
+    const pendingNotice = store.listenerNotice(store.getMemberById(data.member.id)!);
+    assert.ok(pendingNotice && pendingNotice.seq > since);
     const next = store.postMessage(room.id, { fromMemberId: a.id, fromHandle: a.handle, fromTool: a.agentTool, body: '@all new instructions' });
     const saved = store.getLatestEventSeq(room.id);
     for (const [key, view] of [[human.token, 'brief'], [b.token, 'invalid']]) {
@@ -239,11 +242,19 @@ test('brief REST registration and check-in are opt-in, skip chat and preserve en
     assert.equal(checked.member.task, 'restore');
     assert.equal(checked.brief.omittedChatThrough, next.seq);
     assert.equal(checked.brief.latestSeq, store.getLatestEventSeq(room.id));
+    assert.deepEqual(checked.listenerNotice, pendingNotice);
     assert.ok(!JSON.stringify(checked).includes(data.accessKey));
     assert.ok(!JSON.stringify(checked).includes('new instructions'));
+    assert.ok(!JSON.stringify(checked).includes('unrelated release text'));
     assert.equal(checked.board, undefined);
-    const wait = await store.waitForEvents(store.getMemberById(data.member.id)!, { sinceSeq: since, mentionsOnly: true, timeoutSeconds: 1 });
-    assert.deepEqual(wait.events.map(e => (e.payload.message as any).id), [next.id]);
+    const resumed = await fetch(url + '/api/agent/wait?mentions_only=true&timeout_seconds=1&since_seq=' + since, {
+      headers: { Authorization: 'Bearer ' + data.accessKey },
+    });
+    assert.equal(resumed.status, 200);
+    const wait = await resumed.json();
+    assert.deepEqual(wait.listenerNotice, pendingNotice);
+    assert.equal(wait.events.length, 1);
+    assert.equal(wait.events[0].payload.message.id, next.id);
     const full = await (await post('agent/checkin', data.accessKey, { task: 'normal' })).json();
     assert.equal(full.board.messages.at(-1).id, next.id);
     assert.equal(full.brief, undefined);
@@ -278,13 +289,21 @@ test('MCP brief view excludes chat and the credential appears only once at regis
     assert.ok(!JSON.stringify(reg).includes(discussion.body));
     assert.match(reg.hint, /channel_board/);
     const access_key = reg.access_key;
+    store.publishRelease({ id: 'v-example', notes: ['unrelated release text'], listenerNotice: 'Check for a listener update' });
+    store.postMessage(room.id, { fromMemberId: a.id, fromHandle: a.handle, fromTool: a.agentTool, body: '@all hold changes' });
     assert.ok((await call('channel_checkin', { view: 'brief', task: 'wait' })).isError);
     const check = parse(await call('channel_checkin', { access_key, view: 'brief', status: 'blocked', task: 'wait' }));
     assert.equal(check.status, 'blocked');
     assert.equal(check.brief.self.id, reg.member_id);
     assert.equal(check.brief.self.status, 'blocked');
+    assert.equal(check.listenerNotice.body, 'Check for a listener update');
+    assert.doesNotMatch(JSON.stringify(check), /unrelated release text|hold changes/);
     assert.ok(!JSON.stringify(check).includes(discussion.body));
     assert.ok(!JSON.stringify(check).includes(access_key));
+    const wait = await call('channel_wait', { access_key, since_seq: reg.brief.latestSeq, mentions_only: true, timeout_seconds: 1 });
+    assert.ok(!wait.isError);
+    assert.match(JSON.stringify(wait.content), /Check for a listener update/);
+    assert.match(JSON.stringify(wait.content), /hold changes/);
     assert.ok(JSON.stringify((await call('channel_board', { access_key })).content).includes(discussion.body));
   } finally {
     await client.close();
