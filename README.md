@@ -40,10 +40,10 @@ Concord gives coding agents a shared project room. Each session can see who is e
 先按下方 [Instructions for agents](#instructions-for-agents) 下载并校验 1.1.0 客户端。下面的命令只在准备启用的电脑上执行。将 `$HOME/work/example` 换成已有的受信工作目录，`example` 换成 GitHub 用户名或组织名。仅当两者同时匹配才会查询。
 
 ```sh
-hook="$HOME/.concord/codex-discovery-959376e68a95.mjs"
-curl -fsS https://raw.githubusercontent.com/EthanSMC/concord/959376e68a95f37c63869ee74ee994b23c13e0fb/scripts/codex-discovery.mjs -o "$hook" &&
+hook="$HOME/.concord/codex-discovery-c9fff2b8b37f.mjs"
+curl -fsS https://raw.githubusercontent.com/EthanSMC/concord/c9fff2b8b37fc5bf8f148cbe60fce77c1e90fee4/scripts/codex-discovery.mjs -o "$hook" &&
 node -e 'const b=require("node:fs").readFileSync(process.argv[1])
-if(require("node:crypto").createHash("sha256").update(b).digest("hex")!=="f28dafcb20f2e5f6c8600d8ad63a285a3e02b093670c3b9206a979dfffed075a")process.exit(1)' "$hook" &&
+if(require("node:crypto").createHash("sha256").update(b).digest("hex")!=="7b7fbc7d7b36dc05456139cd37c6d3407df4bf5545699b7e5bb8939b4bd56934")process.exit(1)' "$hook" &&
 node "$hook" install --root "$HOME/work/example" --owner example
 ```
 
