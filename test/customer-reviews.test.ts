@@ -50,11 +50,13 @@ test('customer review register agrees with the ballots and only approved revisio
     const count = votes(table(detail));
     assert.equal(score, count + '/3', id);
     assert.equal(decision, count >= 2 ? '通过' : '待改', id);
-    assert.ok(['设计记录', '本轮实现'].includes(scope), id);
-    if (scope === '本轮实现') {
+    assert.ok(['设计记录', '前轮实现', '本轮实现'].includes(scope), id);
+    if (scope !== '设计记录') {
       assert.ok(count >= 2, 'Unapproved feature: ' + id);
       implemented.add(id);
     }
   }
-  for (const id of ['F02.3', 'F05.2', 'F15']) assert.ok(implemented.has(id), 'Missing release record for ' + id);
+  for (const id of ['F02.3', 'F05.2', 'F15', 'F03.3', 'F04.2', 'F04.3', 'F04.4']) {
+    assert.ok(implemented.has(id), 'Missing release record for ' + id);
+  }
 });
