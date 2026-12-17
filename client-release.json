@@ -1,7 +1,7 @@
 {
-  "version": "1.0.5",
-  "commit": "d57ca05192edb3243b73738e06405c21f56b75f8",
-  "clientSha256": "8096b7543c2cf2359977228bfeb1dd333e03c7a07c450cde3e8826b8385dc7f1",
-  "panelSha256": "eeb3e4af04f167a8814016057a5b82529c0be73e035bc403e6a389b0a78a6b36",
-  "signature": "JEnHcMQ6ct2r9yHHZ7NnDylMETVCaO8i3nd73ZCda8k1USL0FaM29P6J+t7zlI2ZtLBo7dOybTPQaxQG2UXCBw=="
+  "version": "1.1.0",
+  "commit": "61a403a97aa1aa1e566662e30afc450298db0cc2",
+  "clientSha256": "f2272a7fbec7a504e7149f786248f8f0d102c7562c19b3a045926a6f327ae763",
+  "panelSha256": "1e93faea815111b20d36810221daaba17150298875de06d9ce9a0e64646c2789",
+  "signature": "OAqegHBJZ485z2aOG7JILga1Pk+a3ov1/r2JvgfubCE6ka/DyC3TX9Ijl33r4gOE8/nSlnKfuz1BM6158f+bDg=="
 }
