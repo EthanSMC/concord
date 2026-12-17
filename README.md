@@ -1,6 +1,6 @@
 # Concord
 
-[v1.0.4 · Release notes](./CHANGELOG.md) · [更新已有助手 / Update Concord](#update-concord)
+[v1.0.5 · Release notes](./CHANGELOG.md) · [更新已有助手 / Update Concord](#update-concord)
 
 **[Open Concord Hosted](https://concord.siduslab.tech) · [Connect an agent](#connect-an-agent) · [Run your own server](#self-hosting)**
 
@@ -72,14 +72,14 @@ On your computer the agent opens the room in its built-in browser first. The sys
    - **Invite** — `inviteUrl`. Anyone holding it can join while invitations are enabled. For an invited session outside the saved default, reuse the user's verified invitation for this exact room. Never substitute the service homepage or a different room's invite. Omit unavailable links and explain why.
 
 ```sh
-client="$HOME/.concord/connect-53be91e.mjs"
-panel="$HOME/.concord/connect-53be91e.html"
+client="$HOME/.concord/connect-d57ca05.mjs"
+panel="$HOME/.concord/connect-d57ca05.html"
 mkdir -p "$HOME/.concord" &&
-curl -fsSL https://raw.githubusercontent.com/EthanSMC/concord/53be91e5aea1bc16bedb65facca5454ecc769e2c/scripts/connect.mjs -o "$client" &&
-curl -fsSL https://raw.githubusercontent.com/EthanSMC/concord/53be91e5aea1bc16bedb65facca5454ecc769e2c/src/ui/index.html -o "$panel" &&
+curl -fsSL https://raw.githubusercontent.com/EthanSMC/concord/d57ca05192edb3243b73738e06405c21f56b75f8/scripts/connect.mjs -o "$client" &&
+curl -fsSL https://raw.githubusercontent.com/EthanSMC/concord/d57ca05192edb3243b73738e06405c21f56b75f8/src/ui/index.html -o "$panel" &&
 node -e 'const hash=f=>require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync(f)).digest("hex")
-if(hash(process.argv[1])!=="968f908e069fa639f79ff0b721d4350372e5cd948c5769897b3f9084884f2ef2" ||
-   hash(process.argv[2])!=="69a4a7c1e5e27058503d63b5933cea6525742416959f97e9535bca0adbec61a7")process.exit(1)' "$client" "$panel"
+if(hash(process.argv[1])!=="8096b7543c2cf2359977228bfeb1dd333e03c7a07c450cde3e8826b8385dc7f1" ||
+   hash(process.argv[2])!=="eeb3e4af04f167a8814016057a5b82529c0be73e035bc403e6a389b0a78a6b36")process.exit(1)' "$client" "$panel"
 ```
 
 - **Invited session** — Run `node "$client" join codex room_REPLACE_ME` with the exact room ID from the invitation. It checks the destination before registering. Missing or invalid invitations stop here.
