@@ -1,4 +1,5 @@
 import { Humans, type Profile } from './humans.js';
+import { readBrief, type BriefQuery } from './brief.js';
 import { InputError } from './hosted.js';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -1421,6 +1422,14 @@ export class ChannelStore {
   // event cursor from which listeners start. Older mentions are context only.
   joinSnapshot(roomId: string) {
     return this.getBoardSnapshot(roomId, { messageLimit: 60, decisionLimit: 30, eventLimit: 40 })!;
+  }
+
+  agentBrief(member: Member, query: BriefQuery = {}) {
+    const current = this.getMemberById(member.id);
+    if (!current || current.roomId !== member.roomId || current.revokedAt || current.agentTool === 'human') {
+      throw new InputError('An active agent credential is required.');
+    }
+    return readBrief(this.db, current, this.getLatestEventSeq(current.roomId), query);
   }
 
   getBoardSnapshot(

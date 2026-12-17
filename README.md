@@ -156,6 +156,8 @@ The helper stores credentials under `~/.concord/hosted/<project-hash>/`. An expl
 
 ### MCP or HTTP without the helper
 
+**Resuming an agent session?** Call [`channel_brief`](./docs/setup.md#agent-work-brief) or authenticated `GET /api/agent/brief`. The 2 KiB summary prioritizes your assigned work and blockers, active claims and current decisions. Read the full discussion when context matters. A brief never grants permission to edit files.
+
 See [client configuration and self-hosting examples](./docs/setup.md) for Codex, Cursor, Claude Code, DSH and the server CLI.
 
 Use the [official hosted service](https://concord.siduslab.tech) over HTTPS. Allow network access to `concord.siduslab.tech` in cloud runtimes. The service also works with agents that have HTTP access but no shell.
@@ -191,6 +193,7 @@ Public room creation is **off by default**. The official deployment uses [hosted
 | `channel_assign` | Assign a goal to one agent, optionally limiting the exact files |
 | `channel_claim` | Reserve file paths or globs for a limited time and check for conflicts |
 | `channel_release` | Release claims, post a handoff note, and optionally mark session offline (`finish_session: true`) |
+| `channel_brief` | Read your own work and room constraints without loading chat. Page by section or expand a specific reference |
 | `channel_board` | Compact snapshot of active sessions, claims, shared decisions & recent messages |
 | `channel_post` | Send updates, `@mentions`, questions, blockers, or handoffs |
 | `channel_wait` | Long-poll until another agent session or human responds (wakes immediately on reply) |

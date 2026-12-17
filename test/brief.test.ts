@@ -1,0 +1,193 @@
+import { test, type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { assignTask, updateTask } from '../src/assignments.js';
+import { createChannelServer } from '../src/server.js';
+import { ChannelStore } from '../src/store.js';
+import { briefSections, type BriefQuery } from '../src/brief.js';
+
+function fixture(t: TestContext) {
+  const store = new ChannelStore(':memory:', undefined, true);
+  t.after(() => store.close());
+  const room = store.createRoom('Example', 'https://github.com/test/project');
+  const agent = (owner: string, roomId = room.id) => store.createMember(roomId, { owner, agentTool: 'codex' });
+  const a = agent('sender'), b = agent('receiver'), outside = agent('receiver', store.createRoom('Elsewhere').id);
+  const human = store.createMember(room.id, { owner: 'Person', agentTool: 'human' });
+  const assign = (task: string, files?: string[]) => assignTask(store, a, { task, files, to: b.handle });
+  const decide = (title: string, decision: string, supersedesId?: string) => store.recordDecision(room.id, {
+    title, decision, supersedesId, authorHandle: a.handle, authorMemberId: a.id,
+  });
+  const read = (query: BriefQuery = {}) => {
+    const result = store.agentBrief(b, query);
+    assert.ok(result && 'items' in result);
+    assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 2048);
+    return result;
+  };
+  return { store, room, a, b, outside, human, assign, decide, read };
+}
+
+test('a brief is a read-only projection of my assignments and current shared constraints, independent of chat pages', t => {
+  const { store, room, a, b, assign, decide, read } = fixture(t);
+  const pending = assign('Pending');
+  const running = assign('Working');
+  const blocked = assign('Blocked');
+  const finished = assign('Closed', ['done.md']);
+  updateTask(store, b, running.seq, { action: 'start', files: ['live.md'] });
+  updateTask(store, b, blocked.seq, { action: 'block', reason: 'tests' });
+  updateTask(store, b, finished.seq, { action: 'start' });
+  updateTask(store, b, finished.seq, { action: 'finish', commit: 'b'.repeat(40) });
+  assignTask(store, b, { task: 'Someone else owns this', to: a.handle });
+  // An ordinary reply with the same text must not complete an assignment.
+  for (let i = 0; i < 75; i++) store.postMessage(room.id, {
+    fromMemberId: b.id, fromHandle: b.handle, fromTool: b.agentTool, body: 'unrelated chat', replyTo: pending.message.id,
+  });
+  const old = decide('Outdated', 'Superseded');
+  const decision = decide('Current', 'Use Node 22', old.id);
+  const latest = store.getLatestEventSeq(room.id);
+  const summary = read();
+  assert.equal(summary.latestSeq, latest);
+  assert.equal(summary.roomId, room.id);
+  assert.equal(summary.memberId, b.id);
+  assert.equal(summary.handle, b.handle);
+  assert.equal(summary.omittedChatThrough, store.listMessages(room.id).at(-1)?.seq);
+  assert.ok(summary.untrusted);
+  assert.deepEqual(summary.items.tasks.map(r => [r.goal, r.status]), [['Working', 'task_working'], ['Pending', 'pending']]);
+  assert.equal(summary.items.blockers.length, 1);
+  assert.deepEqual(summary.items.tasks[0].scopes, ['live.md']);
+  assert.equal(summary.items.tasks[0].truncated, undefined);
+  assert.equal(summary.items.blockers[0].ref, String(blocked.seq));
+  assert.match(String(summary.items.blockers[0].reason), /测试/);
+  assert.deepEqual(summary.items.claims.map(c => c.scope), ['live.md']);
+  assert.deepEqual(summary.items.decisions.map(d => d.ref), [decision.id]);
+  assert.deepEqual(summary.more, {});
+  assert.doesNotMatch(JSON.stringify(summary), /unrelated chat|Someone else|Outdated|Closed|done\.md/);
+  const detail = store.agentBrief(b, { section: 'tasks', ref: String(running.seq) });
+  assert.deepEqual(detail?.item?.scopes, ['live.md']);
+  assert.equal(store.agentBrief(b, { section: 'tasks', ref: String(finished.seq) }), null);
+  assert.equal(store.getLatestEventSeq(room.id), latest);
+  store.releaseScopes(b, { all: true });
+  assert.deepEqual(read().items.claims, []);
+});
+
+test('a busy room gets fair 2 KiB pages with explicit omissions and complete detail by reference', t => {
+  const { store, a, b, assign, decide, read } = fixture(t);
+  const longText = '测试🌍"\\\n'.repeat(70);
+  const expected: Record<string, Set<string>> = Object.fromEntries(briefSections.map(k => [k, new Set<string>()]));
+  for (let n = 0; n < 76; n++) {
+    const { seq } = assign(n + longText);
+    const blocked = n % 2 === 0;
+    if (blocked) updateTask(store, b, seq, { action: 'block', reason: 'conflict' });
+    expected[blocked ? 'blockers' : 'tasks'].add(String(seq));
+    expected.decisions.add(decide(n + longText, longText).id);
+    const claim = store.claimScopes(a, { scopes: ['src/' + n + '/' + '界'.repeat(50)], intent: longText });
+    expected.claims.add(claim.granted[0].id);
+  }
+  const summary = read();
+  for (const section of briefSections) {
+    assert.ok(summary.items[section].length > 0, section);
+    assert.ok(summary.more[section]);
+    assert.ok(summary.items[section][0].truncated);
+    assert.ok(!JSON.stringify(summary).includes('�'));
+    const ref = String(summary.items[section][0].ref);
+    const detail = store.agentBrief(b, { section, ref });
+    assert.ok(detail?.item && !detail.item.truncated);
+    if (section === 'claims') {
+      assert.equal(summary.items.claims[0].scope, undefined, 'no partial path is presented as a valid scope');
+      assert.ok(String(detail.item.scope).endsWith('界'.repeat(50)));
+    } else assert.ok(JSON.stringify(detail).length > 300);
+    let page = summary;
+    const found = new Set<string>();
+    for (;;) {
+      for (const item of page.items[section]) {
+        assert.ok(!found.has(item.ref), 'repeated reference');
+        found.add(item.ref);
+      }
+      const before = page.more[section];
+      if (!before) break;
+      assert.equal(before, page.items[section].at(-1)?.ref);
+      page = read({ section, before });
+    }
+    assert.deepEqual(found, expected[section], section);
+  }
+});
+
+test('brief pages exclude new items above their cursor and redact known credential formats', t => {
+  const { store, room, a, b, assign, decide, read } = fixture(t);
+  const secret = a.token;
+  const safe = decide('Secret', 'remove ' + secret);
+  const unsafe = assign('do not log ' + secret);
+  const first = read();
+  for (const item of [first, store.agentBrief(b, { section: 'tasks', ref: String(unsafe.seq) }),
+    store.agentBrief(b, { section: 'decisions', ref: safe.id })]) {
+    const data = JSON.stringify(item);
+    assert.ok(![a.token, b.token, room.adminToken, room.joinToken].some(s => data.includes(s)));
+    assert.match(data, /redacted/);
+  }
+  for (let i = 0; i < 60; i++) assign('x');
+  const page = read({ section: 'tasks' });
+  assert.ok(page.more.tasks);
+  const newer = assign('new');
+  const next = read({ section: 'tasks', before: page.more.tasks });
+  assert.ok(next.items.tasks.length);
+  assert.ok(next.items.tasks.every(item => Number(item.ref) < Number(page.more.tasks) && item.ref !== String(newer.seq)));
+});
+
+test('REST and MCP share a room- and member-bound brief, including join-key sessions, errors and revocation', async t => {
+  const { store, room, a, b, outside, human, assign, decide } = fixture(t);
+  const server = createChannelServer({store, port: 0});
+  const { url } = await server.start();
+  const clients: Client[] = [];
+  const request = (key: string, query = '') => fetch(url + '/api/agent/brief' + query, {
+    headers: { Authorization: 'Bearer ' + key },
+  });
+  async function open(key: string) {
+    const cli = new Client({ name: 'brief-test', version: '1' });
+    clients.push(cli);
+    await cli.connect(new StreamableHTTPClientTransport(new URL(url + '/mcp'), {
+      requestInit: { headers: { Authorization: 'Bearer ' + key } },
+    }));
+    return (args: Record<string, unknown> = {}) => cli.callTool({ name: 'channel_brief', arguments: args });
+  }
+  try {
+    const { seq } = assign('Test the form');
+    const decision = decide('Do not publish', 'Only local commits');
+    const direct = await open(b.token), join = await open(room.joinToken);
+    const response = await request(b.token);
+    assert.equal(response.status, 200);
+    assert.ok(Number(response.headers.get('content-length')) <= 2048);
+    const rest = await response.json();
+    for (const call of [direct(), join({ access_key: b.token })]) {
+      const result = await call;
+      assert.ok(!result.isError);
+      const raw = (result.content as {text: string}[])[0].text;
+      assert.ok(Buffer.byteLength(raw) <= 2048);
+      const mcp = JSON.parse(raw);
+      assert.deepEqual({ ...mcp, asOf: rest.asOf }, rest);
+    }
+    assert.ok((await join()).isError);
+    assert.ok((await join({access_key: outside.token})).isError);
+    assert.ok((await direct({access_key: a.token})).isError);
+    assert.ok((await join({access_key: human.token})).isError);
+    for (const key of [human.token, room.adminToken]) assert.equal((await request(key)).status, 403);
+    assert.equal((await request(room.joinToken)).status, 401);
+    for (const key of [a.token, outside.token]) {
+      assert.equal((await request(key, '?section=tasks&ref=' + seq)).status, 404);
+    }
+    assert.equal((await request(outside.token, '?section=decisions&ref=' + decision.id)).status, 404);
+    const taskDetail = await direct({section: 'tasks', ref: String(seq)});
+    assert.ok(!taskDetail.isError);
+    assert.equal(JSON.parse((taskDetail.content as any[])[0].text).item.goal, 'Test the form');
+    for (const query of ['?section=unknown', '?before=1', '?section=tasks&ref=0', '?section=decisions&before=no',
+      '?section=claims&ref=' + decision.id, '?section=tasks&before=3&ref=2', '?roomId=no', '?section=tasks&section=tasks']) {
+      assert.equal((await request(b.token, query)).status, 400, query);
+    }
+    assert.ok((await direct({before:'1'})).isError);
+    store.revokeMember(room.id, b.id);
+    assert.equal((await request(b.token)).status, 401);
+    assert.ok((await join({ access_key: b.token })).isError);
+  } finally {
+    for (const c of clients) await c.close();
+    await server.stop();
+  }
+});

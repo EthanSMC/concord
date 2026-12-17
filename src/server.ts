@@ -621,6 +621,21 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           return;
         }
 
+        if (req.method === 'GET' && pathname === '/api/agent/brief') {
+          if (auth.role !== 'member' || auth.member.agentTool === 'human') {
+            return sendJson(res, 403, { error: 'An agent session is required.' });
+          }
+          const query = reqUrl.searchParams;
+          for (const key of query.keys()) {
+            if (!['section', 'ref', 'before'].includes(key) || query.getAll(key).length !== 1) {
+              throw new InputError('Expected only section, ref or before, at most once each.');
+            }
+          }
+          const result = store.agentBrief(auth.member, Object.fromEntries(query));
+          sendJson(res, result ? 200 : 404, result ?? { error: 'Item unavailable. Refresh the brief.' });
+          return;
+        }
+
         if (req.method === 'GET' && pathname === '/api/tasks') {
           const before = reqUrl.searchParams.get('before');
           if (before !== null && (!/^[1-9]\d*$/.test(before) || !Number.isSafeInteger(Number(before)))) {
