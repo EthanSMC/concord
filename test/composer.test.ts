@@ -10,6 +10,29 @@ function section(a: string, b: string) {
   return html.slice(start, end);
 }
 
+test('a busy event stream cannot postpone board refresh, and a delayed board skips read or answered messages', () => {
+  const timers: Array<() => void> = [];
+  let refreshes = 0;
+  const api = new Function('setTimeout', 'loadBoard', [
+    'const state = {refreshTimer:null}, mine = m => m.fromMemberId === "me";',
+    section('function scheduleRefresh()', 'async function connectSse()'),
+    section('function pendingMessages(', 'function updateUnread()'),
+    'return {scheduleRefresh, pendingMessages};',
+  ].join('\n'))((fn: () => void) => timers.push(fn), async () => { refreshes++; });
+  for (let i = 0; i < 100; i++) api.scheduleRefresh();
+  assert.equal(timers.length, 1);
+  timers.shift()!();
+  assert.equal(refreshes, 1);
+  api.scheduleRefresh();
+  assert.equal(timers.length, 1);
+  const board = { messages: [
+    { id: 'read', seq: 1 }, { id: 'answered', seq: 2 }, { id: 'pending', seq: 3 },
+    { id: 'other', seq: 4, fromMemberId: 'peer', replyTo: 'pending' },
+    { id: 'mine', seq: 5, fromMemberId: 'me', replyTo: 'answered' },
+  ] };
+  assert.deepEqual(api.pendingMessages(board, 1).map((m: any) => m.id), ['pending', 'other']);
+});
+
 // Use the production inline handlers with a minimal DOM. The dashboard also
 // ships as a single offline file and must not import test/runtime dependencies.
 function composer() {

@@ -800,7 +800,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             return;
           }
           if (!mention[2]) {
-            const item = store.getMention(auth.member, seq);
+            const item = store.mentionDelivery(auth.member, seq);
             sendJson(res, item ? 200 : 404, item ?? { error: 'Mention not found.' });
             return;
           }
@@ -857,6 +857,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             mentionsOnly,
             includeAssignments: reqUrl.searchParams.get('include_assignments') === 'true',
             includeTextAssignments: reqUrl.searchParams.get('include_text_assignments') === 'true',
+            includeOwnResponses: reqUrl.searchParams.get('include_own_responses') === 'true',
             signal: controller.signal,
           });
           if (!res.destroyed) sendJson(res, 200, mentionsOnly ? { ...resWait, mentionsOnly, version: currentRelease.id } : resWait);
@@ -1063,6 +1064,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
                 body?: string;
                 kind?: MessageKind;
                 toHandle?: string;
+                replyTo?: string;
                 fromHandle?: string;
                 relatedScopes?: string[];
               }
@@ -1081,6 +1083,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
               auth.role === 'member' ? auth.member.handle : ownerName() || body.fromHandle?.trim() || 'human',
             fromTool: auth.role === 'member' ? auth.member.agentTool : 'human',
             toHandle: body.toHandle ?? 'all',
+            replyTo: store.replyTarget(auth.room.id, body.replyTo),
             kind,
             body: body.body,
             relatedScopes: body.relatedScopes ?? [],
