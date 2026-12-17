@@ -48,8 +48,7 @@ test('a brief is a read-only projection of my assignments and current shared con
   const summary = read();
   assert.equal(summary.latestSeq, latest);
   assert.equal(summary.roomId, room.id);
-  assert.equal(summary.memberId, b.id);
-  assert.equal(summary.handle, b.handle);
+  assert.deepEqual(summary.self, { id: b.id, handle: b.handle, status: b.status });
   assert.equal(summary.omittedChatThrough, store.listMessages(room.id).at(-1)?.seq);
   assert.ok(summary.untrusted);
   assert.deepEqual(summary.items.tasks.map(r => [r.goal, r.status]), [['Working', 'task_working'], ['Pending', 'pending']]);
@@ -57,8 +56,15 @@ test('a brief is a read-only projection of my assignments and current shared con
   assert.deepEqual(summary.items.tasks[0].scopes, ['live.md']);
   assert.equal(summary.items.tasks[0].truncated, undefined);
   assert.equal(summary.items.blockers[0].ref, String(blocked.seq));
+  for (const row of [...summary.items.tasks, ...summary.items.blockers]) {
+    assert.equal(row.assignedBy, a.handle);
+    assert.equal(row.assignedTo, summary.self.id);
+    assert.equal(row.handle, undefined);
+  }
   assert.match(String(summary.items.blockers[0].reason), /测试/);
   assert.deepEqual(summary.items.claims.map(c => c.scope), ['live.md']);
+  assert.equal(summary.items.claims[0].heldBy, b.handle);
+  assert.equal(summary.items.claims[0].memberId, b.id);
   assert.deepEqual(summary.items.decisions.map(d => d.ref), [decision.id]);
   assert.deepEqual(summary.more, {});
   assert.doesNotMatch(JSON.stringify(summary), /unrelated chat|Someone else|Outdated|Closed|done\.md/);
@@ -211,7 +217,7 @@ test('brief REST registration and check-in are opt-in, skip chat and preserve en
     const reg = await post('register', room.joinToken, { owner: 'new', agentTool: 'codex', view: 'brief' });
     assert.equal(reg.status, 201);
     const data = await reg.json();
-    assert.equal(data.member.id, data.brief.memberId);
+    assert.equal(data.member.id, data.brief.self.id);
     assert.equal(store.getMemberByToken(data.accessKey)?.id, data.member.id);
     assert.equal(data.room.repoUrl, room.repoUrl);
     assert.equal(data.brief.omittedChatThrough, old.seq);
@@ -266,7 +272,7 @@ test('MCP brief view excludes chat and the credential appears only once at regis
     assert.equal(store.listPublicMembers(room.id).length, n);
     const reg = parse(await call('channel_register', info));
     assert.equal(reg.room.id, room.id);
-    assert.equal(reg.member_id, reg.brief.memberId);
+    assert.equal(reg.member_id, reg.brief.self.id);
     assert.equal(reg.brief.omittedChatThrough, discussion.seq);
     assert.equal(JSON.stringify(reg).split(reg.access_key).length, 2);
     assert.ok(!JSON.stringify(reg).includes(discussion.body));
@@ -275,7 +281,8 @@ test('MCP brief view excludes chat and the credential appears only once at regis
     assert.ok((await call('channel_checkin', { view: 'brief', task: 'wait' })).isError);
     const check = parse(await call('channel_checkin', { access_key, view: 'brief', status: 'blocked', task: 'wait' }));
     assert.equal(check.status, 'blocked');
-    assert.equal(check.brief.memberId, reg.member_id);
+    assert.equal(check.brief.self.id, reg.member_id);
+    assert.equal(check.brief.self.status, 'blocked');
     assert.ok(!JSON.stringify(check).includes(discussion.body));
     assert.ok(!JSON.stringify(check).includes(access_key));
     assert.ok(JSON.stringify((await call('channel_board', { access_key })).content).includes(discussion.body));

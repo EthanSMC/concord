@@ -32,7 +32,7 @@ function preview(row: Entry): Entry {
       continue;
     }
     result.truncated = true;
-    if (key === 'scope' || key === 'handle') continue;
+    if (key === 'scope' || key === 'assignedBy' || key === 'heldBy') continue;
     let short = '';
     for (const char of value) {
       if (bytes(short + char + '…') > max) break;
@@ -70,7 +70,7 @@ function sectionRows(db: DatabaseSync, member: Member, section: Section, now: st
       ORDER BY e.seq DESC LIMIT ?`).all(member.id, roomId, Number(reference ?? Number.MAX_SAFE_INTEGER), member.id, limit);
     return rows.map(row => ({
       ref: String(row.seq), status: String(row.kind ?? 'pending'), goal: clean(String(row.body)),
-      handle: clean(String(row.from_handle)),
+      assignedTo: member.id, assignedBy: clean(String(row.from_handle)),
       ...(section === 'blockers' && { reason: clean(String(row.reason)) }),
       scopes: (JSON.parse(String(row.progress_scopes ?? row.related_scopes_json)) as string[]).map(clean),
     }));
@@ -97,7 +97,7 @@ function sectionRows(db: DatabaseSync, member: Member, section: Section, now: st
       WHERE r.room_id=? ${cursor} AND r.released_at IS NULL AND r.expires_at>? AND m.revoked_at IS NULL
       ${tail}`).all(...args, now, limit);
     return rows.map(row => ({
-      ref: String(row.id), scope: clean(String(row.scope)), handle: clean(String(row.handle)),
+      ref: String(row.id), scope: clean(String(row.scope)), heldBy: clean(String(row.handle)),
       memberId: String(row.member_id), expiresAt: String(row.expires_at),
       intent: clean(String(row.intent)),
     }));
@@ -121,7 +121,8 @@ export function readBrief(db: DatabaseSync, member: Member, latestSeq: number, q
   const chat = db.prepare(`SELECT seq FROM messages WHERE room_id=?
     AND kind IN ('update','question','handoff','blocker') ORDER BY seq DESC LIMIT 1`).get(member.roomId);
   const base = {
-    roomId: member.roomId, memberId: member.id, handle: clean(member.handle), latestSeq, asOf, untrusted: true,
+    roomId: member.roomId, self: { id: member.id, handle: clean(member.handle), status: member.status },
+    latestSeq, asOf, untrusted: true,
     // A hint to check for changes that exist only in conversation. Never
     // substitute this message number for the event cursor used by wait.
     omittedChatThrough: chat ? Number(chat.seq) : null,

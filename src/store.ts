@@ -1442,7 +1442,8 @@ export class ChannelStore {
 
   agentBrief(member: Member, query: BriefQuery = {}) {
     const current = this.getMemberById(member.id);
-    if (!current || current.roomId !== member.roomId || current.revokedAt || current.agentTool === 'human') {
+    if (!current || current.roomId !== member.roomId || current.token !== member.token ||
+        current.revokedAt || current.agentTool === 'human') {
       throw new InputError('An active agent credential is required.');
     }
     return readBrief(this.db, current, this.getLatestEventSeq(current.roomId), query);
