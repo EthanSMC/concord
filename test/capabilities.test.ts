@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -69,6 +72,41 @@ test('pausing availability, leaving a room and changing repositories invalidate 
     assert.throws(() => dir.update(invalid, publish), /agent session/);
     assert.throws(() => dir.find(invalid, query), /agent session/);
   }
+});
+
+test('another database connection can invalidate an offer without reviving it on reconnect', t => {
+  const temp = mkdtempSync(join(tmpdir(), 'concord-offers-'));
+  const db = join(temp, 'shared.db');
+  const server = new ChannelStore(db);
+  const other = new ChannelStore(db);
+  t.after(() => {
+    other.close();
+    server.close();
+    rmSync(temp, { recursive: true, force: true });
+  });
+  const room = server.createRoom('Test', 'https://github.com/example/test');
+  const elsewhere = server.createRoom('Other', room.repoUrl);
+  const [a, b, c] = ['requester', 'first', 'second'].map(owner =>
+    server.createMember(room.id, { owner, agentTool: 'codex' }));
+  const announce = () => server.capabilities.update(b, publish);
+  const list = () => server.capabilities.find(a, query).matches.map(item => item.memberId).sort();
+  announce();
+  server.capabilities.update(c, publish);
+  other.updateRoom(elsewhere.id, { repoUrl: null });
+  assert.deepEqual(list(), [b.id, c.id].sort());
+  for (const status of ['blocked', 'offline'] as const) {
+    other.checkin(b, { status, task: 'stopped' });
+    other.checkin(b, { status: 'working', task: 'reconnected' });
+    assert.deepEqual(list(), [c.id], 'returning to work must not republish an old offer');
+    announce();
+    assert.deepEqual(list(), [b.id, c.id].sort());
+  }
+  other.updateRoom(room.id, { repoUrl: null });
+  other.updateRoom(room.id, { repoUrl: room.repoUrl });
+  announce();
+  assert.deepEqual(list(), [b.id], 'only new offers survive a repository change');
+  other.revokeMember(room.id, b.id);
+  assert.deepEqual(list(), []);
 });
 
 test('matching ranks free slots and caps results without returning unrelated profiles or reserving work', t => {

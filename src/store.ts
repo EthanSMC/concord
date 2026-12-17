@@ -1288,6 +1288,26 @@ export class ChannelStore {
     return Number(row.max_seq ?? 0);
   }
 
+  // Offers are process-local, but another connection can revoke a member,
+  // pause a session or relink a room. A later reconnect must not revive the
+  // old offer. Read only changes since the oldest live offer in this room.
+  testOfferCutoffs(roomId: string, sinceSeq: number) {
+    const rows = this.db.prepare(`
+      WITH interruptions AS (
+        SELECT CASE WHEN type='checkin' THEN actor_handle END AS holder, MAX(seq) AS cutoff
+        FROM events WHERE room_id=? AND seq>? AND (
+          (type='room_updated' AND actor_handle='admin') OR
+          (type='checkin' AND json_extract(payload_json,'$.status') IN ('blocked','offline'))
+        ) GROUP BY holder
+      )
+      SELECT m.id, MAX(COALESCE(i.cutoff,0),
+        COALESCE((SELECT cutoff FROM interruptions WHERE holder IS NULL),0)) AS cutoff
+      FROM members m LEFT JOIN interruptions i ON i.holder=m.handle
+      WHERE m.room_id=? AND m.revoked_at IS NULL AND m.agent_tool!='human'
+        AND m.status NOT IN ('blocked','offline')`).all(roomId, sinceSeq, roomId);
+    return new Map(rows.map(row => [String(row.id), Number(row.cutoff)]));
+  }
+
   listEventsSince(roomId: string, sinceSeq: number, limit = 50): ChannelEvent[] {
     const rows = this.db
       .prepare(

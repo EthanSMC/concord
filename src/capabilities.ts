@@ -27,7 +27,7 @@ export const capabilityQuery = z.strictObject({
 });
 
 type Offer = z.infer<typeof testOffer>;
-type Entry = { memberId: string; handle: string; offer: Offer; until: number; timer: NodeJS.Timeout };
+type Entry = { memberId: string; handle: string; offer: Offer; afterSeq: number; until: number; timer: NodeJS.Timeout };
 
 // Volatile like listener presence. No permanent inventory, hostnames, or
 // activity events. A restart requires agents to announce themselves again.
@@ -60,9 +60,12 @@ export class CapabilityDirectory {
   }
 
   update(member: Member, input: unknown) {
-    const live = this.session(member);
     const parsed = capabilityChange.safeParse(input);
     if (!parsed.success) throw new InputError('Expected publish with a valid test offer, or withdraw.');
+    // Capture the boundary before validating the live state. A concurrent
+    // pause after this point must invalidate the offer even after a restart.
+    const afterSeq = parsed.data.action === 'publish' ? this.store.getLatestEventSeq(member.roomId) : 0;
+    const live = this.session(member);
     const { id, roomId } = live;
     if (parsed.data.action === 'withdraw') {
       this.withdraw(roomId, id);
@@ -77,9 +80,22 @@ export class CapabilityDirectory {
     const until = Date.now() + lifetime;
     const entries = this.rooms.get(roomId) ?? new Map<string, Entry>();
     const timer = setTimeout(() => this.withdraw(roomId, id), lifetime).unref();
-    entries.set(id, { memberId: id, handle: live.handle, offer, until, timer });
+    entries.set(id, { memberId: id, handle: live.handle, offer, afterSeq, until, timer });
     this.rooms.set(roomId, entries);
     return { published: true, expiresAt: new Date(until).toISOString() };
+  }
+
+  private activeOffers(roomId: string, now: number) {
+    const entries = this.rooms.get(roomId);
+    if (!entries?.size) return [];
+    let oldest = Infinity;
+    for (const entry of entries.values()) oldest = Math.min(oldest, entry.afterSeq);
+    const cutoffs = this.store.testOfferCutoffs(roomId, oldest);
+    for (const { memberId, afterSeq, until } of entries.values()) {
+      const cutoff = cutoffs.get(memberId);
+      if (cutoff === undefined || afterSeq < cutoff || until <= now) this.withdraw(roomId, memberId);
+    }
+    return entries.values();
   }
 
   find(member: Member, input: unknown) {
@@ -89,9 +105,9 @@ export class CapabilityDirectory {
     const q = query.data;
     const now = Date.now();
     const eligible = [];
-    for (const entry of this.rooms.get(live.roomId)?.values() ?? []) {
-      const { memberId, offer, until } = entry;
-      if (memberId === live.id || until <= now || !offer.profiles.includes(q.profile)) continue;
+    for (const entry of this.activeOffers(live.roomId, now)) {
+      const { memberId, offer } = entry;
+      if (memberId === live.id || !offer.profiles.includes(q.profile)) continue;
       if ((q.platform && offer.platform !== q.platform) || (q.arch && offer.arch !== q.arch) ||
           (q.nodeMajor && offer.nodeMajor !== q.nodeMajor)) continue;
       eligible.push(entry);
