@@ -1,3 +1,4 @@
+import { Humans, type Profile } from './humans.js';
 import { InputError } from './hosted.js';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -40,6 +41,12 @@ function randomToken(prefix: string): string {
   return `${prefix}_${crypto.randomBytes(20).toString('base64url')}`;
 }
 
+function credentialHash(value: string) {
+  return crypto.createHash('sha256').update(value).digest('hex');
+}
+
+export const ownerSessionSeconds = 7 * 24 * 60 * 60;
+
 function sanitizeHandlePart(value: string): string {
   const cleaned = value
     .trim()
@@ -71,6 +78,7 @@ export interface ReleaseResult {
 
 export class ChannelStore {
   private db: DatabaseSync;
+  readonly humans: Humans;
   public readonly events: ChannelEventBus;
   // Volatile presence only. A check-in or open dashboard is not an agent waiting for work.
   private readonly waiting = new Map<string, number>();
@@ -113,6 +121,7 @@ export class ChannelStore {
     this.db = new DatabaseSync(dbPath);
     this.events = eventBus ?? new ChannelEventBus();
     this.initSchema();
+    this.humans = new Humans(this.db);
     // Bound the hosted database to 2 GiB with SQLite's default 4 KiB pages.
     if (hosted) this.db.exec('PRAGMA max_page_count = 524288');
   }
@@ -131,6 +140,15 @@ export class ChannelStore {
         allow_self_register INTEGER NOT NULL DEFAULT 1,
         created_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS owner_logins (
+        digest TEXT PRIMARY KEY,
+        room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK(kind IN ('ticket', 'session')),
+        expires_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_owner_logins_expiry ON owner_logins(expires_at);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_owner_ticket ON owner_logins(room_id) WHERE kind = 'ticket';
 
       CREATE TABLE IF NOT EXISTS members (
         id TEXT PRIMARY KEY,
@@ -375,6 +393,44 @@ export class ChannelStore {
     return { ...current, name: nextName, repoUrl: nextRepo, allowSelfRegister: nextAllow };
   }
 
+  // The newest unused link replaces earlier links. Existing browser sessions
+  // are independent and never receive the room's permanent admin token.
+  issueOwnerLogin(roomId: string) {
+    const ticket = randomToken('clogin');
+    const expiresAt = Date.now() + 10 * 60_000;
+    this.db.prepare('DELETE FROM owner_logins WHERE expires_at <= ?').run(Date.now());
+    this.db.prepare("INSERT OR REPLACE INTO owner_logins VALUES (?, ?, 'ticket', ?)")
+      .run(credentialHash(ticket), roomId, expiresAt);
+    return { roomId, ticket, expiresAt };
+  }
+
+  redeemOwnerLogin(ticket: string) {
+    const session = randomToken('cbrowser');
+    const now = Date.now();
+    // One atomic exchange, even for simultaneous clicks or multiple workers.
+    const row = this.db.prepare(`UPDATE owner_logins SET digest = ?, kind = 'session', expires_at = ?
+      WHERE digest = ? AND kind = 'ticket' AND expires_at > ? RETURNING room_id`)
+      .get(credentialHash(session), now + ownerSessionSeconds * 1000, credentialHash(ticket), now);
+    return row ? { roomId: String(row.room_id), session } : null;
+  }
+
+  hasOwnerSession(roomId: string, session: string) {
+    return !!this.db.prepare(`SELECT 1 FROM owner_logins
+      WHERE digest = ? AND room_id = ? AND kind = 'session' AND expires_at > ?`)
+      .get(credentialHash(session), roomId, Date.now());
+  }
+
+  endOwnerSession(session: string) {
+    this.db.prepare("DELETE FROM owner_logins WHERE digest = ? AND kind = 'session'").run(credentialHash(session));
+  }
+
+  updateProfile(id: string, input: Partial<Profile>) {
+    this.humans.update(id, input);
+    for (const room of this.humans.rooms(id)) {
+      this.recordEvent(room.id, 'room_updated', 'human', null, 'Updated a public profile', {});
+    }
+  }
+
   // ---------- Members ----------
 
   createMember(
@@ -552,6 +608,7 @@ export class ChannelStore {
     }
     const ts = nowIso();
     this.db.prepare(`UPDATE members SET revoked_at = ?, status = 'offline' WHERE id = ?`).run(ts, memberId);
+    this.humans.unlinkMember(memberId);
     // Release any active claims held by the revoked member
     this.db
       .prepare(`UPDATE claims SET released_at = ? WHERE room_id = ? AND member_id = ? AND released_at IS NULL`)
@@ -981,6 +1038,9 @@ export class ChannelStore {
     const id = randomId('msg', 6);
     const kind: MessageKind = input.kind ?? 'update';
     const body = input.body.trim();
+    if (/(?:chuman|clogin|cbrowser)_[\w-]{24,}/i.test(body)) {
+      throw new InputError('Remove private login credentials before posting.');
+    }
     // Keep the first addressee in the legacy field, route all exact mentions in
     // the event payload. Do not match email addresses or partial handles.
     const mentions = new Set<string>();
@@ -1339,6 +1399,7 @@ export class ChannelStore {
       },
       latestSeq: this.getLatestEventSeq(roomId),
       members: this.listPublicMembers(roomId),
+      profiles: this.humans.publicProfiles(roomId),
       activeClaims: this.listActiveClaims(roomId),
       decisions: this.listDecisions(roomId, options?.decisionLimit ?? 15),
       ...this.messagePage(roomId, options?.messageLimit ?? 25, options?.beforeMessageSeq),

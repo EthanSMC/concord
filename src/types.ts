@@ -116,6 +116,7 @@ export interface BoardSnapshot {
   };
   latestSeq: number;
   members: PublicMember[];
+  profiles: Record<string, import('./humans.js').Profile>;
   activeClaims: Claim[];
   decisions: Decision[];
   messages: Message[];

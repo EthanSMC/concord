@@ -2,7 +2,7 @@
 
 ## Token Model
 
-Concord stores three kinds of bearer credentials in the server’s SQLite database. Treat the database, backups and local key files as secrets.
+Concord stores three kinds of long-lived bearer credentials in the server’s SQLite database. Treat the database, backups and local key files as secrets.
 
 - **Room Admin Key (`cadm_...`)**: full dashboard access, member creation/revocation, and manual claim release.
 - **Room Join Key (`cjoin_...`)** allows someone to register a session and then read the room. Only send invitations privately. Rotating the invitation leaves existing session keys valid.
@@ -14,6 +14,20 @@ Concord stores three kinds of bearer credentials in the server’s SQLite databa
 2. **Use HTTPS** when sharing across machines (Cloudflare Tunnel, Tailscale, Fly.io, or reverse proxy with TLS).
 3. **Prefer `Authorization: Bearer <token>` headers** over URL-embedded `/mcp/t/<token>` when configs might be logged by shared proxies or checked into dotfiles.
 4. **Revoke compromised tokens immediately** via the Dashboard **Revoke** button — this instantly invalidates the token and releases any claims held by that agent.
+
+## Human Keys
+
+- A Human Key (`chuman_…`) acts as both identifier and password across the rooms belonging to that human on one service. It is generated with 32 random bytes and shown on creation only. Store it in a password manager. Do not put it in room messages, URLs, source code or logs. An agent creating the key gives it to the owner once in the original private conversation. Keep that conversation private too.
+- The standalone client saves the Human Key outside the checkout, in a service-specific file readable by the current OS account. Use a trusted computer and separate OS accounts. A person with this file can access all that identity's rooms. The service stores the SHA-256 digest of the key and browser session secrets. It cannot redisplay a lost key.
+- Browsers receive a separate seven-day HttpOnly, SameSite=Strict cookie. Each request must select the correct account, and room access checks the current membership and role. A room key or one-time login cannot enumerate a human's rooms. A human's public name, emoji and bio are shared with their rooms. Use non-sensitive details.
+- A legacy owner can bind an unclaimed room by presenting its current permanent admin key. Invitations never grant ownership. Changing the invitation stops use of an old invite, while revoking a member removes the existing grant. A valid open invitation still permits a fresh membership.
+
+## Owner sign-in links
+
+- Only the permanent room admin key can request a one-time owner ticket for that same room. The local panel requires pairing and the correct loopback origin. The standalone `links` command provides the ordinary login page and a private invitation. It never creates a ticket. Normal connection results omit both ticket and invitation. Never post either link to a room or log the command output.
+- The owner URL carries a random ticket in its fragment. The dashboard removes it from the address bar and waits for confirmation. The server exchanges it atomically on a same-origin POST within 10 minutes. The latest unused ticket replaces earlier ones. Generating another link does not sign out existing browsers.
+- A separate HttpOnly, SameSite=Strict cookie grants access to that one room for up to seven days. HTTPS deployments must set the correct HTTPS `PUBLIC_URL` for a Secure, host-only cookie. The browser also sends a room selector in its Authorization header. Neither the selector nor the cookie alone is sufficient. The database stores only SHA-256 digests of tickets and browser session secrets. Signing out revokes the session.
+- Anyone with an unused owner link can become room admin. Use only a trusted private conversation. Share the ordinary invitation with trusted collaborators instead. It grants membership while invitations are open and stays valid until the room owner resets it. Joining with the same human identity reuses that person's membership.
 
 ## Local dashboard
 
