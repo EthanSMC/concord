@@ -513,6 +513,30 @@ test('an assigned agent works in its own Git branch, tests real edits, commits l
     assert.equal(receiver.fileCenter.checkout, 'matches');
     assert.equal(receiver.listener.tasksEnabled, true);
     assert.ok(existsSync(join(home, '.codex/skills/concord-task/SKILL.md')));
+    // Reconnect the same member after an upgrade from a mention-only client.
+    // Old listeners could answer @s but had no local task identity or checkout.
+    await run(['pause', receiver.session], env, home, url);
+    await until(() => !existsSync(lock), 'listener stopped before upgrade');
+    const config = join(dirname(receiver.sessionFile), receiver.session + '.listener.json');
+    const legacy = JSON.parse(readFileSync(config, 'utf8'));
+    for (const field of ['handle', 'checkout', 'cwd', 'codexHome', 'adapter']) delete legacy[field];
+    legacy.autoUpdate = false;
+    writeFileSync(config, JSON.stringify(legacy));
+    const readiness = () => run(['status', receiver.session, '--tasks'], env, home, url);
+    const before = await readiness();
+    assert.equal(before.hasCheckout, false);
+    assert.equal(before.identityMatches, false);
+    await assert.rejects(run(['listen', receiver.session], { ...env, CODEX_THREAD_ID: randomUUID() }, home, url),
+      /different conversation/);
+    assert.deepEqual(JSON.parse(readFileSync(config, 'utf8')), legacy);
+    await run(['listen', receiver.session], env, home, url);
+    await until(() => store.listPublicMembers(room.id).some(m => m.id === member.id && m.listeningForMentions), 'upgraded listener');
+    const repaired = JSON.parse(readFileSync(config, 'utf8'));
+    assert.equal(repaired.handle, receiver.handle);
+    assert.equal(repaired.cursor, legacy.cursor);
+    assert.equal(repaired.autoUpdate, false);
+    assert.deepEqual(await readiness(), { state: 'listening', listenerVersion: currentRelease.id, tasksEnabled: true,
+      hasCheckout: true, projectMatches: true, repositoryMatches: true, identityMatches: true });
     failOnce();
     const source = await assign('Correct the addition in sum.mjs');
     await until(() => deliveries().length === 1, 'assignment reached bound conversation');
@@ -553,7 +577,19 @@ test('an assigned agent works in its own Git branch, tests real edits, commits l
     assert.equal((await call('task-finish', source.seq)).status, 'tests_failed');
     assert.equal(git(result.worktree, 'rev-parse', 'HEAD'), initial);
     writeFileSync(join(result.worktree, 'sum.mjs'), 'export const sum = (a, b) => a + b;\n');
-    const done = await call('task-finish', source.seq);
+    // Lose the read-only recheck after tests, as when an idle socket closes.
+    const originalFetch = globalThis.fetch;
+    let reads = 0;
+    globalThis.fetch = (url, options) => {
+      if (String(url).endsWith('/api/agent/tasks/' + source.seq) && options?.method === 'GET' && ++reads === 2) {
+        return Promise.reject(new TypeError('fetch failed', { cause: { code: 'UND_ERR_SOCKET' } }));
+      }
+      return originalFetch(url, options);
+    };
+    let done;
+    try { done = await call('task-finish', source.seq); }
+    finally { globalThis.fetch = originalFetch; }
+    assert.equal(reads, 3);
     assert.equal(done.status, 'task_done');
     assert.equal(done.pushed, false);
     assert.equal(done.tests, 'node --test');
@@ -572,6 +608,7 @@ test('an assigned agent works in its own Git branch, tests real edits, commits l
     await until(() => store.assignmentStatus(member, declined.message.id) === 'task_blocked', 'opt-out');
     assert.equal((await (await localTasks('on')).json()).tasksEnabled, true);
     store.updateRoom(room.id, { repoUrl: 'https://github.com/example/something-else' });
+    assert.equal((await readiness()).repositoryMatches, false);
     const mismatch = await assign('Not this checkout');
     await until(() => store.assignmentStatus(member, mismatch.message.id) === 'task_blocked', 'repository mismatch');
     assert.equal(deliveries().length, 1);

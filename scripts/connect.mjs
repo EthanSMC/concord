@@ -367,7 +367,7 @@ async function updateClient(dir, id, base, env, action) {
   if (binding?.enabled && board.currentMember.status !== 'offline' && (!running || legacy)) {
     if (legacy && listenerStatus(dir, id).state === 'working') throw new Error('Busy listener.');
     await startListener(dir, id, base, env, legacy ? {
-      adapter: binding.adapter || 'codex', threadId: binding.threadId, handle: binding.handle, cursor: binding.cursor,
+      adapter: binding.adapter || 'codex', threadId: binding.threadId, handle: board.currentMember.handle, cursor: binding.cursor,
     } : undefined);
   }
   // Give an idle listener time to acknowledge the handoff. A busy listener
@@ -500,20 +500,27 @@ export async function startListener(dir, id, base, env, initial) {
   // The joining conversation chooses the checkout. Neither the room nor the
   // local panel can pass in a path for the listener to execute against.
   let checkout = active?.checkout;
-  if (!checkout && initial && projectId() === basename(dir)) {
+  if ((!checkout || !existsSync(checkout)) && initial && projectId() === basename(dir)) {
     try {
       checkout = realpathSync(execFileSync('git', ['rev-parse', '--show-toplevel'],
         { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim());
     } catch { /* Conversation-only projects can still receive mentions. */ }
   }
-  if (active && initial && (active.checkout !== checkout || env.CONCORD_TASKS === '0' || env.CONCORD_AUTO_UPDATE === '0')) {
+  // Early mention-only listeners did not persist the handle or checkout.
+  // Repair only a verified reconnect to this same conversation and project.
+  // Neither a task payload nor a room message can supply these values.
+  const repair = active && initial && (active.checkout !== checkout ||
+    (!active.handle && !!initial.handle) || (!native && !active.codexHome));
+  if (active && initial && (repair || env.CONCORD_TASKS === '0' || env.CONCORD_AUTO_UPDATE === '0')) {
     active.checkout = checkout;
+    active.handle ||= initial.handle;
+    if (!native) active.codexHome ||= childEnv.CODEX_HOME;
     if (env.CONCORD_TASKS === '0') active.tasksEnabled = false;
     if (env.CONCORD_AUTO_UPDATE === '0') active.autoUpdate = false;
     replace(config, active);
   }
   const upgrading = active?.enabled && initial && isRunning(lock) &&
-    ((maybeRead(lock)?.client !== client && maybeRead(lock)?.version !== clientVersion) ||
+    (repair || (maybeRead(lock)?.client !== client && maybeRead(lock)?.version !== clientVersion) ||
       (native && listenerStatus(dir, id).lastFailed));
   if (!upgrading && active?.enabled && isRunning(lock)) return listenerStatus(dir, id);
   if (native ? !supportsNative(adapter, childEnv, cwd) : !hasQueue(childEnv)) {
@@ -1388,7 +1395,13 @@ async function processTask(action, ref, reason, origin, home, base, file) {
     checkTree();
     const live = active();
     if (live.tasksEnabled === false) return block('disabled');
-    const latest = await call();
+    // A long synchronous test run can outlive the HTTP keep-alive socket.
+    // Retry only the read, never the edits, tests or commit.
+    const latest = await call().catch(error => {
+      if (!['ECONNRESET', 'EPIPE', 'UND_ERR_SOCKET'].includes(error.cause?.code)) throw error;
+      return call();
+    });
+    if (active().tasksEnabled === false) return block('disabled');
     if (!validCheckout(dir, live, latest) || !ownsFiles(latest)) return block('review');
     if (gitAt(root, 'rev-parse', 'HEAD') !== item.baseHead || gitAt(root, 'write-tree') !== tree ||
         changedFiles(root).some(f => !files.includes(f))) throw new Error('Files changed during testing.');
@@ -1976,6 +1989,20 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
   if (!sessionId.test(id)) throw new Error('Expected a local session ID from connect.');
   const { accessKey, roomId, joinedSeq } = read(join(dir, id + '.json'));
   if (action === 'links') return privateLinks(dir, id, base, env);
+  if (action === 'status' && rest[0] === '--tasks') {
+    const board = await api('/api/board', accessKey);
+    if (board.room.id !== roomId || board.currentMember?.id !== id) throw new Error('Session mismatch.');
+    const info = listenerStatus(dir, id);
+    const binding = maybeRead(filesFor(dir, id).config);
+    const origin = binding?.checkout && localRepository(binding.checkout);
+    const repo = githubRepoUrl(board.room.repoUrl);
+    // Report comparisons only. Do not print paths, remotes or conversation metadata.
+    return { state: info.state, listenerVersion: info.version, tasksEnabled: info.tasksEnabled === true,
+      hasCheckout: !!binding?.checkout,
+      projectMatches: !!origin && projectId(binding.checkout) === basename(dir),
+      repositoryMatches: !!repo && !!origin && origin.toLowerCase() === repo.toLowerCase(),
+      identityMatches: binding?.base === base && binding.roomId === roomId && binding.handle === board.currentMember.handle };
+  }
   if (action === 'status') return listenerStatus(dir, id);
   if (action === 'upd' || action === 'update') return updateClient(dir, id, base, env, 'update');
   if (action === 'pause') return pauseListener(dir, id);
