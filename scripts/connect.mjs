@@ -2076,15 +2076,25 @@ async function githubProjectConfig(ctx) {
 }
 
 function independentConfig(ctx, file) {
-  const root = gitRoot(ctx.cwd);
-  checkAccess(isAbsolute(file) && root, 'invalid_project_config');
-  const source = realpathSync(file);
+  const checkout = gitRoot(ctx.cwd);
+  checkAccess(isAbsolute(file) && checkout, 'invalid_project_config');
+  // Git and the caller can use different Windows spellings for the same
+  // directory (for example RUNNER~1). Resolve both through the OS and
+  // compare directory identities as well as paths before trusting the file.
+  const root = realpathSync.native(checkout);
+  const source = realpathSync.native(file);
   const fromRoot = relative(root, source);
   const stat = lstatSync(file);
-  checkAccess((isAbsolute(fromRoot) || fromRoot.startsWith('..' + sep)) && stat.isFile() &&
+  checkAccess((isAbsolute(fromRoot) || fromRoot.startsWith('..' + sep)) && stat.isFile() && stat.nlink === 1 &&
     (process.platform === 'win32' || (stat.uid === process.getuid() && !(stat.mode & 0o022))),
     'invalid_project_config');
-  return readAccess(file, false);
+  const project = lstatSync(root, { bigint: true });
+  for (let parent = dirname(source); ; parent = dirname(parent)) {
+    const dir = lstatSync(parent, { bigint: true });
+    checkAccess(dir.dev !== project.dev || dir.ino !== project.ino, 'invalid_project_config');
+    if (dirname(parent) === parent) break;
+  }
+  return readAccess(source, false);
 }
 
 function cloudIntent(ctx, route, at) {

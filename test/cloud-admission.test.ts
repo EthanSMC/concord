@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, rmSync, symlinkSync } from 'node:fs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { join } from 'node:path';
@@ -352,6 +352,24 @@ test('normal connect uses the default branch and fails closed on a missing, malf
     rmSync(marker);
     assert.equal((await connect()).memberId, joined.memberId);
   } finally { process.chdir(cwd); }
+});
+
+test('an independent configuration must stay outside the checkout across directory aliases and hard links', async t => {
+  const { root, fresh, setup, save, queue, command } = await cloud(t);
+  const { config } = await setup();
+  const inside = join(fresh.cwd, 'untrusted.json');
+  save(inside, config);
+  const directoryAlias = join(root, 'checkout-alias');
+  symlinkSync(fresh.cwd, directoryAlias, process.platform === 'win32' ? 'junction' : 'dir');
+  const link = join(root, 'linked-config.json');
+  linkSync(inside, link);
+  for (const path of [inside, join(directoryAlias, 'untrusted.json'), link]) {
+    const response = await command(fresh, ['discover', 'codex', '--config', path, '--wait', '0']);
+    assert.equal(response.state, 'invalid_project_config');
+  }
+  assert.deepEqual((await queue()).requests, []);
+  const trusted = await command(fresh, ['discover', 'codex', '--config', join(root, 'trusted.json'), '--wait', '0']);
+  assert.equal(trusted.state, 'pending');
 });
 
 test('abandoned applications expire without granting access, and cleanup preserves decisions and admitted peers', async t => {
