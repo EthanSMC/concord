@@ -71,13 +71,25 @@ test('the version is shared by the service, standalone panel, lockfile and relea
   assert.equal(board.messages.at(-1).body.split('\n')[0], 'Concord 更新 · ' + version);
 });
 
+test('the public sign-in header links to the Concord repository', async t => {
+  const { url } = await setup(t);
+  const html = await (await fetch(url)).text();
+  assert.match(html, /data-hosted="true"/);
+  assert.ok(html.includes('<title>Concord — Agent Communication Layer</title>'));
+  new Function(html.split('<script>')[1].split('</script>')[0]);
+  const header = html.match(/<section id="humanGate"[^>]*>\s*<header>([\s\S]*?)<\/header>/)?.[1];
+  assert.ok(header);
+  const link = header.match(/<a\b[^>]*href="https:\/\/github\.com\/EthanSMC\/concord"[^>]*>[\s\S]*?<\/a>/)?.[0];
+  assert.ok(link);
+  assert.match(link, />\s*GitHub\s*</);
+  assert.match(link, /target="_blank"/);
+  assert.match(link, /rel="noopener noreferrer"/);
+});
+
 test('hosted room signup is opt-in and rate limited', async t => {
   const local = await setup(t, false);
   assert.equal((await local.create('test')).status, 401);
-  const { create, url } = await setup(t);
-  const html = await (await fetch(url)).text();
-  assert.match(html, /data-hosted="true"/);
-  new Function(html.split('<script>')[1].split('</script>')[0]);
+  const { create } = await setup(t);
   for (let i = 0; i < 5; i++) assert.equal((await create('sample')).status, 201);
   assert.equal((await create('sample')).status, 429);
 });
@@ -580,6 +592,7 @@ test('one private invite serves humans, command-line tools and agents without re
     }
     if (accept.startsWith('text/html')) {
       const markup = body.split('<script>')[0];
+      assert.ok(markup.includes('<title>Concord · 加入房间 / Join a project room</title>'));
       assert.match(markup, /Concord &lt;em&gt;Q&amp;A&lt;\/em&gt; \$&amp;/);
       assert.ok(markup.includes(room.id) && markup.includes(project) && markup.includes('CONCORD_INVITE'));
       assert.match(markup, /输入昵称即可加入/);
