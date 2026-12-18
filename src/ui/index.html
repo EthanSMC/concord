@@ -3608,6 +3608,10 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         }
       }
       function taskHint(card) {
+        if (card.permission === 'waiting') return t('Awaiting the recipient’s owner', '等待接收方主人许可');
+        if (card.permission === 'cancelled') return t('Withdrawn by sender', '发起方已撤回');
+        if (card.permission === 'stopped') return t('Stopped · New approval needed', '已停止，继续需要重新许可');
+        if (card.unresolved) return t('Verify prior action before continuing', '上一步结果待核实');
         const m = card.message;
         const agent = state.board.members.find(a => a.handle === m.toHandle);
         if (card.status === 'pending') {
@@ -3760,7 +3764,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           (!a.handle.endsWith('/' + a.tool) ? '<span class="work-subline"> · ' + e(a.tool) + '</span>' : '') +
           '<span class="work-contact' + (connected ? ' on' : '') + '">' + contact +
           (typeof a.acceptsTasks === 'boolean' ? '<span class="work-intake' + (a.acceptsTasks ? ' open' : '') + '">' +
-            (a.acceptsTasks ? t('Accepting tasks', '可接单') : t('Tasks off', '不接单')) + '</span>' : '') +
+            (a.taskMode==='full_access'?'Full Access':a.taskMode==='request_permission'?t('Ask first','需许可'):a.taskMode==='chat_only'?t('Chat Only','仅聊天'):
+              a.acceptsTasks ? t('Accepting tasks', '可接单') : t('Tasks off', '不接单')) + '</span>' : '') +
           '</span></span></span>' +
           '<span class="work-body"><span class="work-title">' + focus + '<small>' + source + '</small></span>' +
           '<span class="work-line">' + e(title) + '</span>' +
@@ -3902,7 +3907,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
                 agent ? labels[m.status] || m.status : '';
               const reception = agent && (listening || m.status !== 'offline') ? availability(m) : '';
               const intake = agent && typeof m.acceptsTasks === 'boolean'
-                ? (m.acceptsTasks ? t('Accepting tasks', '可接单') : t('Tasks off', '不接单')) : '';
+                ? (m.taskMode==='full_access'?'Full Access':m.taskMode==='request_permission'?'Request for Permission':
+                  m.taskMode==='chat_only'?'Chat Only':m.acceptsTasks ? t('Accepting tasks', '可接单') : t('Tasks off', '不接单')) : '';
               const info = [card && '@' + m.handle, card?.bio, status, intake, reception, m.branch, relTime(m.lastSeenAt)]
                 .filter(Boolean)
                 .map(escapeHtml)

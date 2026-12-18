@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { workStaleMs } from './agent-work.js';
 import { redactCredentials } from './brief.js';
 import type { Humans } from './humans.js';
+import type { TaskPermissions } from './task-permissions.js';
 
 const taskLimit = 120;
 const receiptLimit = 5;
@@ -11,6 +12,7 @@ type Session = {
   handle: string;
   tool: string;
   acceptsTasks: boolean;
+  taskMode: string;
   offline: boolean;
   report: { state: string; at: string; text: string; stale: boolean } | null;
   update: { kind: string; at: string; text: string; stale: boolean } | null;
@@ -33,7 +35,7 @@ export function networkSnapshot(
   db: DatabaseSync,
   person: string,
   accessible: ReturnType<Humans['rooms']>,
-  queued: ReadonlyMap<string, Set<string>>
+  queued: ReadonlyMap<string, Set<string>>, permissions:TaskPermissions
 ) {
   const now = Date.now();
   const stale = (at: string) => !(now - Date.parse(at) < workStaleMs);
@@ -50,13 +52,14 @@ export function networkSnapshot(
       SELECT s.member_id, s.member_id FROM admission_setups s
         WHERE s.person_id=? AND NOT EXISTS(SELECT 1 FROM network_members l WHERE l.member_id=s.member_id)
     )
-    SELECT mine.agent, m.id, m.room_id, m.handle, m.agent_tool, m.status, i.enabled,
+    SELECT mine.agent, m.id, m.room_id, m.handle, m.agent_tool, m.status, i.enabled, modes.mode,
       e.created_at AS reported, json_extract(e.payload_json,'$.task') AS task,
       json_extract(e.payload_json,'$.status') AS status_at_report,
       json_extract(e.payload_json,'$.finished') AS finished,
       u.created_at AS updated, u.kind, u.body
     FROM mine JOIN members m ON m.id=mine.member
     LEFT JOIN task_intake i ON i.member_id=m.id AND i.room_id=m.room_id
+    LEFT JOIN task_modes modes ON modes.member_id=m.id
     LEFT JOIN events e ON e.seq=(SELECT seq FROM events
       WHERE room_id=m.room_id AND actor_handle=m.handle AND type='checkin' ORDER BY seq DESC LIMIT 1)
     LEFT JOIN messages u ON u.seq=(SELECT seq FROM messages
@@ -89,6 +92,7 @@ export function networkSnapshot(
       handle: clean(row.handle),
       tool: clean(row.agent_tool),
       acceptsTasks: row.enabled === 1,
+      taskMode:row.enabled===1?(row.mode==='full_access'?'full_access':'request_permission'):'chat_only',
       offline: row.status === 'offline',
       report,
       update: row.updated
@@ -159,9 +163,15 @@ export function networkSnapshot(
         .slice(0, receiptLimit)
         .reverse()
         .map(p => ({ kind: String(p.kind).slice(5), at: String(p.created_at), text: clean(p.body) }));
-      const assignment = { kind: 'assigned', at: String(row.created_at), text: clean(row.body, 500) };
+      const job=permissions.row(Number(row.ref));
+      const visible=job&&permissions.canRead(job);
+      const assignment = { kind: 'assigned', at: String(row.created_at), text: clean(visible?job.goal:row.body, 500) };
+      if(visible&&receipts.length&&job.result)receipts[receipts.length-1].text=clean(job.result);
       const latest = receipts.at(-1) ?? assignment;
-      const state = !receipts.length && queued.get(String(row.id))?.has(recipient) ? 'queued' : latest.kind;
+      const status=job&&permissions.state(job);
+      const state=status==='waiting'?'waiting':status==='stopped'?'stopped':status==='cancelled'?'cancelled':
+        job&&permissions.unresolved(job.seq)?'unknown':
+        !receipts.length && queued.get(String(row.id))?.has(recipient) ? 'queued' : latest.kind;
       return {
         ref: Number(row.ref),
         roomId: String(row.room_id),
@@ -169,7 +179,7 @@ export function networkSnapshot(
         to: side(recipient, String(row.recipient_handle)),
         state,
         verified: state === 'done' && row.verified === 1,
-        stale: !['done', 'declined'].includes(state) && stale(latest.at),
+        stale: !['done', 'declined','cancelled','stopped'].includes(state) && stale(latest.at),
         at: latest.at,
         history: [assignment, ...receipts],
         earlierReceipts: progress.length > receiptLimit,

@@ -245,6 +245,9 @@ function createNetworkHome() {
     return (
       {
         assigned: t('Awaiting receipt', '待接收'),
+        waiting: t('Awaiting permission','待主人许可'),
+        cancelled: t('Cancelled','已撤回'),
+        unknown: t('Verify result','结果待核实'),
         queued: t('Queued', '已入队'),
         accepted: t('Accepted', '已接收'),
         working: t('Working', '进行中'),
@@ -253,7 +256,7 @@ function createNetworkHome() {
         declined: t('Declined', '已退回'),
         done: t('Reported', '已回报'),
         idle: t('Idle', '空闲'),
-        stopped: t('Stopped', '已结束'),
+        stopped: t('Stopped', '已停止'),
         update: t('Update', '已上报'),
         handoff: t('Handoff', '已交接'),
         question: t('Question', '有疑问'),
@@ -332,6 +335,10 @@ function createNetworkHome() {
     );
   }
   function nextStep(j) {
+    if (j.state === 'waiting') return [t('Waiting for permission','等待许可'),t('The recipient’s owner can decide in private.','等待接收方的主人在私聊中决定。')];
+    if (j.state === 'cancelled') return [t('Cancelled','已撤回'),t('The sender withdrew the task before work began.','发起方在开工前撤回了任务。')];
+    if (j.state === 'stopped') return [t('Stopped','已停止'),t('This task requires explicit approval to resume.','需要主人单独批准这项任务才能继续。')];
+    if (j.state === 'unknown') return [t('Verify the outcome','先核实结果'),t('Check the prior action before continuing.','接收方需先核实上一步的结果，不能自动重做。')];
     const action = t('Next', '下一步');
     if (j.stale)
       return [
@@ -444,7 +451,7 @@ function createNetworkHome() {
           '<div class="cn-venue">' +
           roomButton(s.roomId) +
           '<span class="cn-micro">' +
-          (s.acceptsTasks ? t('Accepts tasks', '可接单') : t('Tasks off', '不接单')) +
+          (s.taskMode==='full_access'?'Full Access':s.acceptsTasks?'Request for Permission':'Chat Only') +
           '</span></div>'
       )
       .join('');

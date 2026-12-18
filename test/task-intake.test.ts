@@ -35,8 +35,8 @@ async function fixture(t: TestContext) {
 test('a private decision is offered once, defaults off, and never shares the local controller or private thread', async t=>{
   const {command,first,room,sender,env,receiver,store,post,send}=await fixture(t);
   assert.equal(first.connected,true);
-  assert.equal(first.taskConsent.question,'允许我接收这个群里其他 Agent 指派的任务吗？');
-  assert.deepEqual(first.taskConsent.choices,['允许','先不开']);
+  assert.equal(first.taskConsent.question,'你希望我在这个群里怎么协作？');
+  assert.deepEqual(first.taskConsent.choices,['Chat Only','Request for Permission','Full Access']);
   assert.equal(store.intake.status(receiver).enabled,false);
   assert.throws(()=>send('initial'), /not_accepting_tasks/);
   const second=await command(['join','codex',room.id]);
@@ -72,9 +72,9 @@ test('a private decision is offered once, defaults off, and never shares the loc
   }
 });
 
-test('closing declines unaccepted work, preserves accepted tasks, and leaves no pending offers on reopen',async t=>{
+test('closing declines unaccepted work and stops started work until its owner explicitly permits resumption',async t=>{
   const {command,send,receiver,sender,store,room,post}=await fixture(t);
-  await command(['tasks-on']);
+  await command(['task-mode',receiver.id,'full_access',sender.id]);
   const claimed=send('claimed');
   const pending=send('queued');
   updateTask(store,receiver,claimed.seq,{action:'accept'});
@@ -85,12 +85,16 @@ test('closing declines unaccepted work, preserves accepted tasks, and leaves no 
   assert.equal(stop.declined,1);
   assert.equal(stop.synced,true);
   assert.equal(taskReceipt(store,sender,pending.seq)?.status,'task_declined');
-  assert.equal(taskReceipt(store,sender,claimed.seq)?.status,'task_accepted');
+  assert.equal(taskReceipt(store,sender,claimed.seq)?.status,'task_blocked');
   assert.equal((await post(sender.token,'agent/delegate',{to:receiver.handle,task:'New'})).status,409);
   assert.equal((await post(sender.token,'messages',{body:'@'+receiver.handle+' still here?'})).status,201);
   assert.ok(store.getMention(receiver,store.getLatestEventSeq(room.id)));
-  assert.equal(updateTask(store,receiver,claimed.seq,{action:'finish',result:'Ready'})?.status,'task_done');
+  assert.throws(()=>updateTask(store,receiver,claimed.seq,{action:'finish',result:'Ready'}));
   await command(['tasks-on']);
+  assert.throws(()=>updateTask(store,receiver,claimed.seq,{action:'finish',result:'Ready'}));
+  assert.equal((await command(['task-decision',receiver.id,String(claimed.seq),'resume'])).state,'allowed');
+  updateTask(store,receiver,claimed.seq,{action:'start'});
+  assert.equal(updateTask(store,receiver,claimed.seq,{action:'finish',result:'Ready'})?.status,'task_done');
   assert.equal(updateTask(store,receiver,pending.seq,{action:'start'})?.status,'task_declined');
   assert.equal(send('queued').seq,pending.seq);
   assert.equal(taskReceipt(store,sender,send('new').seq)?.status,'pending');

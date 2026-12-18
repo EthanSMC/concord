@@ -1,3 +1,4 @@
+import { controller } from './task-policy-fixture.js';
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -13,7 +14,8 @@ function fixture(t: TestContext) {
   const room = store.createRoom('Example', 'https://github.com/test/project');
   const agent = (owner: string, roomId = room.id) => store.createMember(roomId, { owner, agentTool: 'codex' });
   const a = agent('sender'), b = agent('receiver'), outside = agent('receiver', store.createRoom('Elsewhere').id);
-  for (const m of [a,b]) store.intake.set(m, { roomId:room.id, memberId:m.id, enabled:true, ownerConfirmed:true, revision:0 });
+  controller(store,b).mode('full_access',[a]);
+  controller(store,a).mode('full_access',[b]);
   const human = store.createMember(room.id, { owner: 'Person', agentTool: 'human' });
   const assign = (task: string, files?: string[]) => assignTask(store, a, { task, files, to: b.handle });
   const decide = (title: string, decision: string, supersedesId?: string) => store.recordDecision(room.id, {

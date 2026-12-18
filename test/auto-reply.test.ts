@@ -768,12 +768,12 @@ test('formal tasks deliver once without changing a checkout, reserving files or 
   const member = store.getMemberById(receiver.session)!;
   const lock = join(dirname(receiver.sessionFile), receiver.session + '.pid');
   const call = (action: string, seq: number, vars = env) => run([action, String(seq)], vars, home, url);
-  const localTasks = (state: string) => run(['tasks-' + state,receiver.session],env,home,url);
+  const localTasks = (state: string) => run(state==='on'?['task-mode',receiver.session,'full_access',sender.session]:['tasks-off',receiver.session],env,home,url);
   try {
     await until(() => store.listPublicMembers(room.id).some(m => m.listeningForMentions), 'receiver ready');
     assert.equal(receiver.fileCenter.checkout, 'matches');
     assert.equal(receiver.listener.tasksEnabled, false);
-    assert.ok(receiver.taskConsent.question.includes('接收'));
+    assert.ok(receiver.taskConsent.choices.includes('Full Access'));
     assert.equal((await localTasks('on')).tasksEnabled, true);
     assert.ok(existsSync(join(home, '.codex/skills/concord-task/SKILL.md')));
     // Reconnect the same member after an upgrade from a mention-only client.

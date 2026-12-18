@@ -1,3 +1,4 @@
+import { controller } from './task-policy-fixture.js';
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -11,7 +12,7 @@ function fixture(t: TestContext) {
   const room = store.createRoom('Project', 'https://github.com/example/project');
   const sender = store.createMember(room.id, { owner: 'Alex', agentTool: 'codex' });
   const receiver = store.createMember(room.id, { owner: 'Li', agentTool: 'codex' });
-  store.intake.set(receiver, { roomId: room.id, memberId: receiver.id, enabled:true, ownerConfirmed:true, revision:0 });
+  controller(store,receiver).mode('full_access',[sender]);
   const human = store.createMember(room.id, { owner: 'Sam', agentTool: 'human' });
   const other = store.createMember(store.createRoom('Other').id, { owner: 'Li', agentTool: 'codex' });
   const spec = { to: receiver.handle, task: 'Test the input field', files: ['ui/chat.ts'] };

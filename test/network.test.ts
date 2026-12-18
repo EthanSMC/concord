@@ -235,7 +235,7 @@ test('immutable assignments and actual replies drive the network, ordinary room 
     receiver = store.getMemberById(b.session)!;
   const outsider = store.createMember(r.id, { owner: 'same', agentTool: 'codex' });
   await command(r, thread, ['tasks-on', a.session]);
-  await command(r, receiverThread, ['tasks-on', b.session], root);
+  await command(r, receiverThread, ['task-mode', b.session,'full_access',a.session], root);
   store.checkin(sender, { status: 'reviewing', task: 'Inspect ' + key });
   store.postMessage(r.id, {
     fromMemberId: sender.id,
@@ -401,7 +401,7 @@ test('bounded recent tasks include older work with new receipts and exclude unre
   const peer = store.createMember(r.id, { owner: 'peer', agentTool: 'codex' });
   const x = store.createMember(r.id, { owner: 'X', agentTool: 'codex' });
   store.intake.set(x, { roomId: r.id, memberId: x.id, enabled: true, revision: 0, ownerConfirmed: true });
-  await command(r, thread, ['tasks-on', session]);
+  await command(r, thread, ['task-mode', session,'full_access',peer.id]);
   const first = assignTask(store, peer, { to: target.handle, task: 'Long-running' });
   for (let i = 0; i < 125; i++) assignTask(store, peer, { to: target.handle, task: 'Item ' + i });
   assignTask(store, peer, { to: x.handle, task: 'Should never appear' });
@@ -419,7 +419,7 @@ test('REST and MCP work share the same network receipts without making it an Age
   const sender = await command(r, randomUUID());
   const thread = randomUUID();
   const receiver = await command(r, thread);
-  await command(r, thread, ['tasks-on', receiver.session]);
+  await command(r, thread, ['task-mode', receiver.session,'full_access',sender.session]);
   const token = (member: string) => store.getMemberById(member)!.token;
   const client = new Client({ name: 'network-test', version: '1' });
   try {

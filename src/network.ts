@@ -383,7 +383,7 @@ export class AgentNetwork {
   snapshot(person: string) {
     this.db.exec('BEGIN');
     try {
-      const result = networkSnapshot(this.db, person, this.store.humans.rooms(person), this.queued);
+      const result = networkSnapshot(this.db, person, this.store.humans.rooms(person), this.queued,this.store.permissions);
       this.db.exec('COMMIT');
       return result;
     } catch (error) {

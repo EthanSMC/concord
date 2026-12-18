@@ -43,6 +43,7 @@ export interface Member {
 
 export type PublicMember = Omit<Member, 'token'> & {
   listening?: boolean; listeningForMentions?: boolean; acceptsTasks?: boolean;
+  taskMode?: 'chat_only' | 'request_permission' | 'full_access';
 };
 
 export interface Claim {

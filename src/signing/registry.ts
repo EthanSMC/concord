@@ -274,7 +274,7 @@ export class Delegations {
       return { seq: prior.seq, reused: true, state: prior.state };
     }
     this.active(row);
-    this.store.intake.requireOpen(row.room, row.receiver);
+    this.store.intake.requireOpen(row.room, row.receiver, row.sender);
     checkWindow(j);
     const count = this.db.prepare(`SELECT COUNT(*) AS n FROM signing_tasks
       WHERE delegation=? AND state IN ('queued','claimed')`).get(j.id);
@@ -351,7 +351,7 @@ export class Delegations {
       // This transaction orders the final online check against revocation.
       // A lost response is not permission to sign a second time.
       this.active(row);
-      this.store.intake.requireOpen(row.room, row.receiver);
+      this.store.intake.requireOpen(row.room, row.receiver, row.sender);
       checkWindow(job.data);
       requireValid(Math.abs(Date.now() - d.at) <= clockSkew && task.state === 'queued', 'claim_denied', 409);
       this.db.prepare("UPDATE signing_tasks SET state='claimed',claim=? WHERE seq=?")

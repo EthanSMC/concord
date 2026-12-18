@@ -62,7 +62,7 @@ test('one explicit create-project creates an identity, a binding and a bounded s
   const { humanKey } = await account();
   const first = await owner();
   assert.equal(first.state, 'connected', first.reason || first.state);
-  assert.deepEqual(first.taskConsent.choices, ['允许', '先不开']);
+  assert.deepEqual(first.taskConsent.choices, ['Chat Only','Request for Permission','Full Access']);
   assert.equal(first.binding.delegation, 'created');
   assert.equal(first.binding.historyMax, 'none');
   assert.ok(first.binding.expiresInSeconds <= 86400 && first.binding.expiresInSeconds > 86300);

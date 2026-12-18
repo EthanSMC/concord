@@ -7,7 +7,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { hostedLimiter, InputError } from './hosted.js';
 import { inviteGuide, inviteHtml, inviteText } from './invite.js';
 import { publicRepoUrl } from './repository.js';
-import { assignTask, assignedTask, taskReceipt, updateTask } from './assignments.js';
+import { submitTask, assignedTask, taskReceipt, updateTask } from './assignments.js';
 import { currentRelease } from './release.js';
 import type { IssuePublisher } from './proposals.js';
 import { createConcordMcpServer, type McpAuthContext } from './mcp.js';
@@ -543,6 +543,12 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         }
         const id = session?.id ?? people.resolve(bearer);
         if (!id) return sendJson(res, 401, { error: 'Sign in with a human key.' });
+        if (post && pathname === '/api/human/owner-claim') {
+          if (session && (origin !== expectedOrigin || req.headers['content-type']?.split(';')[0].trim() !== 'application/json')) {
+            return sendJson(res, 403, {error:'human_session_required'});
+          }
+          return sendJson(res, 200, store.ownerClaims.human(id,data));
+        }
         if (req.method === 'GET' && pathname === '/api/human/network') {
           return sendJson(res, 200, store.network.snapshot(id));
         }
@@ -643,6 +649,13 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         if (auth.human && pathname.startsWith('/api/agent/')) {
           return sendJson(res, 403, { error: 'Agent session required.' });
         }
+        if (store.hosted && req.method === 'POST' && pathname === '/api/room/owner-claim') {
+          const bearer = extractBearer(req);
+          if (auth.role !== 'admin' || auth.human || auth.browserSession || !bearer || bearer !== auth.room.adminToken) {
+            return sendJson(res, 403, {error:'original_owner_required'});
+          }
+          return sendJson(res, 200, store.ownerClaims.owner(bearer,await readJsonBody(req,2048)));
+        }
         // Management rights do not include speaking or assigning as an agent.
         const writer = auth.role === 'member' && !auth.human && auth.member.agentTool !== 'human'
           ? auth.member : null;
@@ -653,10 +666,14 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           return sendJson(res, 200, pathname === '/api/agent/network-link' ? store.network.offer(writer, expectedOrigin, input)
             : store.network.restore(writer, expectedOrigin, input, pathname.endsWith('-recovery')));
         }
+        if (pathname==='/api/agent/task-decision' && req.method==='POST') {
+          if(!writer || !extractBearer(req))return sendJson(res,403,{error:'full_agent_required'});
+          return sendJson(res,200,store.permissions.decide(writer,await readJsonBody(req,4096)));
+        }
         if (pathname === '/api/agent/task-intake' && (req.method === 'GET' || req.method === 'POST')) {
           if (!writer || !extractBearer(req)) return sendJson(res, 403, { error: 'full_agent_required' });
           return sendJson(res, 200, req.method === 'GET' ? store.intake.status(writer)
-            : store.intake.set(writer, await readJsonBody(req, 2048)));
+            : store.intake.set(writer, await readJsonBody(req, 8192)));
         }
         if (pathname === '/api/agent/delegations' && req.method === 'POST') {
           if (!writer || !extractBearer(req)) return sendJson(res, 403, { error: 'full_agent_required' });
@@ -747,6 +764,16 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           return;
         }
 
+        if(req.method==='GET' && pathname==='/api/agent/observe'){
+          if(!writer || !extractBearer(req))return sendJson(res,403,{error:'full_agent_required'});
+          const value=(name:string)=>{
+            const s=reqUrl.searchParams.get(name);
+            if(s===null)return;
+            if(!/^\d+$/.test(s))throw new InputError('Invalid observation cursor.');
+            return Number(s);
+          };
+          return sendJson(res,200,store.observe(writer,value('after'),value('task')));
+        }
         if (req.method === 'GET' && pathname === '/api/tasks') {
           const before = reqUrl.searchParams.get('before');
           if (before !== null && (!/^[1-9]\d*$/.test(before) || !Number.isSafeInteger(Number(before)))) {
@@ -760,8 +787,8 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         // The two participants can check status. Only the verified recipient may issue a receipt.
         if (req.method === 'POST' && (pathname === '/api/tasks' || pathname === '/api/agent/assign' || pathname === '/api/agent/delegate')) {
           if (!writer) return sendJson(res, 403, { error: 'A full agent session is required.' });
-          const body = (await readJsonBody(req) ?? {}) as Parameters<typeof assignTask>[2];
-          sendJson(res, 201, assignTask(store, writer, body));
+          const body = (await readJsonBody(req) ?? {}) as Parameters<typeof submitTask>[2];
+          sendJson(res, 201, submitTask(store, writer, body));
           return;
         }
 
@@ -936,6 +963,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             mentionsOnly,
             includeAssignments: reqUrl.searchParams.get('include_assignments') === 'true',
             includeReceipts: reqUrl.searchParams.get('task_protocol') === 'receipt-v1',
+            includeTaskPermissions:reqUrl.searchParams.get('include_task_permissions')==='true',
             includeTextAssignments: reqUrl.searchParams.get('include_text_assignments') === 'true',
             includeOwnResponses: reqUrl.searchParams.get('include_own_responses') === 'true',
             signal: controller.signal,
