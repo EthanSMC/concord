@@ -582,8 +582,10 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         beforeMessageSeq: before_message_seq,
         decisionLimit: include_decisions ?? 15,
       })!;
+      const ids = resolved.member.agentTool === 'human' ? [] : store.boardMentions(resolved.member, snap.messages);
+      const hint = ids.length ? 'For authorized answers use channel_post with body and respond_to. Select only resolved IDs from one sender. Addressed IDs without a linked answer: ' + ids.join(', ') + '\n' : '';
       return {
-        content: [{ type: 'text', text: noticeFor(resolved.member) + formatBoardText(snap, selfHandle) }],
+        content: [{ type: 'text', text: noticeFor(resolved.member) + hint + formatBoardText(snap, selfHandle) }],
       };
     }
   );
@@ -769,6 +771,8 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
           .string()
           .optional()
           .describe('Target handle (e.g. "friend/dsh") or "all" (default "all")'),
+        respond_to: z.array(z.string()).min(1).max(50).optional().describe(
+          'For an answer from the board, supply only body and the original message IDs you resolved from one sender. This sends once and clears just those reminders.'),
         reply_to: z.string().optional().describe('Original room message ID. Set it when answering a mention to clear your pending reminder.'),
         related_scopes: z
           .array(z.string())
@@ -777,12 +781,19 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         access_key: accessKeyField,
       },
     },
-    async ({ body, kind, to, reply_to, related_scopes, access_key }) => {
+    async ({ body, kind, to, reply_to, respond_to, related_scopes, access_key }) => {
       const resolved = resolveWriter(access_key);
       if (!resolved.ok) {
         return { isError: true, content: [{ type: 'text', text: resolved.error }] };
       }
       const member = resolved.member;
+
+      if (respond_to) {
+        if (to !== undefined || reply_to !== undefined || kind !== undefined || related_scopes !== undefined) {
+          throw new InputError('Use respond_to with just the answer body.');
+        }
+        return { content: [{ type: 'text', text: JSON.stringify(store.respond(member, respond_to, body)) }] };
+      }
 
       const msg = store.postMessage(member.roomId, {
         fromMemberId: member.id,

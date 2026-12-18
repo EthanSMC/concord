@@ -928,6 +928,13 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           return;
         }
 
+        if (req.method === 'POST' && pathname === '/api/agent/responses') {
+          if (!writer) return sendJson(res, 403, { error: 'full_agent_required' });
+          const input = await readJsonBody(req) as { messageIds?: unknown; body?: unknown };
+          const result = store.respond(writer, input?.messageIds, input?.body);
+          return sendJson(res, result.duplicate ? 200 : 201, result);
+        }
+
         // Address the original event by sequence, even after it scrolls off the board.
         const mention = pathname.match(/^\/api\/agent\/mentions\/([1-9]\d*)(\/reply|\/queued)?$/);
         if (mention && req.method === (mention[2] ? 'POST' : 'GET')) {
@@ -1057,6 +1064,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             listenerNotice: auth.role === 'member' ? store.listenerNotice(auth.member) : undefined,
             defaultPublicUrl,
             ...snap,
+            ...(writer && reqUrl.searchParams.get('mentions') === 'true' && { mentionIds: store.boardMentions(writer, snap.messages) }),
             // The human room picker passes its initial /board response
             // straight to the dashboard, before the SSE stream has events.
             ...((view === 'dashboard' || (auth.human && view === null)) && {

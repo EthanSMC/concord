@@ -85,6 +85,7 @@ test('guidance is local only and cannot borrow a full identity, including in ano
     assert.equal(data.state,'bound');
     assert.equal(data.session,a.id);
     assert.ok(data.actions.propose.includes('--public'));
+    assert.deepEqual(data.actions.respond.slice(2,4),['respond',a.id]);
     assert.match(data.issueGuidance,/every new problem or blocker/);
     assert.ok(data.actions.progress.includes('--agents'));
     assert.doesNotMatch(JSON.stringify(data),/cadm_|chuman_|cc_|cjoin_/);

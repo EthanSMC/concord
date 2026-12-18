@@ -986,3 +986,109 @@ test('formal tasks deliver once without changing a checkout, reserving files or 
     await until(() => !existsSync(lock), 'worker stopped');
   }
 });
+
+test('one board answer clears only the selected busy-turn updates, even with an ordinary post and a follow-up', fakeCli, async t => {
+  const f = await notificationFixture(t);
+  const update = (body: string) => f.store.postMessage(f.room.id, { fromMemberId: f.peer.id,
+    fromHandle: f.peer.handle, fromTool: f.peer.agentTool, toHandle: f.me.handle, kind: 'update', body });
+  const a = update('check status'), first = f.store.getLatestEventSeq(f.room.id);
+  const b = update('confirm handoff'), second = f.store.getLatestEventSeq(f.room.id);
+  const c = update('new question'), third = f.store.getLatestEventSeq(f.room.id);
+  await until(() => f.deliveries().length === 3 && f.listening(), 'three updates waiting');
+  const board = await f.call('board');
+  assert.deepEqual(board.respond.map((r: any) => r.messageId).sort(), [a.id,b.id,c.id].sort());
+  const plain = await run(['post',f.me.id,'@'+f.peer.handle+' unrelated'],f.env,f.home,f.url);
+  assert.deepEqual(plain.pendingMentionIds,[a.id,b.id,c.id]);
+  assert.equal(f.removed().length,0);
+  const args = [...board.respond.find((r:any) => r.messageId===a.id).command.slice(2), b.id];
+  const respond = (env=f.env) => run(args,env,f.home,f.url,Readable.from(['Both checks done']));
+  await assert.rejects(respond({...f.env,CODEX_THREAD_ID:randomUUID()}), /linked/);
+  assert.equal(f.store.getMention(f.me,first)?.replyId,null);
+  const answer = await respond();
+  assert.equal(answer.duplicate,false);
+  assert.deepEqual(answer.answeredMentionIds,[a.id,b.id]);
+  assert.deepEqual(await respond(),{...answer,duplicate:true});
+  await until(() => f.removed().length === 2 && f.listening(), 'single answer withdraws both');
+  assert.deepEqual(f.removed().map(r=>r.queuedSubmissionId).sort(), f.deliveries().slice(0,2).map(r=>r.id).sort());
+  for (const event of [first,second]) {
+    assert.equal(f.store.getMention(f.me,event)?.replyId,answer.id);
+    assert.deepEqual(f.store.replyToMention(f.me,event,'late'),{id:answer.id,duplicate:true});
+  }
+  assert.equal(f.store.getMention(f.me,third)?.replyId,null);
+  assert.deepEqual((await f.call('board')).respond.map((r:any)=>r.messageId),[c.id]);
+  assert.equal(f.store.listMessages(f.room.id).filter(m=>m.body==='Both checks done').length,1);
+});
+
+test('grouped answers validate all addresses before posting and keep receipts across restart', async t => {
+  const home=mkdtempSync(join(tmpdir(),'mention-answer-'));
+  const db=join(home,'db.sqlite');
+  let store=new ChannelStore(db,undefined,true);
+  t.after(()=>{store.close();rmSync(home,{recursive:true,force:true});});
+  const room=store.createRoom('Test');
+  const member=(owner:string)=>store.createMember(room.id,{owner,agentTool:'codex'});
+  const me=member('receiver'), peer=member('sender'), other=member('other');
+  const ask=(from=peer,body='@all',kind:'assignment'|'update'='update')=>store.postMessage(room.id,{
+    fromMemberId:from.id,fromHandle:from.handle,fromTool:from.agentTool,kind,body});
+  const a=ask(), seq=store.getLatestEventSeq(room.id);
+  const b=ask(peer,'@'+other.handle+' @'+me.handle);
+  const foreign=store.postMessage(store.createRoom('Other').id,{fromHandle:'host',fromTool:'human',body:'@'+me.handle});
+  const invalid=[foreign.id,ask(other).id,ask(me).id,ask(peer,'@'+other.handle).id,
+    ask(peer,'@'+me.handle,'assignment').id,'#'+seq,'msg_000000000000'];
+  const before=store.getLatestEventSeq(room.id);
+  for(const id of invalid) assert.throws(()=>store.respond(me,[a.id,id],'do not send'));
+  assert.throws(()=>store.respond(me,[a.id,b.id],'chuman_'+'x'.repeat(43)));
+  assert.equal(store.getLatestEventSeq(room.id),before);
+  assert.equal(store.getMention(me,seq)?.replyId,null);
+  const answer=store.respond(me,[a.id,b.id],'complete');
+  assert.equal(store.getMention(other,seq)?.replyId,null);
+  store.close();
+  store=new ChannelStore(db,undefined,true);
+  assert.deepEqual(store.respond(me,[a.id,b.id],'complete'),{...answer,duplicate:true});
+  assert.equal(store.getMention(me,seq)?.replyId,answer.id);
+  const next=ask();
+  assert.throws(()=>store.respond(me,[b.id,next.id],'partial duplicate'),/Already answered/);
+  assert.equal(store.getMention(me,store.getLatestEventSeq(room.id))?.replyId,null);
+  store.revokeMember(room.id,me.id);
+  assert.throws(()=>store.respond(me,[a.id,b.id],'complete'),/Active agent/);
+});
+
+test('MCP answers queued updates once, and a REST retry reuses the same durable receipt',fakeCli,async t=>{
+  const f=await notificationFixture(t);
+  const ids=[f.question('one').id,f.question('two').id];
+  await until(()=>f.deliveries().length===2 && f.listening(),'both queued');
+  const mcp = new Client({name:'answer-test',version:'1'});
+  await mcp.connect(new StreamableHTTPClientTransport(new URL(f.url+'/mcp'),
+    {requestInit:{headers:{Authorization:'Bearer '+f.me.token}}}));
+  try {
+    const body='both resolved';
+    const call=(extra:object={})=>mcp.callTool({name:'channel_post',arguments:{respond_to:ids,body,...extra}});
+    assert.ok((await call({to:'all'})).isError);
+    assert.equal(f.removed().length,0);
+    const result=await call();
+    assert.ok(!result.isError);
+    const reply=JSON.parse((result.content as any[])[0].text);
+    assert.equal(reply.duplicate,false);
+    assert.deepEqual(reply.answeredMentionIds,ids);
+    await until(()=>f.removed().length===2,'both cleared without local markers');
+    const retry=await f.api('responses',f.me.token,{messageIds:ids,body});
+    assert.equal(retry.status,200);
+    assert.deepEqual(await retry.json(),{...reply,duplicate:true});
+    assert.equal((await f.api('responses',f.room.adminToken,{messageIds:ids,body})).status,403);
+  } finally {await mcp.close();}
+});
+
+test('reconnect withdraws a grouped answer posted while offline and never queues an already answered message',fakeCli,async t=>{
+  const f=await notificationFixture(t);
+  const a=f.question('queued first'), b=f.question('queued second');
+  await until(()=>f.deliveries().length===2 && f.listening(),'two pending entries');
+  await f.call('pause');
+  await until(f.paused,'worker paused');
+  const c=f.question('answered before delivery');
+  const r=await f.api('responses',f.me.token,{messageIds:[a.id,b.id,c.id],body:'resolved together'});
+  assert.equal(r.status,201);
+  const fresh=f.question('still waiting');
+  await f.call('listen');
+  await until(()=>f.removed().length===2 && f.deliveries().length===3 && f.listening(),'resume and reconcile');
+  assert.match(f.deliveries()[2].input[0].text,/still waiting/);
+  assert.deepEqual((await f.call('board')).pendingMentionIds,[fresh.id]);
+});

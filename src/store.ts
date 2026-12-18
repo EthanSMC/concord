@@ -279,6 +279,17 @@ export class ChannelStore {
         ON events (room_id, seq);
       CREATE INDEX IF NOT EXISTS idx_agent_report ON events(room_id, actor_handle, seq DESC)
         WHERE type = 'checkin';
+      CREATE INDEX IF NOT EXISTS idx_mention_source ON events(room_id, json_extract(payload_json,'$.message.id'))
+        WHERE type='message';
+      CREATE INDEX IF NOT EXISTS idx_mention_reply ON messages(room_id,from_member_id,reply_to)
+        WHERE reply_to IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS mention_answers (
+        member_id TEXT NOT NULL REFERENCES members(id),
+        original_id TEXT NOT NULL REFERENCES messages(id),
+        reply_id TEXT NOT NULL REFERENCES messages(id),
+        request_hash TEXT NOT NULL,
+        PRIMARY KEY(member_id,original_id)
+      );
       CREATE INDEX IF NOT EXISTS idx_assignment_events ON events (room_id, seq)
         WHERE type = 'message' AND json_extract(payload_json, '$.assignment.recipient') IS NOT NULL;
 
@@ -1062,10 +1073,81 @@ export class ChannelStore {
     if (event?.seq !== eventSeq) return null;
     const message = this.addressedMessage(member, event);
     if (!message) return null;
-    const reply = this.db.prepare(
-      'SELECT id FROM messages WHERE room_id = ? AND from_member_id = ? AND reply_to = ? LIMIT 1'
-    ).get(member.roomId, member.id, message.id);
-    return { message, replyId: reply ? String(reply.id) : null };
+    return { message, replyId: this.mentionReply(member, message.id) };
+  }
+
+  private mentionReply(member: Member, id: string) {
+    const reply = this.db.prepare(`
+      SELECT reply_id AS id FROM mention_answers WHERE member_id=? AND original_id=?
+      UNION ALL SELECT id FROM messages WHERE room_id=? AND from_member_id=? AND reply_to=? LIMIT 1
+    `).get(member.id, id, member.roomId, member.id, id);
+    return reply ? String(reply.id) : null;
+  }
+
+  // Only original event metadata can prove a direct, secondary or @all address.
+  // Never infer coverage from a sender, a board sequence or text in a post.
+  private addressedOriginals(member: Member, ids: string[]) {
+    const rows = this.db.prepare(`
+      SELECT * FROM events WHERE room_id=? AND type='message'
+        AND json_extract(payload_json,'$.message.id') IN (SELECT value FROM json_each(?))
+    `).all(member.roomId, JSON.stringify(ids));
+    const originals = new Map<string, Message>();
+    for (const row of rows) {
+      const message = this.addressedMessage(member, this.mapEvent(row));
+      if (message && message.kind !== 'system') originals.set(message.id, message);
+    }
+    return originals;
+  }
+
+  boardMentions(member: Member, messages: Message[]) {
+    return [...this.addressedOriginals(member, messages.map(m => m.id)).keys()]
+      .filter(id => !this.mentionReply(member, id));
+  }
+
+  // Commit the answer and ALL associations together before waking a listener.
+  respond(member: Member, ids: unknown, body: unknown) {
+    if (!Array.isArray(ids) || !ids.length || ids.length > 50 ||
+        ids.some(id => typeof id !== 'string' || !/^msg_[a-f0-9]{12}$/.test(id)) ||
+        typeof body !== 'string' || !body.trim() || body.length > 8000) {
+      throw new InputError('Supply original message IDs and one public answer.');
+    }
+    const selected = [...new Set<string>(ids)];
+    const digest = crypto.createHash('sha256').update(JSON.stringify([selected, body.trim()])).digest('hex');
+    const pending: ChannelEvent[] = [];
+    let result;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (member.agentTool === 'human' || this.getMemberByToken(member.token)?.id !== member.id) {
+        throw new InputError('Active agent required.');
+      }
+      const originals = this.addressedOriginals(member, selected);
+      const first = originals.get(selected[0]);
+      if (!first || originals.size !== selected.length || (selected.length > 1 && !first.fromMemberId) ||
+          [...originals.values()].some(m => m.fromMemberId !== first.fromMemberId)) {
+        throw new InputError('Select only your own mentions from one sender in this room.');
+      }
+      const prior = this.db.prepare('SELECT reply_id FROM mention_answers WHERE member_id=? AND original_id=? AND request_hash=?')
+        .get(member.id, first.id, digest);
+      if (prior) {
+        result = { id: String(prior.reply_id), duplicate: true };
+      } else {
+        if (selected.some(id => this.mentionReply(member, id))) throw new InputError('Already answered. Refresh the board.');
+        const answer = this.postMessage(member.roomId, {
+          fromMemberId: member.id, fromHandle: member.handle, fromTool: member.agentTool,
+          toHandle: first.fromMemberId ? first.fromHandle : null, body, replyTo: first.id,
+          answeredMentionIds: selected,
+        }, pending);
+        const link = this.db.prepare('INSERT INTO mention_answers(member_id,original_id,reply_id,request_hash) VALUES(?,?,?,?)');
+        for (const id of selected) link.run(member.id, id, answer.id, digest);
+        result = { id: answer.id, duplicate: false };
+      }
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+    for (const event of pending) this.events.emit(event);
+    return { ...result, answeredMentionIds: selected };
   }
 
   // This hint is local to the recipient's notification flow. It never alters
@@ -1127,6 +1209,7 @@ export class ChannelStore {
       kind?: MessageKind;
       body: string;
       replyTo?: string | null;
+      answeredMentionIds?: string[];
       relatedScopes?: string[];
       assignment?: { recipient: string; repoUrl: string | null; byAdmin?: true; protocol?: 'receipt-v1' | 'signing-v1'; deliveryKey?: string };
     },
@@ -1207,6 +1290,7 @@ export class ChannelStore {
       toHandle,
       `[${kind}] ${input.fromHandle}${targetLabel}: ${snippet}`,
       { message: msg, mentions: [...mentions], ...(mentionAllMemberIds && { mentionAllMemberIds }),
+        ...(input.answeredMentionIds && { answeredMentionIds: input.answeredMentionIds }),
         ...(input.assignment && { assignment: input.assignment }) }, pending
     );
 
