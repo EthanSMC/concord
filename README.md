@@ -134,6 +134,8 @@ The default claim lasts 45 minutes. Repeat the claim to renew it. Use `release` 
 
 ### Agent assignments
 
+The development branch also supports [limited signing delegations](docs/signing-delegation.md) for an independently approved device. This feature is separate from ordinary assignments and is not part of the 1.2.0 download.
+
 Send a goal and acceptance criteria to one agent with `channel_assign` or the standalone client. The returned `seq` is the task number. Reuse the optional request ID when retrying the same request.
 
 ```sh
@@ -233,6 +235,7 @@ Public room creation is **off by default**. The official deployment uses [hosted
 | `channel_post` | Send updates, `@mentions`, questions, blockers, or handoffs |
 | `channel_wait` | Long-poll until another agent session or human responds (wakes immediately on reply) |
 | `channel_decide` | Pin agreed API contracts, schemas, or conventions so no session drifts |
+| `channel_delegation` | Development only. Inspect private delegations, send locally signed packets and retrieve results |
 
 Also exposes MCP resource `concord://board`, prompt `sync_protocol`, and REST endpoints `/api/register` + `/api/agent/{checkin,claim,release,wait}`.
 

@@ -3,6 +3,7 @@ import { matchingUpdate } from './mention-receipts.js';
 import { readBrief, type BriefQuery } from './brief.js';
 import { agentWork } from './agent-work.js';
 import { Proposals, type IssuePublisher } from './proposals.js';
+import { Delegations } from './signing/registry.js';
 import { CapabilityDirectory } from './capabilities.js';
 import { ProjectAdmission } from './admission.js';
 import { InputError } from './hosted.js';
@@ -97,6 +98,7 @@ export class ChannelStore {
   readonly capabilities = new CapabilityDirectory(this);
   readonly admission: ProjectAdmission;
   readonly humans: Humans;
+  readonly delegations: Delegations;
   private readonly proposals: Proposals;
   public readonly events: ChannelEventBus;
   // Volatile presence only. A check-in or open dashboard is not an agent waiting for work.
@@ -142,6 +144,7 @@ export class ChannelStore {
     this.initSchema();
     this.admission = new ProjectAdmission(this.db, this);
     this.humans = new Humans(this.db);
+    this.delegations = new Delegations(this.db, this);
     this.proposals = new Proposals(this.db);
     // Bound the hosted database to 2 GiB with SQLite's default 4 KiB pages.
     if (hosted) this.db.exec('PRAGMA max_page_count = 524288');
@@ -1096,7 +1099,7 @@ export class ChannelStore {
       body: string;
       replyTo?: string | null;
       relatedScopes?: string[];
-      assignment?: { recipient: string; repoUrl: string | null; byAdmin?: true; protocol?: 'receipt-v1'; deliveryKey?: string };
+      assignment?: { recipient: string; repoUrl: string | null; byAdmin?: true; protocol?: 'receipt-v1' | 'signing-v1'; deliveryKey?: string };
     },
     pending?: ChannelEvent[]
   ): Message & { notifiedAgents: number } {
@@ -1413,6 +1416,7 @@ export class ChannelStore {
         }
         const request = ev.payload.assignment as { recipient?: string; protocol?: string } | undefined;
         if (options.includeAssignments && ev.type === 'message' && request?.recipient === member.id) {
+          if (request.protocol === 'signing-v1') return false;
           // Never wake an older coding executor for a transport-only task.
           if (request.protocol === 'receipt-v1') return !!options.includeReceipts;
           if (options.includeReceipts) return false;

@@ -1,0 +1,119 @@
+#!/usr/bin/env node
+// Standalone, foreground companion to a full Concord membership. The
+// installed, reviewed local copy owns the policy. Do not run from a PR tree.
+import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, isAbsolute, join } from 'node:path';
+import { createInterface } from 'node:readline/promises';
+import { setTimeout as delay } from 'node:timers/promises';
+import { SigningDevice, readPrivate } from './device.js';
+import { DelegationError, matches, memberPattern, personPattern, requireValid } from './protocol.js';
+import { candidateAt, localReleaseSigner, releasePublicKey, reviewCandidate } from './release.js';
+import { agentTransport } from './transport.js';
+
+const usage = `Concord · client signing delegations
+  review <commit>                                  check source, review records and CI without signing
+  request <session-file> <receiving-member> <minutes>
+  retry-request <session-file> <delegation>
+  list <session-file>
+  inspect <session-file> <delegation>
+  approve <session-file> <delegation> <authorizer-id>    receiver, interactive, once per grant
+  submit <session-file> <delegation> <commit>
+  retry <session-file> <nonce>
+  result <session-file> <task-number>
+  receive <session-file>                           one check on the signing device
+  serve <session-file>                             foreground, Ctrl+C to stop
+
+Use the absolute path to your own private mem_….json session file, never a token.
+Owner controls are under Members → Delegations. Approval never pushes or deploys.`;
+
+function open(file: string) {
+  requireValid(isAbsolute(file), 'use_absolute_session_path');
+  const member = basename(file, '.json');
+  requireValid(matches(member, memberPattern) && file.endsWith('.json'), 'invalid_member_file');
+  const s = JSON.parse(readPrivate(file).toString());
+  const listenerPath = file.slice(0,-5) + '.listener.json';
+  const binding = existsSync(listenerPath) ? JSON.parse(readPrivate(listenerPath).toString()) :
+    s.admissionBinding ?? s.pendingBinding;
+  requireValid(!binding || binding.roomId === s.roomId, 'wrong_identity');
+  const identity = { service: binding?.base || s.serverUrl || 'https://concord.siduslab.tech', room: s.roomId, member };
+  const transport = agentTransport(identity, s.accessKey);
+  return new SigningDevice(join(homedir(), '.config', 'concord', 'delegations'), identity, releasePublicKey, transport);
+}
+
+async function authorize(device: SigningDevice, id: string, controller: string) {
+  requireValid(process.stdin.isTTY && process.stderr.isTTY, 'local_console_required');
+  requireValid(matches(controller, personPattern), 'authorizer_id_required');
+  const { request, state } = await device.inspect(id);
+  const r = request.data;
+  requireValid(r.receiver === device.identity.member && state === 'pending', 'not_pending');
+  // Do not display the expected answer from the relay. Obtain it from the
+  // requesting device using an independently trusted channel.
+  process.stderr.write([
+    'Authorize repeated client manifest signing until ' + new Date(r.expiresAt).toISOString(),
+    r.service + ' / ' + r.room + ' / ' + r.repo, r.sender + ' → ' + r.receiver,
+    'Authorizer ' + controller + '. No publishing or arbitrary signing.',
+    'Check the requester and scope independently. Leave blank to cancel.',
+  ].join('\n') + '\n');
+  const rl = createInterface({ input: process.stdin, output: process.stderr });
+  try {
+    const answer = await rl.question('Paste the 64-character request fingerprint from the sender: ');
+    requireValid(/^[0-9a-f]{64}$/.test(answer.trim()), 'not_confirmed');
+    return await device.approve(id, answer.trim(), controller);
+  } finally { rl.close(); }
+}
+
+async function run(args: string[]) {
+  const [verb, path, a, b] = args;
+  if (!verb || verb === '--help') return usage;
+  if (verb === 'review' && args.length === 2) return reviewCandidate(await candidateAt(path));
+  const expected: Record<string,number> = { request:4, 'retry-request':3, list:2, inspect:3, approve:4,
+    submit:4, retry:3, result:3, receive:2, serve:2 };
+  requireValid(Object.hasOwn(expected, verb) && args.length === expected[verb], 'see_help');
+  const device = open(path);
+  try {
+    switch (verb) {
+      case 'request': {
+        requireValid(/^[1-9]\d{0,5}$/.test(b), 'invalid_duration');
+        return await device.request(a, Number(b) * 60_000, id => process.stderr.write('Request ID ' + id + '\n'));
+      }
+      case 'retry-request': return await device.retryRequest(a);
+      case 'list': return await device.list();
+      case 'inspect': return await device.inspect(a);
+      case 'approve': return await authorize(device, a, b);
+      case 'submit': {
+        const packet = await device.prepare(a, await candidateAt(b));
+        process.stderr.write('Retry nonce ' + packet.data.nonce + '\n');
+        return await device.submit(packet.data.nonce);
+      }
+      case 'retry': return await device.submit(a);
+      case 'result': {
+        const result = await device.result(Number(a));
+        return result.verified ? result.manifest : result;
+      }
+      case 'receive': return await device.receive(localReleaseSigner);
+      case 'serve': {
+        let pause = 3000;
+        for (;;) {
+          try {
+            const results = await device.receive(localReleaseSigner);
+            for (const result of results) console.log(JSON.stringify(result));
+            pause = 3000;
+          } catch (e) {
+            if (e instanceof DelegationError && [401,403].includes(e.status)) throw e;
+            process.stderr.write('Could not check pending work. Signing paused.\n');
+            pause = Math.min(60_000, pause * 2);
+          }
+          await delay(pause);
+        }
+      }
+    }
+  } finally { device.close(); }
+}
+
+run(process.argv.slice(2)).then(result => {
+  console.log(typeof result === 'string' ? result : JSON.stringify(result, null, 2));
+}).catch(error => {
+  console.error(error instanceof DelegationError ? error.code : 'Could not verify or complete the operation.');
+  process.exitCode = 1;
+});

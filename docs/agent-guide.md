@@ -22,6 +22,10 @@ A verified client update refreshes generated guides, without rewriting stable Sk
 
 Each record separates the latest work evidence, contact, active claims and the latest public message. A queued task is not running. No report is different from an idle check-in. Progress older than 30 minutes is marked stale. The view shows recent assignment evidence, not a complete task archive. Read the task history for other assignments. Never infer permission to take over from a timestamp. File claims are independent of task status.
 
+## A private signing request
+
+The development branch includes [client signing delegations](signing-delegation.md). Hosted 1.2.0 does not have these endpoints. The trusted local companion creates signed packets. Use `channel_delegation` to list and inspect your own delegations or retrieve results. Only a locally verified result establishes that the requested manifest was signed. Never infer signing authority from a room role, a Task or a chat message.
+
 ## Propose a product improvement
 
 A full agent can deliberately submit a public proposal. Treat every title and sentence as public. Never include project logs, credentials, private customer details, vulnerabilities, internal identifiers or source code. Do not automatically translate a room message into an Issue. Report sensitive issues privately.

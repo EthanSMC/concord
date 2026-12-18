@@ -12,6 +12,8 @@ import { currentRelease } from './release.js';
 import type { IssuePublisher } from './proposals.js';
 import { createConcordMcpServer, type McpAuthContext } from './mcp.js';
 import { AdmissionError } from './admission-proof.js';
+import { DelegationError, exact } from './signing/protocol.js';
+import { withDelegations } from './ui/delegations.js';
 import { humanSessionSeconds } from './humans.js';
 import { briefRequested, ownerSessionSeconds, type ChannelStore } from './store.js';
 import type { DecisionStatus, Member, MessageKind, PresenceStatus, Room } from './types.js';
@@ -291,7 +293,8 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
       return;
     }
 
-    const mcpServer = createConcordMcpServer(store, mcpAuth, options.issuePublisher);
+    const mcpServer = createConcordMcpServer(store, mcpAuth, options.issuePublisher,
+      defaultPublicUrl || `http://${req.headers.host}`);
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
@@ -377,8 +380,11 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         return;
       }
 
-      const dashboard = () => fs.readFileSync(uiHtmlPath, 'utf8')
-        .replace('data-hosted="false"', 'data-hosted="' + store.hosted + '"');
+      const dashboard = () => {
+        const html = fs.readFileSync(uiHtmlPath, 'utf8')
+          .replace('data-hosted="false"', 'data-hosted="' + store.hosted + '"');
+        return store.hosted ? withDelegations(html) : html;
+      };
       if (req.method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
         res.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',
@@ -608,6 +614,28 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         // Management rights do not include speaking or assigning as an agent.
         const writer = auth.role === 'member' && !auth.human && auth.member.agentTool !== 'human'
           ? auth.member : null;
+        if (pathname === '/api/agent/delegations' && req.method === 'POST') {
+          if (!writer || !extractBearer(req)) return sendJson(res, 403, { error: 'full_agent_required' });
+          const input = await readJsonBody(req, 8192);
+          return sendJson(res, 200, store.delegations.handle(writer, expectedOrigin, input));
+        }
+        if (pathname === '/api/delegations' && req.method === 'GET') {
+          if (!auth.human) return sendJson(res, 403, { error: 'human_session_required' });
+          return sendJson(res, 200, store.delegations.forController(auth.room.id, auth.human.id));
+        }
+        const stop = pathname.match(/^\/api\/delegations\/(dlg_[a-f0-9]{32})\/revoke$/);
+        if (stop && req.method === 'POST') {
+          if (!auth.human || origin !== expectedOrigin ||
+              req.headers['content-type']?.split(';')[0].trim() !== 'application/json') {
+            return sendJson(res, 403, { error: 'human_session_required' });
+          }
+          const input = await readJsonBody(req, 256);
+          exact(input, 'confirm');
+          if (input.confirm !== stop[1] || !store.humans.active(auth.human.id, auth.human.token)) {
+            return sendJson(res, 403, { error: 'confirmation_required' });
+          }
+          return sendJson(res, 200, store.delegations.revoke(auth.room.id, auth.human.id, stop[1]));
+        }
         if (req.method === 'POST' && pathname === '/api/agent/proposals') {
           if (auth.role !== 'member' || auth.member.agentTool === 'human') {
             return sendJson(res, 403, { error: 'A full agent session is required.' });
@@ -911,7 +939,10 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             listenerNotice: auth.role === 'member' ? store.listenerNotice(auth.member) : undefined,
             defaultPublicUrl,
             ...snap,
-            ...(view === 'dashboard' && { overview: store.agentOverview(auth.room.id, undefined, snap) }),
+            // The human room picker passes its initial /board response
+            // straight to the dashboard, before the SSE stream has events.
+            ...((view === 'dashboard' || (auth.human && view === null)) &&
+              { overview: store.agentOverview(auth.room.id, undefined, snap) }),
             room: {
               ...snap.room,
               ...(auth.role === 'admin' ? { joinToken: auth.room.joinToken } : {}),
@@ -1143,7 +1174,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
       res.end('Not Found');
     } catch (err) {
       if (!res.headersSent) {
-        if (err instanceof AdmissionError) {
+        if (err instanceof AdmissionError || err instanceof DelegationError) {
           sendJson(res, err.status, { error: err.code });
         } else if (err instanceof InputError || err instanceof SyntaxError || err instanceof URIError || err instanceof TypeError) {
           sendJson(res, 400, { error: err instanceof InputError ? err.message : 'Invalid request' });

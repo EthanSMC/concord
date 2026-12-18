@@ -63,7 +63,7 @@ export function assignTask(store: ChannelStore, sender: Member, input: {
   return { seq: store.getLatestEventSeq(sender.roomId), message, reused: false };
 }
 
-type Envelope = { recipient: string; repoUrl: string | null; byAdmin?: true; protocol?: 'receipt-v1' };
+type Envelope = { recipient: string; repoUrl: string | null; byAdmin?: true; protocol?: 'receipt-v1' | 'signing-v1' };
 
 function envelope(store: ChannelStore, member: Member, seq: number) {
   if (!Number.isSafeInteger(seq) || seq < 1 || member.revokedAt || member.agentTool === 'human' ||
@@ -80,6 +80,8 @@ export function assignedTask(store: ChannelStore, member: Member, seq: number) {
   const item = envelope(store, member, seq);
   if (!item) return null;
   const { message, assignment } = item;
+  // A generic Task reply cannot authorize or complete a signed operation.
+  if (assignment.protocol === 'signing-v1') return null;
   if (assignment.recipient !== member.id || message.toHandle !== member.handle || message.fromMemberId === member.id) return null;
   const sender = message.fromMemberId ? store.getMemberById(message.fromMemberId) : null;
   const verified = assignment.byAdmin

@@ -1,4 +1,5 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { DelegationError } from './signing/protocol.js';
 import { z } from 'zod';
 import { githubRepoUrl, publicRepoUrl } from './repository.js';
 import { assignTask, assignedTask, taskReceipt, updateTask } from './assignments.js';
@@ -117,7 +118,7 @@ const accessKeyField = z
   );
 
 export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext,
-  issuePublisher?: import('./proposals.js').IssuePublisher): McpServer {
+  issuePublisher?: import('./proposals.js').IssuePublisher, origin = ''): McpServer {
   const resolveMember = (
     accessKey?: string
   ): { ok: true; member: Member } | { ok: false; error: string } => {
@@ -597,6 +598,31 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         return { content: [{ type: 'text', text: JSON.stringify(result) }] };
       } catch {
         return { isError: true, content: [{ type: 'text', text: 'Invalid public proposal or agent session.' }] };
+      }
+    }
+  );
+
+  server.registerTool(
+    'channel_delegation',
+    {
+      title: 'Manage my signed requests',
+      description: 'List my delegations, inspect one by id, submit a locally signed request or job, or get a private result by task seq. ' +
+        'Only supply a public packet from the trusted local client. No approval, key material, commands or room text.',
+      inputSchema: {
+        action: z.enum(['list', 'inspect', 'request', 'submit', 'result']),
+        id: z.string().optional(), seq: z.number().int().positive().optional(),
+        packet: z.object({ data: z.record(z.string(), z.union([z.string(), z.number()])), signature: z.string() }).strict().optional(),
+        access_key: accessKeyField,
+      },
+    },
+    async ({ access_key, ...input }) => {
+      const actor = resolveWriter(access_key);
+      if (!actor.ok) return { isError: true, content: [{ type: 'text', text: actor.error }] };
+      try {
+        const result = store.delegations.handle(actor.member, origin, input);
+        return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+      } catch (err) {
+        return { isError: true, content: [{ type: 'text', text: err instanceof DelegationError ? err.code : 'Invalid delegation.' }] };
       }
     }
   );
