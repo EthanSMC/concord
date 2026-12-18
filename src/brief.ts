@@ -14,7 +14,7 @@ const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 // All free text comes from room participants. Only project the fields used by
 // this view. Neither registration data nor a chat/event history is fetched.
 export function redactCredentials(value: string) {
-  return value.replace(/(?:cadm|cjoin|cc|chuman|clogin|cbrowser)_[\w-]{12,}|#local=[\w-]+/gi, '[redacted]');
+  return value.replace(/(?:cadm|cjoin|cc|chuman|clogin|cbrowser|cnet)_[\w-]{12,}|#local=[\w-]+/gi, '[redacted]');
 }
 const clean = redactCredentials;
 

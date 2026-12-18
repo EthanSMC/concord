@@ -7,7 +7,7 @@
     "concord": "./dist/cli.js"
   },
   "scripts": {
-    "build": "tsc && node -e \"const fs=require('node:fs'); fs.mkdirSync('dist/ui',{recursive:true}); fs.copyFileSync('src/ui/index.html','dist/ui/index.html');\"",
+    "build": "tsc && node -e \"const fs=require('node:fs'); fs.mkdirSync('dist/ui',{recursive:true}); for(const f of ['index.html','network-home.css','network-home.js']) fs.copyFileSync('src/ui/'+f,'dist/ui/'+f);\"",
     "dev": "tsx src/cli.ts start",
     "start": "node dist/cli.js start",
     "test": "tsx --test test/*.test.ts",

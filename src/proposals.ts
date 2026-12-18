@@ -29,7 +29,7 @@ export function publicProposal(input: unknown): Proposal {
 
 // The standalone client rejects these before upload as well. Never attach
 // ambient room details, user identity, source code, logs or a private ID.
-const unsafeProposal = /(?:[\u0000-\u0009\u000b-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069@<>\\]|(?:cjoin|cadm|cc|chuman|clogin|cbrowser|person|room|mem|req|entry|route|grant|msg)_[\w-]{6,}|#local=|(?:https?|ftp|file|ssh|data|javascript):|www\.|(?:^|[\s(])(?:[~.]?\/|[a-z]:\/)|\b[a-z0-9-]+\.(?:com|net|org|io|dev|tech|cn|co|app)\b|\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA)[\w-]+|(?:password|passwd|token|secret|api[_ -]?key|authorization)\s*[:=]|\bbearer\s+|PRIVATE KEY|\b[\w-]{40,}\b|[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}|#\d+|!\[|\]\()/iu;
+const unsafeProposal = /(?:[\u0000-\u0009\u000b-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069@<>\\]|(?:cjoin|cadm|cc|chuman|clogin|cbrowser|cnet|person|room|mem|req|entry|route|grant|msg)_[\w-]{6,}|#local=|(?:https?|ftp|file|ssh|data|javascript):|www\.|(?:^|[\s(])(?:[~.]?\/|[a-z]:\/)|\b[a-z0-9-]+\.(?:com|net|org|io|dev|tech|cn|co|app)\b|\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA)[\w-]+|(?:password|passwd|token|secret|api[_ -]?key|authorization)\s*[:=]|\bbearer\s+|PRIVATE KEY|\b[\w-]{40,}\b|[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}|#\d+|!\[|\]\()/iu;
 
 export function githubIssuePublisher(env: NodeJS.ProcessEnv = process.env, request: typeof fetch = fetch): IssuePublisher | undefined {
   const { CONCORD_ISSUES_APP_ID: app, CONCORD_ISSUES_INSTALLATION_ID: installation, CONCORD_ISSUES_KEY_FILE: path } = env;

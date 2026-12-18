@@ -1,4 +1,5 @@
 import { Humans, type Profile } from './humans.js';
+import { AgentNetwork } from './network.js';
 import { matchingUpdate } from './mention-receipts.js';
 import { readBrief, type BriefQuery } from './brief.js';
 import { agentWork } from './agent-work.js';
@@ -99,6 +100,7 @@ export class ChannelStore {
   readonly capabilities = new CapabilityDirectory(this);
   readonly admission: ProjectAdmission;
   readonly humans: Humans;
+  readonly network: AgentNetwork;
   readonly delegations: Delegations;
   readonly intake: TaskIntake;
   private readonly proposals: Proposals;
@@ -148,6 +150,7 @@ export class ChannelStore {
     this.humans = new Humans(this.db);
     this.delegations = new Delegations(this.db, this);
     this.intake = new TaskIntake(this.db, this);
+    this.network = new AgentNetwork(this.db, this, this.queued);
     this.proposals = new Proposals(this.db);
     // Bound the hosted database to 2 GiB with SQLite's default 4 KiB pages.
     if (hosted) this.db.exec('PRAGMA max_page_count = 524288');
@@ -1119,7 +1122,7 @@ export class ChannelStore {
     const id = randomId('msg', 6);
     const kind: MessageKind = input.kind ?? 'update';
     const body = input.body.trim();
-    if (/(?:chuman|clogin|cbrowser)_[\w-]{24,}/i.test(body)) {
+    if (/(?:chuman|clogin|cbrowser|cnet)_[\w-]{24,}/i.test(body)) {
       throw new InputError('Remove private login credentials before posting.');
     }
     // Keep the first addressee in the legacy field, route all exact mentions in

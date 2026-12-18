@@ -227,6 +227,9 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
   const activeIntervals = new Set<NodeJS.Timeout>();
 
   const uiHtmlPath = resolveUiHtmlPath();
+  const networkAsset = (name: string) => store.hosted
+    ? fs.readFileSync(path.join(path.dirname(uiHtmlPath), 'network-home.' + name), 'utf8') : '';
+  const networkStyles = networkAsset('css'), networkScript = networkAsset('js');
   const agentsMdPath = resolveAgentsMdPath();
 
   const handleMcpRequest = async (
@@ -384,7 +387,11 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
       const dashboard = () => {
         const html = fs.readFileSync(uiHtmlPath, 'utf8')
           .replace('data-hosted="false"', 'data-hosted="' + store.hosted + '"');
-        return store.hosted ? withDelegations(html) : html;
+        if (!store.hosted) return html;
+        // Keep the standalone panel self-contained. Only the hosted dashboard
+        // has account sessions or access to the private network endpoint.
+        return withDelegations(html.replace('</head>', () => '<style>' + networkStyles + '</style></head>')
+          .replace('/* Hosted network view */', () => networkScript));
       };
       if (req.method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
         res.writeHead(200, {
@@ -518,11 +525,11 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
       if (store.hosted && pathname.startsWith('/api/human')) {
         const people = store.humans;
         const bearer = extractBearer(req);
-        const session = humanSession(req, store, secure);
         const post = req.method === 'POST';
         const data = (await readJsonBody(req) ?? {}) as {
           name?: string; avatar?: string; bio?: string; invite?: string; adminToken?: string;
         };
+        const session = humanSession(req, store, secure);
         const cookie = (value: string, age: number) => res.setHeader('Set-Cookie',
           humanCookie(secure) + '=' + value + '; Path=/; HttpOnly; SameSite=Strict; Max-Age=' + age + (secure ? '; Secure' : ''));
         const signup = post && pathname === '/api/human/create';
@@ -536,6 +543,15 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         }
         const id = session?.id ?? people.resolve(bearer);
         if (!id) return sendJson(res, 401, { error: 'Sign in with a human key.' });
+        if (req.method === 'GET' && pathname === '/api/human/network') {
+          return sendJson(res, 200, store.network.snapshot(id));
+        }
+        if (post && (pathname === '/api/human/network/preview' || pathname === '/api/human/network/link')) {
+          if (session && (origin !== expectedOrigin || req.headers['content-type']?.split(';')[0].trim() !== 'application/json')) {
+            return sendJson(res, 403, { error: 'Open the link in this browser.' });
+          }
+          return sendJson(res, 200, store.network.redeem(id, data, pathname.endsWith('/link')));
+        }
         if (post && pathname === '/api/human/logout' && session) {
           people.logout(session.token);
           cookie('', 0);
@@ -622,6 +638,10 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         // Management rights do not include speaking or assigning as an agent.
         const writer = auth.role === 'member' && !auth.human && auth.member.agentTool !== 'human'
           ? auth.member : null;
+        if (store.hosted && pathname === '/api/agent/network-link' && req.method === 'POST') {
+          if (!writer || !extractBearer(req)) return sendJson(res, 403, { error: 'full_agent_required' });
+          return sendJson(res, 200, store.network.offer(writer, expectedOrigin, await readJsonBody(req, 2048)));
+        }
         if (pathname === '/api/agent/task-intake' && (req.method === 'GET' || req.method === 'POST')) {
           if (!writer || !extractBearer(req)) return sendJson(res, 403, { error: 'full_agent_required' });
           return sendJson(res, 200, req.method === 'GET' ? store.intake.status(writer)

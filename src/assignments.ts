@@ -18,7 +18,7 @@ function taskFiles(files: unknown) {
 
 function publicText(text: unknown) {
   if (typeof text !== 'string' || !text.trim() || text.length > 2000 ||
-      /(?:cadm|cjoin|cc|chuman|clogin|cbrowser)_[\w-]{12,}|#local=|PRIVATE KEY|(?:gh[pousr]_|github_pat_|sk-)[\w-]{10,}|[\0-\x08\x0b-\x1f\x7f]/i.test(text)) {
+      /(?:cadm|cjoin|cc|chuman|clogin|cbrowser|cnet)_[\w-]{12,}|#local=|PRIVATE KEY|(?:gh[pousr]_|github_pat_|sk-)[\w-]{10,}|[\0-\x08\x0b-\x1f\x7f]/i.test(text)) {
     throw new InputError('Expected 1–2000 characters of public text without credentials.');
   }
   return text.trim();

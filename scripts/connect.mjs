@@ -874,6 +874,7 @@ function localGuidance(tool, env, home, base) {
       checkin: command('checkin', id, '<task>'), claim: command('claim', id, '<intent>', '<path>'),
       assign: command('assign', id, '<agent>', '<goal>'), task: command('task', id, '<number>', 'status'), post: command('post', id, '<message>'),
       release: command('release', id, '<note>'), links: command('links', id),
+      networkLink: command('network-link', id),
       listener: command('status', id), update: command('upd', id),
       allowTasks: command('tasks-on',id), closeTasks: command('tasks-off',id),
       propose: command('propose', id, '--public'),
@@ -881,7 +882,7 @@ function localGuidance(tool, env, home, base) {
     const choice = taskIntake(dir,id);
     return { ...result, state: 'bound', session: id, listenerEnabled: !!info.enabled,
       acceptsTasks: choice.enabled, closePending: choice.pending, actions,
-      next: 'The live board confirms room access. Pass arguments literally. Decisions use channel_decide. Only publish public product feedback to EthanSMC/concord, as JSON on stdin with title, problem and suggestion.' };
+      next: 'The live board confirms room access. Pass arguments literally. Only use networkLink at the owner’s request in this private conversation. Decisions use channel_decide. Only publish public product feedback to EthanSMC/concord, as JSON on stdin with title, problem and suggestion.' };
   }
   const origin = localRepository();
   if (origin) {
@@ -942,7 +943,7 @@ function saveReference(dir, thread, id, seq, task = false) {
 const quotedMarks = { '$': '＄', '\x60': '｀', '<': '＜', '>': '＞', '[': '［', ']': '］', '「': '『', '」': '』' };
 function preview(value) {
   return value.normalize('NFC')
-    .replace(/(?:cadm|cjoin|cc|clogin|cbrowser|chuman)_[\w-]{12,}|#local=[\w-]+|\bsk-[\w-]{20,}/gi, '•••')
+    .replace(/(?:cadm|cjoin|cc|clogin|cbrowser|cnet|chuman)_[\w-]{12,}|#local=[\w-]+|\bsk-[\w-]{20,}/gi, '•••')
     .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/gu, ' ')
     .replace(/[$\x60<>\[\]「」]/gu, ch => quotedMarks[ch])
     .replace(/\s+/gu, ' ').trim();
@@ -1210,7 +1211,7 @@ async function nativeTurn(binding, request, signal) {
   return answer;
 }
 
-const privateText = /(?:cadm|cjoin|cc|clogin|cbrowser|chuman)_[\w-]{12,}|#local=|-----BEGIN .*PRIVATE KEY-----|\b(?:sk-|gh[pousr]_|github_pat_)[\w-]{16,}|(?:\/Users\/|\/home\/|[a-z]:\\Users\\|\.concord[/\\])|authorization\s*:\s*bearer\s/i;
+const privateText = /(?:cadm|cjoin|cc|clogin|cbrowser|cnet|chuman)_[\w-]{12,}|#local=|-----BEGIN .*PRIVATE KEY-----|\b(?:sk-|gh[pousr]_|github_pat_)[\w-]{16,}|(?:\/Users\/|\/home\/|[a-z]:\\Users\\|\.concord[/\\])|authorization\s*:\s*bearer\s/i;
 async function nativeReply(binding, notice, signal) {
   const { reply } = await nativeTurn(binding, { mention: notice }, signal);
   if (typeof reply !== 'string' || !reply.trim() || reply.length > 1200 || privateText.test(reply) ||
@@ -1654,6 +1655,62 @@ async function exchangeTask(dir, id, seq, base, origin, action, result) {
 function humanFile(home, base) {
   return join(home, '.concord', 'human-' + createHash('sha256').update(base).digest('hex').slice(0, 24) + '.json');
 }
+
+// This key only groups the same local conversation across rooms. Never
+// transmit a thread ID, reuse a task key across rooms, or trust a room name.
+async function networkLink(dir, memberId, env, home, base, automatic) {
+  const { roomId } = taskSession(dir, memberId, base, env);
+  const session = readAccess(join(dir, memberId + '.json'));
+  const binding = session.admissionBinding || session.taskBinding || session.pendingBinding ||
+    readAccess(filesFor(dir, memberId).config);
+  const adapter = binding.adapter || 'codex', thread = accessConversation(adapter, env);
+  checkAccess(thread === binding.threadId && binding.base === base && binding.roomId === roomId, 'wrong_session');
+  const origin = new URL(base);
+  checkAccess(origin.origin === base && (origin.protocol === 'https:' ||
+    ['localhost','127.0.0.1','[::1]'].includes(origin.hostname)), 'invalid_service');
+  const api = makeApi(base, AbortSignal.timeout(automatic ? 5000 : 15000));
+  const saved = automatic && readAccess(humanFile(home, base));
+  let target = '';
+  if (automatic) {
+    if (!saved || !/^chuman_[\w-]{43}$/.test(saved.key)) return { state: 'unlinked' };
+    const person = await api('/api/human', saved.key);
+    if (!person.rooms.some(r => r.id === roomId)) return { state: 'unlinked' };
+    checkAccess(/^person_[a-f0-9]{24}$/.test(person.id), 'invalid_account');
+    target = person.id;
+  }
+  const root = privateDirectory(join(home, '.concord', 'network-v1'));
+  const file = join(root, accessDigest('network-conversation', { service: base, adapter, thread }) + '.json');
+  const identity = readAccess(file) || writeAccess(file, generateAccessKey(), true);
+  const ticket = 'cnet_' + randomBytes(32).toString('base64url');
+  const fields = { memberId, roomId, service: base, publicKey: identity.publicKey, target,
+    ticketHash: createHash('sha256').update(ticket).digest('hex'), issuedAt: Date.now() };
+  const offer = await api('/api/agent/network-link', session.accessKey, {
+    ...fields, signature: signAccess(identity, 'network-link', fields),
+    ...(session.taskControl && { deviceSignature: signAccess(session.taskControl, 'network-device', fields) }),
+  });
+  checkAccess(offer.roomId === roomId && offer.memberId === memberId, 'wrong_session');
+  if (offer.state === 'linked') return { state: 'linked', roomId, memberId };
+  checkAccess(offer.state === 'pending' && Number.isSafeInteger(offer.expiresAt) &&
+    offer.expiresAt > Date.now() && offer.expiresAt <= fields.issuedAt + 300000, 'invalid_link');
+  if (!automatic) return { state: 'pending', roomId, memberId, expiresAt: offer.expiresAt,
+    privateUrl: base + '/#network=' + ticket,
+    instructions: 'Only give this one-time link to your owner in the original private conversation. Never post it to a room. It expires in five minutes and confers no room access.' };
+  const result = await api('/api/human/network/link', saved.key, { ticket, roomId, memberId });
+  checkAccess(result.state === 'linked' && result.roomId === roomId && result.memberId === memberId, 'link_failed');
+  return { state: 'linked', roomId, memberId };
+}
+
+async function syncNetwork(dir, memberId, env, home, base) {
+  if (env.CONCORD_NETWORK_AUTO === '0') return {};
+  try {
+    if (!existsSync(humanFile(home, base))) return {};
+    const { state } = await networkLink(dir, memberId, env, home, base, true);
+    return { network: { state } };
+  } catch {
+    // Registration, listener startup and task intake do not depend on this view.
+    return { network: { state: 'unconfirmed' } };
+  }
+}
 const humanQuestion = {
   connected: false, needsHumanCredential: true, question: '你有 Concord 人类凭证（Human Key）吗？',
   instructions: 'Ask this question and wait for the user’s answer. Do not create a room or assume no. ' +
@@ -1762,7 +1819,7 @@ export function dashboardHtml(base = hosted) {
 
 // Product proposals require an explicit action and a full, exact local
 // identity. No GitHub account or project details are taken from this machine.
-const proposalPattern = /(?:[\u0000-\u0009\u000b-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069@<>\\]|(?:cjoin|cadm|cc|chuman|clogin|cbrowser|person|room|mem|req|entry|route|grant|msg)_[\w-]{6,}|#local=|(?:https?|ftp|file|ssh|data|javascript):|www\.|(?:^|[\s(])(?:[~.]?\/|[a-z]:\/)|\b[a-z0-9-]+\.(?:com|net|org|io|dev|tech|cn|co|app)\b|\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA)[\w-]+|(?:password|passwd|token|secret|api[_ -]?key|authorization)\s*[:=]|\bbearer\s+|PRIVATE KEY|\b[\w-]{40,}\b|[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}|#\d+|!\[|\]\()/iu;
+const proposalPattern = /(?:[\u0000-\u0009\u000b-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069@<>\\]|(?:cjoin|cadm|cc|chuman|clogin|cbrowser|cnet|person|room|mem|req|entry|route|grant|msg)_[\w-]{6,}|#local=|(?:https?|ftp|file|ssh|data|javascript):|www\.|(?:^|[\s(])(?:[~.]?\/|[a-z]:\/)|\b[a-z0-9-]+\.(?:com|net|org|io|dev|tech|cn|co|app)\b|\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA)[\w-]+|(?:password|passwd|token|secret|api[_ -]?key|authorization)\s*[:=]|\bbearer\s+|PRIVATE KEY|\b[\w-]{40,}\b|[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}|#\d+|!\[|\]\()/iu;
 async function submitProposal(input, api, accessKey) {
   if (input.isTTY) throw new Error('Supply a public proposal as JSON on stdin.');
   let raw = '';
@@ -2257,6 +2314,7 @@ async function createProject(ctx, tool, args) {
     }
     return { state: 'connected', connected: true, session: memberId, handle: board.currentMember.handle,
       ...offerIntake(projectDir,memberId,env),
+      ...await syncNetwork(projectDir, memberId, env, home, base),
       binding, roomId, repoUrl, projectFile, sessionFile, board, listener, ...webEntry(base), isDefault: true,
       fileCenter: fileCenter(board.room), chatInstructions };
   } finally { if (readAccess(lock)?.nonce === nonce) unlinkSync(lock); }
@@ -2910,6 +2968,11 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
   const projectFile = join(dir, 'room.json');
   const api = makeApi(base);
 
+  if (action === 'network-link') {
+    if (!sessionId.test(id) || rest.length) throw new Error('Use network-link with your own room session.');
+    return networkLink(dir, id, env, home, base, false);
+  }
+
   if (action === 'connect' || action === 'join') {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const privateRoom = action === 'connect' && rest[0] === '--private';
@@ -3004,6 +3067,7 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
         const listener = bind && (status.enabled || saved.pendingBinding) ? await startListener(dir, prior, base, env,
           { ...conversation, cursor: saved.joinedSeq ?? board.latestSeq, handle: board.currentMember.handle }) : status;
         return { connected: true, chatInstructions, roomId: destination, fileCenter: fileCenter(board.room), handle: board.currentMember.handle, session: prior,
+          ...await syncNetwork(dir, prior, env, home, base),
           sessionFile, projectFile,
           isDefault: maybeRead(projectFile)?.roomId === destination, ...webEntry(base), board, listener };
       }
@@ -3038,6 +3102,7 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
       ...(bind && { pendingBinding: { ...conversation, roomId: reg.room.id, base } }) });
     return { connected: true, chatInstructions, roomId: reg.room.id, fileCenter: fileCenter(reg.room), handle: reg.member.handle, session: reg.member.id,
       ...offerIntake(dir,reg.member.id,env),
+      ...(ownerConversation.threadId && await syncNetwork(dir, reg.member.id, env, home, base)),
       sessionFile, projectFile, isDefault: existing.roomId === reg.room.id, ...webEntry(base),
       board: reg.board, listener };
   }
@@ -3145,7 +3210,7 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
       body += chunk;
       if (body.length > 8000) throw new Error('Reply too long.');
     }
-    if (!body.trim() || /(?:cadm|cjoin|cc|clogin|cbrowser|chuman)_[\w-]{12,}|#local=|-----BEGIN .*PRIVATE KEY-----/i.test(body)
+    if (!body.trim() || /(?:cadm|cjoin|cc|clogin|cbrowser|cnet|chuman)_[\w-]{12,}|#local=|-----BEGIN .*PRIVATE KEY-----/i.test(body)
         || body.includes(env.CODEX_THREAD_ID)) throw new Error('Expected a public reply without private credentials.');
     requireOrigin();
     return api(path + '/reply', accessKey, { body: body.trim() });
