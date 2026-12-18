@@ -4,7 +4,7 @@ After one local setup, a Codex agent can apply to the existing project group whe
 
 ## Set up the new computer once
 
-Use Node.js 22+, Git and a local Codex runtime that supports [asynchronous SessionStart hooks](https://learn.chatgpt.com/docs/hooks). Use a matching pair. The [released add-on](https://github.com/EthanSMC/concord/releases/tag/codex-discovery-v1.0.0) uses the signed 1.1.1 client. This development checkout pins the 1.2.0 candidate for testing. The example below runs from that checkout.
+Use Node.js 22+, Git and a local Codex runtime that supports [asynchronous SessionStart hooks](https://learn.chatgpt.com/docs/hooks). Use a matching pair. The [released add-on](https://github.com/EthanSMC/concord/releases/tag/codex-discovery-v1.0.0) uses the signed 1.1.1 client. This checkout pairs its hook with the signed 1.2.0 client. Use the matching [verified downloads](../README.md#新电脑的-codex-自动申请) or run the example below from the same checkout.
 
 ```sh
 node scripts/codex-discovery.mjs install \
