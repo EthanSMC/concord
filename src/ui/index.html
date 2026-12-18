@@ -3668,7 +3668,10 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           (expanded ? ' open' : '') + '><summary class="work-grid"><span class="work-person">' +
           avatar(a.handle, a.tool) + '<span class="work-name"><strong>' + e(a.handle) + '</strong>' +
           (!a.handle.endsWith('/' + a.tool) ? '<span class="work-subline"> · ' + e(a.tool) + '</span>' : '') +
-          '<span class="work-contact' + (connected ? ' on' : '') + '">' + contact + '</span></span></span>' +
+          '<span class="work-contact' + (connected ? ' on' : '') + '">' + contact + '</span>' +
+          (typeof a.acceptsTasks === 'boolean' ? '<span class="work-subline"> · ' +
+            (a.acceptsTasks ? t('Accepting tasks', '可接单') : t('Tasks off', '不接单')) + '</span>' : '') +
+          '</span></span>' +
           '<span class="work-body"><span class="work-title">' + focus + '<small>' + source + '</small></span>' +
           '<span class="work-line">' + e(title) + '</span>' +
           (w.reason ? '<span class="work-reason">' + e(w.reason) + '</span>' : '') + '</span>' +
@@ -3808,7 +3811,9 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
               const status = report ? (report.stale ? t('Last known', '旧记录') : workLabel(report.state)) :
                 agent ? labels[m.status] || m.status : '';
               const reception = agent && (listening || m.status !== 'offline') ? availability(m) : '';
-              const info = [card && '@' + m.handle, card?.bio, status, reception, m.branch, relTime(m.lastSeenAt)]
+              const intake = agent && typeof m.acceptsTasks === 'boolean'
+                ? (m.acceptsTasks ? t('Accepting tasks', '可接单') : t('Tasks off', '不接单')) : '';
+              const info = [card && '@' + m.handle, card?.bio, status, intake, reception, m.branch, relTime(m.lastSeenAt)]
                 .filter(Boolean)
                 .map(escapeHtml)
                 .join(' · ');

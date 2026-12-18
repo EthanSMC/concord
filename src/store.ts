@@ -4,6 +4,7 @@ import { readBrief, type BriefQuery } from './brief.js';
 import { agentWork } from './agent-work.js';
 import { Proposals, type IssuePublisher } from './proposals.js';
 import { Delegations } from './signing/registry.js';
+import { TaskIntake } from './task-intake.js';
 import { CapabilityDirectory } from './capabilities.js';
 import { ProjectAdmission } from './admission.js';
 import { InputError } from './hosted.js';
@@ -99,6 +100,7 @@ export class ChannelStore {
   readonly admission: ProjectAdmission;
   readonly humans: Humans;
   readonly delegations: Delegations;
+  readonly intake: TaskIntake;
   private readonly proposals: Proposals;
   public readonly events: ChannelEventBus;
   // Volatile presence only. A check-in or open dashboard is not an agent waiting for work.
@@ -145,6 +147,7 @@ export class ChannelStore {
     this.admission = new ProjectAdmission(this.db, this);
     this.humans = new Humans(this.db);
     this.delegations = new Delegations(this.db, this);
+    this.intake = new TaskIntake(this.db, this);
     this.proposals = new Proposals(this.db);
     // Bound the hosted database to 2 GiB with SQLite's default 4 KiB pages.
     if (hosted) this.db.exec('PRAGMA max_page_count = 524288');
@@ -635,9 +638,16 @@ export class ChannelStore {
   }
 
   listPublicMembers(roomId: string): PublicMember[] {
+    const open = this.intake.openMembers(roomId);
     return this.listMembersWithTokens(roomId).map(({ token: _token, ...pub }) => ({
       ...pub, listening: this.waiting.has(pub.id), listeningForMentions: this.mentionWaits.has(pub.id),
+      ...(pub.agentTool !== 'human' && { acceptsTasks: open.has(pub.id) }),
     }));
+  }
+
+  intakeChanged(m: Member, enabled: boolean, events: ChannelEvent[]) {
+    this.recordEvent(m.roomId, 'room_updated', m.handle, null,
+      enabled ? 'Accepting tasks' : 'Task intake closed', { memberId: m.id, acceptsTasks: enabled }, events);
   }
 
   revokeMember(roomId: string, memberId: string): boolean {
@@ -1417,6 +1427,7 @@ export class ChannelStore {
         const request = ev.payload.assignment as { recipient?: string; protocol?: string } | undefined;
         if (options.includeAssignments && ev.type === 'message' && request?.recipient === member.id) {
           if (request.protocol === 'signing-v1') return false;
+          if (!this.intake.allowed(member.roomId, member.id, ev.seq)) return false;
           // Never wake an older coding executor for a transport-only task.
           if (request.protocol === 'receipt-v1') return !!options.includeReceipts;
           if (options.includeReceipts) return false;

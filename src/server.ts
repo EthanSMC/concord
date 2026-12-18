@@ -14,6 +14,7 @@ import { createConcordMcpServer, type McpAuthContext } from './mcp.js';
 import { AdmissionError } from './admission-proof.js';
 import { DelegationError, exact } from './signing/protocol.js';
 import { withDelegations } from './ui/delegations.js';
+import { intakeKey, intakeQuestion } from './task-intake.js';
 import { humanSessionSeconds } from './humans.js';
 import { briefRequested, ownerSessionSeconds, type ChannelStore } from './store.js';
 import type { DecisionStatus, Member, MessageKind, PresenceStatus, Room } from './types.js';
@@ -447,6 +448,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
               agentTool?: string;
               handle?: string;
               sessionLabel?: string;
+              taskPublicKey?: string;
               branch?: string;
               task?: string;
             }
@@ -470,6 +472,10 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         }
 
         const brief = briefRequested(body.view, body.agentTool);
+        if (body.taskPublicKey !== undefined && (!intakeKey.safeParse(body.taskPublicKey).success ||
+            body.agentTool.trim().toLowerCase() === 'human')) {
+          return sendJson(res, 400, { error: 'Invalid task control key.' });
+        }
         const handleBase = body.handle?.trim()
           ? body.handle.trim()
           : body.sessionLabel?.trim()
@@ -484,6 +490,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             branch: body.branch,
             task: body.task,
           });
+          if (body.taskPublicKey) store.intake.bind(member, body.taskPublicKey);
           const baseUrl = deriveBaseUrl(req, defaultPublicUrl);
           const { token, ...identity } = member;
           sendJson(res, 201, {
@@ -494,6 +501,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             },
             member: brief ? identity : member,
             accessKey: token,
+            ...(member.agentTool !== 'human' && { taskConsent: intakeQuestion }),
             mcpUrl: `${baseUrl}/mcp`,
             ...(brief ? { brief: store.agentBrief(member) } : {
               directMcpUrl: `${baseUrl}/mcp/t/${token}`, board: store.joinSnapshot(room.id),
@@ -614,6 +622,11 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         // Management rights do not include speaking or assigning as an agent.
         const writer = auth.role === 'member' && !auth.human && auth.member.agentTool !== 'human'
           ? auth.member : null;
+        if (pathname === '/api/agent/task-intake' && (req.method === 'GET' || req.method === 'POST')) {
+          if (!writer || !extractBearer(req)) return sendJson(res, 403, { error: 'full_agent_required' });
+          return sendJson(res, 200, req.method === 'GET' ? store.intake.status(writer)
+            : store.intake.set(writer, await readJsonBody(req, 2048)));
+        }
         if (pathname === '/api/agent/delegations' && req.method === 'POST') {
           if (!writer || !extractBearer(req)) return sendJson(res, 403, { error: 'full_agent_required' });
           const input = await readJsonBody(req, 8192);

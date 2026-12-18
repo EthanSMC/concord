@@ -96,6 +96,7 @@ export const unbind = z.strictObject({ roomId, memberId, project: hash, preview:
 export const createProject = z.strictObject({
   ticket: hash, repoUrl: z.string().min(1).max(512), name: z.string().trim().min(1).max(100),
   owner: z.string().trim().min(1).max(80), tool: z.enum(['codex','opencode','dsh','agy','claude']),
+  taskPublicKey: publicKey.optional(),
 });
 export const cloudApply = z.strictObject({ routeId, at: timestamp, submission });
 export const cloudQueue = z.strictObject({ grantId });

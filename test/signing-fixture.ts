@@ -22,6 +22,7 @@ export async function signingFixture(t: TestContext) {
   const member = (handle: string, agentTool = 'codex') =>
     store.createMember(room.id, { owner: handle, agentTool });
   const sender = member('mbp'), receiver = member('mini'), stranger = member('third');
+  store.intake.set(receiver, {roomId:room.id, memberId:receiver.id, enabled:true, ownerConfirmed:true, revision:0});
   const owner = store.humans.create({ name: 'Operator' });
   const admin = store.humans.create({ name: 'Admin' });
   const linked = member('owner', 'human');

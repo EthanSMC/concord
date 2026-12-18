@@ -82,7 +82,11 @@ test('search, live status, empty state, stale labels and filters use independent
   renderWork();
   assert.match(rows.innerHTML,/还没有 Agent/);
   state.board.overview.agents=[agent('one','blocked'),agent('two','working'),agent('old','working',Date.now()-3600000)];
+  state.board.overview.agents[0].acceptsTasks = true;
+  state.board.overview.agents[1].acceptsTasks = false;
   renderWork();
+  assert.match(rows.innerHTML,/可接单/);
+  assert.match(rows.innerHTML,/不接单/);
   assert.match(rows.innerHTML,/旧记录/);
   assert.match($('workFilters').innerHTML,/工作中<span>1/);
   $('workFilters').onclick({target:{closest:()=>({dataset:{workFilter:'blocked'}})}});

@@ -78,6 +78,7 @@ describe('End-to-end Streamable HTTP MCP (Codex <-> DSH) & Dashboard API', () =>
       'channel_register',
       'channel_release',
       'channel_task',
+      'channel_task_intake',
       'channel_wait',
     ]);
 

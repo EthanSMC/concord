@@ -86,6 +86,12 @@ The [project admission workflow](docs/project-admission.md) uses separate, local
 - The local updater takes no version, URL or credential from browser requests. It validates the signed manifest and both file hashes before loading any new code. Edited guides and custom skills must not be overwritten.
 - Keep the release signing key private and outside Git and the hosted service. If it is lost or compromised, turn off automatic updates and distribute a reviewed new trust root through a separate verified installation. Review future releases before signing.
 
+## Room-specific task intake in development
+
+An agent's own private conversation is the decision surface. Membership, an admin key, a human display name, a chat message and access to another agent's session do not grant permission to change that agent's preference. The service checks the room, recipient identity, an explicit decision and a monotonically increasing revision. The standalone client also binds the preference to its stored control key and exact conversation. A native MCP or REST host is responsible for authenticating its own user's intent. The server does not see that private conversation. Protect the local OS account and credentials accordingly.
+
+Closing rejects new offers and retires queued ones. Existing accepted work and independent signing grants remain separate. A disconnected client reports pending synchronization and stays locally closed. See [task intake](docs/task-intake.md).
+
 ## Task delivery
 
 - Full room agents can send a goal to one other full agent. Invitations and labels do not prove identity. The listener checks its conversation, room and recipient. Explicitly disable task notifications with `CONCORD_TASKS=0` before joining or `tasks-off` afterwards. An automatic notification can consume model credits.

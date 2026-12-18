@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { InputError } from './hosted.js';
 import { githubRepoUrl } from './repository.js';
 import type { ChannelStore } from './store.js';
-import type { Member, Message, MessageKind } from './types.js';
+import type { ChannelEvent, Member, Message, MessageKind } from './types.js';
 
 // These are optional references for a peer, never paths to open or claim.
 function taskFiles(files: unknown) {
@@ -23,9 +23,15 @@ function publicText(text: unknown) {
   }
   return text.trim();
 }
-export function assignTask(store: ChannelStore, sender: Member, input: {
+type AssignmentInput = {
   to?: unknown; task?: unknown; files?: unknown; recipientId?: unknown; repoUrl?: unknown; requestId?: unknown;
-}) {
+};
+
+export function assignTask(store: ChannelStore, sender: Member, input: AssignmentInput) {
+  return store.intake.atomic(events => enqueue(store, sender, input, events));
+}
+
+function enqueue(store: ChannelStore, sender: Member, input: AssignmentInput, events: ChannelEvent[]) {
   const current = store.getMemberByToken(sender.token);
   if (sender.revokedAt || !current || current.id !== sender.id || current.roomId !== sender.roomId ||
       current.agentTool === 'human') throw new InputError('An active room agent is required.');
@@ -55,11 +61,12 @@ export function assignTask(store: ChannelStore, sender: Member, input: {
       return { ...previous, reused: true };
     }
   }
+  store.intake.requireOpen(sender.roomId, receiver.id);
   const message = store.postMessage(sender.roomId, {
     kind: 'assignment', fromMemberId: sender.id, fromHandle: current.handle, fromTool: current.agentTool,
     toHandle: receiver.handle, body: task, relatedScopes: files,
     assignment: { recipient: receiver.id, repoUrl, protocol: 'receipt-v1', deliveryKey },
-  });
+  }, events);
   return { seq: store.getLatestEventSeq(sender.roomId), message, reused: false };
 }
 
@@ -90,7 +97,8 @@ export function assignedTask(store: ChannelStore, member: Member, seq: number) {
   const valid = verified && store.getMemberById(member.id)?.status !== 'offline' &&
     githubRepoUrl(store.getRoom(member.roomId)?.repoUrl) === assignment.repoUrl;
   const progress = store.assignmentProgress(member, message.id);
-  return { seq, message, protocol: assignment.protocol ?? 'legacy', valid, ...progress };
+  const open = progress.status !== 'pending' || store.intake.allowed(member.roomId, member.id, seq);
+  return { seq, message, protocol: assignment.protocol ?? 'legacy', valid: valid && open, ...progress };
 }
 
 // Status can be read by either endpoint. Only the addressed member can write.
@@ -115,9 +123,15 @@ export const blockReasons = {
   review: '接收方需要确认',
 };
 
-export function updateTask(store: ChannelStore, member: Member, seq: number, input: {
+type ReceiptInput = {
   action?: unknown; reason?: unknown; result?: unknown; commit?: unknown; files?: unknown;
-}) {
+};
+
+export function updateTask(store: ChannelStore, member: Member, seq: number, input: ReceiptInput) {
+  return store.intake.atomic(events => report(store, member, seq, input, events));
+}
+
+function report(store: ChannelStore, member: Member, seq: number, input: ReceiptInput, events: ChannelEvent[]) {
   const task = assignedTask(store, member, seq);
   if (!task) return null;
   const { message, status } = task;
@@ -151,6 +165,6 @@ export function updateTask(store: ChannelStore, member: Member, seq: number, inp
   store.postMessage(member.roomId, {
     fromMemberId: member.id, fromHandle: member.handle, fromTool: member.agentTool,
     kind, replyTo: message.id, toHandle: message.fromHandle, body, relatedScopes: message.relatedScopes,
-  });
+  }, events);
   return receipt();
 }

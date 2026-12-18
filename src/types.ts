@@ -41,7 +41,9 @@ export interface Member {
   revokedAt: string | null;
 }
 
-export type PublicMember = Omit<Member, 'token'> & { listening?: boolean; listeningForMentions?: boolean };
+export type PublicMember = Omit<Member, 'token'> & {
+  listening?: boolean; listeningForMentions?: boolean; acceptsTasks?: boolean;
+};
 
 export interface Claim {
   id: string;

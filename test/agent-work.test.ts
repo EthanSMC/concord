@@ -12,6 +12,7 @@ function fixture(t: TestContext) {
   const room = store.createRoom('Local', 'https://github.com/example/project');
   const a = store.createMember(room.id, { owner: 'owner', agentTool: 'codex' });
   const b = store.createMember(room.id, { owner: 'peer', agentTool: 'claude' });
+  store.intake.set(b, { roomId:room.id, memberId:b.id, enabled:true, ownerConfirmed:true, revision:0 });
   const human = store.createMember(room.id, { owner: 'person', agentTool: 'human' });
   const foreign = store.createRoom('Other project');
   const other = store.createMember(foreign.id, { owner: 'peer', agentTool: 'claude' });

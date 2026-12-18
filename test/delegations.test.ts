@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { currentRelease } from '../src/release.js';
 import { ChannelStore } from '../src/store.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -196,8 +198,15 @@ test('the first human room picker response includes work and the hosted panel le
   const scriptBlocks=[...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
   assert.ok(scriptBlocks.length >= 2);
   for(const [,script] of scriptBlocks) new Function(script);
-  const bundle=await (await f.web('client-update',{Authorization:'Bearer '+f.sender.token})).json();
-  assert.doesNotMatch(bundle.panel,/确认撤销/);
+  const update=await f.web('client-update',{Authorization:'Bearer '+f.sender.token});
+  const manifest = JSON.parse(readFileSync(new URL('../client-release.json', import.meta.url),'utf8'));
+  if (manifest.version !== currentRelease.id) {
+    assert.equal(update.status,503);
+    assert.equal((await update.json()).error,'Signed client update unavailable.');
+  } else {
+    assert.equal(update.status,200);
+    assert.doesNotMatch((await update.json()).panel,/确认撤销/);
+  }
 });
 
 test('stale, unreviewed and conflicting versions cannot use the release key',async t=>{

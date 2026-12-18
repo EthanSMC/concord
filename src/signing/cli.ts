@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { basename, isAbsolute, join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { setTimeout as delay } from 'node:timers/promises';
-import { SigningDevice, readPrivate } from './device.js';
+import { SigningDevice, readPrivate, type Call } from './device.js';
 import { DelegationError, matches, memberPattern, personPattern, requireValid } from './protocol.js';
 import { candidateAt, localReleaseSigner, releasePublicKey, reviewCandidate } from './release.js';
 import { agentTransport } from './transport.js';
@@ -38,7 +38,16 @@ function open(file: string) {
   requireValid(!binding || binding.roomId === s.roomId, 'wrong_identity');
   const identity = { service: binding?.base || s.serverUrl || 'https://concord.siduslab.tech', room: s.roomId, member };
   const transport = agentTransport(identity, s.accessKey);
-  return new SigningDevice(join(homedir(), '.config', 'concord', 'delegations'), identity, releasePublicKey, transport);
+  const choice = file.slice(0,-5) + '.intake.json';
+  const gated: Call = async <T>(input: Record<string, unknown>) => {
+    if (input.action === 'decision' && (input.packet as {data:{action:string}}).data.action === 'claim' &&
+        (s.taskControl || existsSync(choice))) {
+      const state = existsSync(choice) && JSON.parse(readPrivate(choice).toString());
+      requireValid(state?.synced === true && state.enabled === true, 'intake_disabled', 409);
+    }
+    return transport<T>(input);
+  };
+  return new SigningDevice(join(homedir(), '.config', 'concord', 'delegations'), identity, releasePublicKey, gated);
 }
 
 async function authorize(device: SigningDevice, id: string, controller: string) {
