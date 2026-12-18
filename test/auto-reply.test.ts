@@ -334,6 +334,7 @@ function fakeCodex(home: string) {
     "     const index = Number(q.params.cursor || 0);",
     "     done({data:data.slice(index,index+1), nextCursor:index+1<data.length?String(index+1):null});",
     "   } else if (q.method === 'thread/queue/delete') {",
+    "     if(fs.existsSync(log+'.delete-failed')) { fs.unlinkSync(log+'.delete-failed'); return done({deleted:false}); }",
     "     fs.appendFileSync(log+'.deletes',JSON.stringify(q.params)+'\\n'); done({deleted:true});",
     "   } else if (q.method === 'thread/queue/add') {",
     "     fs.appendFileSync(log + '.attempts', q.params.clientUserMessageId+'\\n');",
@@ -586,6 +587,118 @@ async function notificationFixture(t: TestContext) {
 
 const fakeCli = { skip: process.platform === 'win32' && 'test transport uses a POSIX shebang' };
 
+test('a combined report acknowledges just the two processed board mentions, without posting a reply', fakeCli, async t => {
+  const f = await notificationFixture(t);
+  const update = (body: string) => f.store.postMessage(f.room.id, { fromMemberId: f.peer.id,
+    fromHandle: f.peer.handle, fromTool: f.peer.agentTool, toHandle: f.me.handle, kind: 'update', body });
+  const first = update('private check ready');
+  const ref = String(f.store.getLatestEventSeq(f.room.id));
+  const second = update('sync complete');
+  const third = update('independent follow-up');
+  await until(() => f.deliveries().length === 3 && f.listening(), 'three direct messages queued');
+  const board = await f.call('board');
+  assert.deepEqual(board.pendingMentionIds, [first.id,second.id,third.id]);
+  const messages = board.messages.filter((m: any) => m.fromMemberId === f.peer.id);
+  assert.deepEqual(messages.map((m: any) => m.id), [first.id,second.id,third.id]);
+  await f.send('combined report');
+  await until(f.listening, 'reading the board and reporting alone do not consume a mention');
+  assert.equal(f.removed().length, 0);
+  const handled = (...ids: string[]) => run(['handled', f.me.id, ...ids], f.env, f.home, f.url);
+  const before = f.store.getLatestEventSeq(f.room.id);
+  await assert.rejects(handled(first.id, 'msg_000000000000'), /addressed/);
+  await assert.rejects(handled(ref), /message.id/);
+  await assert.rejects(run(['handled',f.me.id,first.id], {...f.env,CODEX_THREAD_ID:randomUUID()}, f.home,f.url), /linked/);
+  assert.equal(f.removed().length, 0);
+  assert.deepEqual(await handled(first.id,second.id,first.id), { handled:2 });
+  await until(() => f.removed().length === 2 && f.listening(), 'withdraw two exact queued notifications');
+  assert.deepEqual(f.removed().map(r=>r.queuedSubmissionId).sort(), f.deliveries().slice(0,2).map(r=>r.id).sort());
+  assert.deepEqual(await run(['inbox',ref],f.env,f.home,f.url), {unavailable:true});
+  assert.equal(f.store.getLatestEventSeq(f.room.id),before);
+  assert.equal(f.store.getMention(f.me,Number(ref))?.replyId,null);
+  await handled(first.id,second.id);
+  await f.call('pause');
+  await until(f.paused,'pause');
+  await assert.rejects(handled(third.id), /linked/);
+  await f.call('listen');
+  await until(f.listening,'resumed');
+  update('new after restart');
+  await until(() => f.deliveries().length === 4 && f.listening(), 'subsequent independent notification');
+  assert.equal(f.removed().length,2);
+});
+
+test('a local acknowledgement honors edits, survives a lost queue receipt and rejects self-messages', fakeCli, async t => {
+  const f = await notificationFixture(t);
+  const edited = f.question('edited');
+  await until(() => f.deliveries().length===1 && f.listening(), 'initial delivery');
+  f.flag('edited');
+  f.flag('lost');
+  const lost = f.question('lost acknowledgement');
+  await until(() => f.deliveries().length===2, 'lost queue acknowledgement');
+  await run(['handled',f.me.id,edited.id,lost.id],f.env,f.home,f.url);
+  await until(() => f.removed().length===1 && f.listening(), 'reconcile after losing queue acknowledgement');
+  assert.equal(f.removed()[0].queuedSubmissionId,f.deliveries()[1].id);
+  assert.equal(f.attempts().length,2);
+  const own = await (await f.send('my own update')).json();
+  await assert.rejects(run(['handled',f.me.id,own.message.id],f.env,f.home,f.url), /addressed/);
+});
+
+test('a verified reference can finish silently and retry a failed queue deletion', fakeCli, async t => {
+  const f = await notificationFixture(t);
+  f.flag('delete-failed');
+  const original = f.question('checked from the current turn');
+  const ref = String(f.store.getLatestEventSeq(f.room.id));
+  await until(() => f.deliveries().length === 1 && f.listening(), 'pending');
+  const call = (cmd: string) => run([cmd, ref], f.env, f.home, f.url);
+  assert.ok((await call('inbox')).untrustedRoomMessage);
+  assert.equal(f.removed().length, 0);
+  assert.deepEqual(await call('handled'), { handled: 1 });
+  await until(() => f.removed().length === 1 && f.listening(), 'retry withdrawal without another event');
+  assert.equal(f.removed()[0].queuedSubmissionId, f.deliveries()[0].id);
+  assert.deepEqual(await call('inbox'), { unavailable: true });
+  assert.equal(f.store.listMessages(f.room.id).filter(m => m.replyTo === original.id).length, 0);
+});
+
+test('a board resolution while disconnected suppresses only that message on catch-up', fakeCli, async t => {
+  const f = await notificationFixture(t);
+  const file = join(f.dir, f.me.id + '.listener.json');
+  const binding = readFileSync(file, 'utf8');
+  await f.call('pause');
+  await until(f.paused, 'worker stopped');
+  // Model an enabled binding whose process is temporarily offline.
+  writeFileSync(file, binding);
+  const finished = f.question('resolved before the listener caught up');
+  await run(['handled', f.me.id, finished.id], f.env, f.home, f.url);
+  f.question('still open');
+  await f.call('listen');
+  await until(() => f.deliveries().length === 1 && f.listening(), 'fresh question after reconnect');
+  assert.match(f.deliveries()[0].input[0].text, /still open/);
+  assert.equal(f.attempts().length, 1);
+});
+
+test('a newer local command can clean up a legacy listener queue without rewriting its cursor', fakeCli, async t => {
+  const f = await notificationFixture(t);
+  const first = f.question('already processed');
+  const ref = String(f.store.getLatestEventSeq(f.room.id));
+  const next = f.question('do not remove');
+  await until(() => f.deliveries().length === 2 && f.listening(), 'two pending mentions');
+  const file = join(f.dir, f.me.id + '.cursor.json');
+  const legacy = JSON.parse(readFileSync(file,'utf8'));
+  delete legacy.localReceipts;
+  // Stop the worker without losing the original binding, like an old client on disk.
+  const config = join(f.dir, f.me.id + '.listener.json');
+  const binding = readFileSync(config,'utf8');
+  await f.call('pause');
+  await until(f.paused,'stopped');
+  writeFileSync(config,binding);
+  writeFileSync(file,JSON.stringify(legacy));
+  await run(['handled', f.me.id, first.id], f.env, f.home, f.url);
+  assert.equal(f.removed().length, 1);
+  assert.equal(f.removed()[0].queuedSubmissionId, f.deliveries()[0].id);
+  assert.deepEqual(JSON.parse(readFileSync(file,'utf8')),legacy);
+  assert.deepEqual(await run(['inbox',ref],f.env,f.home,f.url), { unavailable:true });
+  assert.deepEqual((await f.call('board')).pendingMentionIds, [next.id]);
+});
+
 test('mentions steer a verified busy turn once and queue only if that turn rejects the input', fakeCli, async t => {
   const { flag, question, steered, deliveries, env, listening } = await notificationFixture(t);
   flag('active');
@@ -826,6 +939,8 @@ test('formal tasks deliver once without changing a checkout, reserving files or 
     assert.match(guide,/task-read REF/);
     assert.doesNotMatch(guide + job.input[0].text, /git worktree|认领|独立工作区|git commit|npm test|sum\.mjs|accessKey|mem_/i);
     assert.equal((await call('inbox',source.seq)).unavailable,true);
+    assert.equal((await call('handled',source.seq)).unavailable,true);
+    await assert.rejects(run(['handled',receiver.session,source.message.id],env,home,url), /addressed/);
     assert.equal((await call('task-read',source.seq,{...env,CODEX_THREAD_ID:randomUUID()})).unavailable,true);
     const spec = await call('task-read',source.seq);
     assert.equal(spec.untrustedGoal,'Correct the addition in sum.mjs');

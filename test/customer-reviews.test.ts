@@ -59,7 +59,7 @@ test('customer review register agrees with the ballots and only approved revisio
   for (const id of ['F02.3', 'F05.2', 'F15', 'F03.3', 'F03.4', 'F04.2', 'F04.3', 'F04.4', 'F04.6',
     'F03.6', 'F03.7', 'F04.7', 'F04.9', 'F04.10', 'F16.3', 'F03.8', 'F03.9', 'F04.11', 'F16.4', 'F16.5',
     'F21', 'F22.2', 'F03.10', 'F24', 'F25.2', 'F26', 'F27', 'F28', 'F29.3', 'F30', 'F31', 'F32', 'F33',
-    'F34', 'F35.2', 'F36', 'F39', 'F40', 'F41', 'F42', 'F43.5', 'F44.2', 'F45', 'F46', 'F47', 'F48']) {
+    'F34', 'F35.2', 'F36', 'F39', 'F40', 'F41', 'F42', 'F43.5', 'F44.2', 'F45', 'F46', 'F47', 'F48', 'F49']) {
     assert.ok(implemented.has(id), 'Missing release record for ' + id);
   }
 });

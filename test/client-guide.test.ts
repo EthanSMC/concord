@@ -30,6 +30,8 @@ test('skills stay short and command-free, preserve user files and never accept a
     assert.doesNotMatch(skill,/\.mjs|--public|inbox REF|task-start|[0-9]+\.[0-9]+\.[0-9]+/);
     const guide=readFileSync(path(name,'GUIDE.md'),'utf8');
     assert.ok(!guide.includes(env.CODEX_THREAD_ID));
+    if (name === 'concord') assert.match(guide, /actions\.handled/);
+    if (name === 'concord-mention') assert.match(guide, /handled REF/);
     assert.doesNotMatch(guide,/cadm_|cc_[\w-]{15,}|cjoin_|chuman_/);
     assert.match(guide,name==='concord'?/guide codex/:name==='concord-mention'?/inbox REF/:/task-read REF/);
   }
