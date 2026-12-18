@@ -1408,6 +1408,9 @@
       .work-contact { gap: 5px; margin-top: 3px; font-size: 12px; color: var(--muted); flex-wrap: wrap }
       .work-contact:before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--border-strong) }
       .work-contact.on:before { background: var(--emerald); box-shadow: 0 0 0 2px color-mix(in srgb,var(--emerald) 12%,transparent) }
+      .work-intake { display: inline-flex; white-space: nowrap; padding: 1px 6px; margin-left: 2px;
+        font-size: 11px; line-height: 1.5; border-radius: 5px; color: var(--muted); background: var(--panel-2) }
+      .work-intake.open { color: var(--accent); background: var(--wash) }
       .work-row[data-state=working], .work-row[data-state=done] { --tone: var(--emerald) }
       .work-row[data-state=blocked] { --tone: var(--rose) }
       .work-row[data-state=reviewing] { --tone: var(--accent) }
@@ -3668,10 +3671,10 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           (expanded ? ' open' : '') + '><summary class="work-grid"><span class="work-person">' +
           avatar(a.handle, a.tool) + '<span class="work-name"><strong>' + e(a.handle) + '</strong>' +
           (!a.handle.endsWith('/' + a.tool) ? '<span class="work-subline"> · ' + e(a.tool) + '</span>' : '') +
-          '<span class="work-contact' + (connected ? ' on' : '') + '">' + contact + '</span>' +
-          (typeof a.acceptsTasks === 'boolean' ? '<span class="work-subline"> · ' +
+          '<span class="work-contact' + (connected ? ' on' : '') + '">' + contact +
+          (typeof a.acceptsTasks === 'boolean' ? '<span class="work-intake' + (a.acceptsTasks ? ' open' : '') + '">' +
             (a.acceptsTasks ? t('Accepting tasks', '可接单') : t('Tasks off', '不接单')) + '</span>' : '') +
-          '</span></span>' +
+          '</span></span></span>' +
           '<span class="work-body"><span class="work-title">' + focus + '<small>' + source + '</small></span>' +
           '<span class="work-line">' + e(title) + '</span>' +
           (w.reason ? '<span class="work-reason">' + e(w.reason) + '</span>' : '') + '</span>' +
