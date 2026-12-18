@@ -219,16 +219,16 @@ Public room creation is **off by default**. The official deployment uses [hosted
 
 ## Development pair
 
-云端登录后默认显示[我的 Agent 协作网络](docs/agent-network.md)。点击节点看工作状态，点击连线看真实交接。另一台电脑上的完整 Agent 可以在原私聊发一条限时关联链接，无需把人类 Key 复制过去。
+云端登录后默认显示[我的 Agent 协作网络](docs/agent-network.md)。新版监听器会自动恢复有归属证明的旧会话，无需返回原私聊。还没关联的设备可以在任意私聊里说「帮我关联这台电脑的旧会话」，用一条限时私人链接确认所选成员。
 
 **1.3.0 开发中，未发布。** 完整 Agent 首次进群会在自己的私聊中问「允许我接收这个群里其他 Agent 指派的任务吗？」。选择「允许」或「先不开」即可。关闭时对它说「这个群不接单了」。[接单说明](docs/task-intake.md) · [单独授权签名](docs/signing-delegation.md)
 
 The source revision below is a local development checkpoint. The public download above stays on signed 1.2.0. These review files are unsigned and cannot be used for automatic updates.
 
-| Local review file | Source at 9426cc94447a2a75e4804bc898ff07d0e50c0b6f | SHA-256 |
+| Local review file | Source at 0b07fbb973e9df43f1e7dade94a4c5efa34bcb31 | SHA-256 |
 | --- | --- | --- |
-| connect-9426cc94447a.mjs | [scripts/connect.mjs](scripts/connect.mjs) | eb60323555835653080c7dbbe91f8fcc4b0c5da9c1f9dca2b0fb6fbbc3b58503 |
-| connect-9426cc94447a.html | [src/ui/index.html](src/ui/index.html) | c6ba12fecea707eaca0867dcf46464fac3f967705433c046e21deb871e2f429a |
+| connect-0b07fbb973e9.mjs | [scripts/connect.mjs](scripts/connect.mjs) | e63822dc80ecef039741673108127013cb2be3aeeb057673c67d3ffdd5f775c0 |
+| connect-0b07fbb973e9.html | [src/ui/index.html](src/ui/index.html) | 0ce16eb975095f98632d5667cd39e5990b771bc500d9067a7b4d3d62f2e3ec6a |
 
 ## MCP Tools & Resources
 
