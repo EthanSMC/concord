@@ -52,10 +52,7 @@
       }
       [hidden],
       [data-hosted='false'] .hosted-only,
-      [data-hosted='true'] .self-only,
-      html:not([data-local]) .local-only,
-      [data-local] .remote-only,
-      [data-local] #addMemberBtn {
+      [data-hosted='true'] .self-only {
         display: none !important;
       }
       body {
@@ -140,7 +137,6 @@
       .avatar,
       .member-row,
       .message-meta,
-      .composer-bar,
       .modal-header,
       .badge,
       .switches,
@@ -242,7 +238,6 @@
       .input:focus,
       .select:focus,
       .textarea:focus,
-      .composer:focus-within,
       .search:focus-within {
         border-color: var(--accent);
         box-shadow: 0 0 0 3px var(--wash);
@@ -304,8 +299,7 @@
       .gate-card label,
       .stack,
       .gate-card form,
-      .gate-card .remote-only,
-      .gate-card .local-only {
+      .gate-card .remote-only {
         display: flex;
         flex-direction: column;
         gap: 12px;
@@ -341,10 +335,6 @@
       .progress { color: var(--accent); font-size: 13px; line-height: 1.6 }
       .progress:empty { display: none }
       .progress[data-ok] { color: var(--emerald) }
-      #pairCode[aria-invalid="true"] { border-color: var(--rose) }
-      #pairCode:not(:placeholder-shown) { font: 600 20px var(--mono); letter-spacing: .28em; text-align: center }
-      #ownerLinkModal .modal { max-width: 400px }
-      #ownerLinkModal a { text-decoration: none; justify-content: center }
       #inviteGate { gap: 20px }
       #inviteGate .stack { gap: 6px }
       #inviteProject { color: var(--accent); text-decoration: none }
@@ -590,26 +580,6 @@
         padding-bottom: 4px;
         margin-bottom: 4px;
       }
-      #updateBtn.available { background: var(--wash); color: var(--accent); font-weight: 600 }
-      #updateNote { font-size: 12px; line-height: 1.5; margin: 3px 10px 7px; color: var(--muted) }
-      .update-switch {
-        flex: none;
-        margin-left: auto;
-        width: 30px;
-        padding: 3px;
-        border-radius: 12px;
-        background: var(--muted);
-      }
-      .update-switch::before {
-        content: '';
-        display: block;
-        width: 12px;
-        height: 12px;
-        border-radius: 50%;
-        background: #fff;
-      }
-      #autoUpdateBtn[aria-checked=true] .update-switch { background: var(--violet) }
-      #autoUpdateBtn[aria-checked=true] .update-switch::before { margin-left: auto }
       .menu-info {
         padding: 8px 10px 12px;
         margin-bottom: 4px;
@@ -831,27 +801,6 @@
         text-align: center;
         border-radius: 10px;
       }
-      .sent {
-        color: var(--dim);
-        font-size: 12px;
-      }
-      .reply {
-        position: absolute;
-        right: 7px;
-        top: 10px;
-        opacity: 0;
-        height: 31px;
-        min-width: 31px;
-      }
-      .msg-item:hover .reply,
-      .reply:focus-visible {
-        opacity: 1;
-      }
-      @media (hover: none) {
-        .reply {
-          opacity: 1;
-        }
-      }
       .kind-pill,
       .scope-chip,
       .branch-chip {
@@ -918,227 +867,25 @@
         font-size: 17px;
         margin-bottom: 4px;
       }
-      .scroll:has(.empty):not(:has(#decisionForm.is-editing)) {
+      .scroll:has(.empty) {
         display: grid;
         align-items: center;
-      }
-      #decisionForm.is-editing + #decisionsPane .empty {
-        display: none;
       }
       #olderBtn {
         display: flex;
         margin: 14px auto 0;
         color: var(--accent);
       }
-      /* Message composer */
-      .composer-wrap {
-        width: min(100%, 970px);
-        margin: auto auto 0;
-        padding: 10px clamp(18px, 3vw, 40px) 24px;
-        position: relative;
-      }
-      .composer {
-        position: relative;
-        border: 1px solid var(--border-strong);
-        box-shadow: 0 3px 13px #18254108;
-        border-radius: 16px;
-        background: var(--bg);
-        padding: 12px;
-        transition:
-          box-shadow 0.15s,
-          border-color 0.15s;
-      }
-      #recoverDraft { margin: 0 0 7px auto; color: var(--accent) }
-      #msgBodyInput {
-        width: 100%;
-        font-family: inherit;
-        background: none;
-        display: block;
-        outline: none;
-        resize: none;
-        border: 0;
-        padding: 4px 6px;
-        min-height: 43px;
-        max-height: 140px;
-        font-size: 15px;
-      }
-      .composer-bar {
-        gap: 7px;
-        margin-top: 4px;
-      }
-      #mentionBtn {
-        font-size: 13px;
-        flex: none;
-      }
-      #mentionBtn.task-target {
-        width: auto;
-        max-width: 38%;
-        color: var(--accent);
-        background: var(--wash);
-      }
-      #mentionBtn.task-target span {
-        display: block;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-      }
-      #mentionBtn.task-target svg { flex-shrink: 0 }
-      #mentionBtn:hover, #mentionBtn[aria-expanded='true'] {
-        color: var(--accent);
-        background: var(--wash);
-      }
-      #composerStatus {
-        min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        margin: 0 2px;
-      }
       .listening {
         color: var(--emerald);
       }
-      #mentionMenu, #kindPopup {
-        padding: 5px;
-        position: absolute;
-        bottom: calc(100% + 8px);
-        left: 0;
-        width: min(100%, 390px);
-        z-index: 2;
-        border: 1px solid var(--border);
-        border-radius: 14px;
-        box-shadow: 0 8px 28px #15183b1f;
-        background: var(--bg);
-        max-height: min(300px, 38dvh);
-        overflow-y: auto;
-        overscroll-behavior: contain;
-      }
-      #mentionMenu [role="option"] {
-        cursor: pointer;
-        display: flex;
-        gap: 10px;
-        align-items: center;
-        padding: 8px 10px;
-        border-radius: 9px;
-        min-height: 44px;
-      }
-      #mentionMenu [aria-selected="true"] {
-        background: var(--wash);
-        color: var(--accent);
-      }
-      #mentionMenu .avatar {
-        width: 30px;
-        height: 30px;
-        flex-basis: 30px;
-        border-radius: 9px;
-      }
-      #mentionMenu strong {
-        font-weight: 560;
-        min-width: 0;
-        text-overflow: ellipsis;
-        overflow: hidden;
-        white-space: nowrap;
-      }
-      #mentionMenu small {
-        margin-left: auto;
-        flex: none;
-      }
-      #mentionMenu p {
-        padding: 10px;
-      }
-      .inline-select {
-        position: relative;
-        display: flex;
-        align-items: center;
-        gap: 5px;
-        max-width: 34%;
-        background: var(--panel);
-        border-radius: 8px;
-        padding: 0 9px;
-        color: var(--muted);
-        height: 32px;
-        min-width: 0;
-      }
-      .inline-select svg {
-        width: 15px;
-        height: 15px;
-      }
-      #kindBtn {
-        font-size: 13px;
-        flex: none;
-        white-space: nowrap;
-        max-width: none;
-      }
-      #kindBtn:hover, #kindBtn[aria-expanded="true"], #kindBtn.selected {
-        background: var(--wash);
-        color: var(--accent);
-      }
-      #kindBtn[aria-expanded="true"] svg:last-child { transform: rotate(180deg) }
-      #kindPopup {
-        width: min(100%, 342px);
-        left: min(82px, max(0px, 100% - 342px));
-        padding: 6px;
-        max-height: min(375px, 52dvh);
-        box-shadow: var(--shadow), 0 5px 22px #14183612;
-        text-align: left;
-      }
-      #kindMenu [role=option] {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        cursor: pointer;
-        text-align: left;
-        width: 100%;
-        border-radius: 9px;
-        padding: 9px 11px;
-      }
-      @media (max-height: 680px) {
-        #kindMenu [role=option] { padding-block: 6px }
-      }
-      #kindMenu [role=option]:hover { background: var(--panel) }
-      #kindMenu [aria-selected=true] { color: var(--accent); background: var(--wash) }
-      #kindMenu [role=option]:focus-visible { outline-offset: -2px; outline-width: 2px }
-      #kindMenu [aria-selected=false] svg:last-child { visibility: hidden }
-      #kindMenu strong, #kindMenu small { display: block }
-      #kindMenu strong { font-size: 14px; font-weight: 600 }
-      #kindMenu code, #kindBtn code {
-        display: inline-block;
-        margin-left: 7px;
-        font: 12px ui-monospace, monospace;
-        color: var(--muted);
-      }
-      #kindMenu [aria-selected=true] code { color: var(--accent) }
       .kind-assignment .message-copy { padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px }
       .kind-assignment .task-result { color: var(--muted); font-size: 12px; margin-top: 7px; overflow-wrap: anywhere }
       .kind-assignment .task_done { color: var(--emerald) }
       .kind-assignment .task_blocked { color: var(--rose, #c0445b) }
-      #kindMenu small { color: var(--muted); line-height: 1.45; font-size: 12px }
-      #kindMenu svg:last-child { margin-left: auto; width: 16px; stroke-width: 2.4 }
-      #kindNote {
-        color: var(--muted);
-        font-size: 12px;
-        border-top: 1px solid var(--border);
-        margin: 5px 6px 0;
-        padding: 9px 5px 5px;
-      }
-      .inline-select svg:last-child {
-        width: 13px;
-        height: 13px;
-      }
-      .send {
-        width: 38px;
-        height: 38px;
-        padding: 0;
-        border-radius: 12px;
-      }
-      .send:disabled {
-        opacity: 1;
-        color: var(--dim);
-        background: var(--panel-2);
-        box-shadow: none;
-      }
       #jumpLatest {
         position: absolute;
-        top: -34px;
+        bottom: 16px;
         left: 50%;
         transform: translateX(-50%);
         border-radius: 28px;
@@ -1296,7 +1043,6 @@
       @media (max-width: 410px) {
         #mentionBtn span { display: none }
         #mentionBtn { width: 34px; justify-content: center }
-        #composerStatus { font-size: 11px }
         #unreadCount { padding: 0 4px; min-width: 16px }
       }
       .claim-item .scope-chip {
@@ -1362,10 +1108,7 @@
       .task-owner svg { width: 15px; height: 15px }
       .task-progress { border-top: 1px solid var(--border); padding-top: 9px; color: var(--lane) }
       .task-empty { font-size: 13px; color: var(--dim); text-align: center; padding: 20px 4px; border: 1px dashed var(--border-strong); border-radius: 9px }
-      #taskDetailModal .modal, #newTaskModal .modal { max-width: 530px }
-      #newTaskModal label { display: grid; gap: 6px }
-      #newTaskModal .textarea { min-height: 64px }
-      #newTaskModal .error:empty { display: none }
+      #taskDetailModal .modal { max-width: 530px }
       #taskInfo { display: grid; gap: 14px; overflow-wrap: anywhere }
       #taskInfo h3 { font-size: 17px; white-space: pre-wrap }
       .task-log { padding: 0 0 0 14px; margin: 0 0 0 5px; border-left: 2px solid var(--border); list-style: none }
@@ -1504,13 +1247,6 @@
         transform: translate(-50%, 0);
         opacity: 1;
       }
-      #pairNumber {
-        font: 600 32px var(--mono);
-        text-align: center;
-        letter-spacing: 6px;
-        color: var(--accent);
-        padding: 12px;
-      }
       #closePeople {
         display: none;
       }
@@ -1550,9 +1286,6 @@
         }
         .member-row .tool {
           opacity: 1;
-        }
-        .composer-wrap {
-          padding-bottom: max(16px, env(safe-area-inset-bottom));
         }
       }
       @media (max-width: 760px) {
@@ -1605,19 +1338,6 @@
           flex-basis: 32px;
           border-radius: 10px;
         }
-        .composer-wrap {
-          padding: 6px 12px max(12px, env(safe-area-inset-bottom));
-        }
-        .inline-select {
-          max-width: 37%;
-          padding: 0 7px;
-        }
-        .composer {
-          padding: 9px 10px;
-        }
-        #msgBodyInput {
-          font-size: 16px;
-        }
         #inviteBtn {
           padding: 6px 9px;
           min-height: 32px;
@@ -1650,23 +1370,98 @@
         .nav-btn svg {
           display: none;
         }
-        .inline-select {
-          gap: 3px;
-        }
-      }
-      @media (max-width: 540px) {
-        #kindBtn code { display: none }
-      }
-      @media (max-width: 410px) {
-        #kindBtn svg:first-child, #mentionBtn span { display: none }
-        #mentionBtn { min-width: 32px; justify-content: center }
-        .composer-bar { gap: 5px }
       }
       @media (max-width: 560px) {
         .nav { gap: clamp(8px, 3vw, 16px); padding: 0 10px; overflow-x: auto }
         .nav-btn { font-size: 13px }
-        .nav-btn svg, #decisionCount, #toggleDecisionFormBtn span { display: none }
-        #toggleDecisionFormBtn { padding: 6px }
+        .nav-btn svg, #decisionCount { display: none }
+      }
+      /* Agent work */
+      .nav { overflow-x: auto; scrollbar-width: none }
+      .nav-btn { flex: none }
+      #agentsView { container: work / inline-size; background: var(--bg) }
+      .work-wrap { max-width: 1200px; margin: 0 auto; padding: 36px clamp(22px,4cqw,56px) 40px }
+      .work-heading, .work-search, .work-filters, .work-person, .work-title, .work-contact,
+      .work-files, .work-signal { display: flex; align-items: center; min-width: 0 }
+      .work-heading { justify-content: space-between; gap: 16px }
+      #workHeading { font-size: clamp(22px, 2.4cqw, 30px); line-height: 1.25; font-weight: 650; letter-spacing: -.035em }
+      .work-search { width: min(28%,300px); gap: 9px; padding: 8px 12px; color: var(--dim);
+        border: 1px solid var(--border-strong); border-radius: 10px; background: var(--bg) }
+      .work-search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--wash) }
+      .work-search input { background: transparent; flex: 1; min-width: 0; padding: 0; border: 0; outline: 0; font-size: 13px }
+      .work-filters { flex-wrap: wrap; gap: 5px; margin: 24px 0 25px; font-size: 13px }
+      .work-filters button { border-radius: 7px; padding: 6px 11px; color: var(--muted) }
+      .work-filters button:hover { background: var(--panel) }
+      .work-filters button[aria-pressed=true] { color: var(--accent); background: var(--wash); font-weight: 600 }
+      .work-filters button span { font-variant-numeric: tabular-nums; margin-left: 7px; font-weight: 560 }
+      .work-grid { display: grid; align-items: center; gap: 20px;
+        grid-template-columns: minmax(148px, 1.12fr) minmax(220px, 2.1fr) minmax(104px, .9fr) 108px 18px }
+      .work-columns { padding: 10px 16px; font-size: 12px; font-weight: 560; color: var(--dim); background: var(--panel); border-radius: 8px }
+      .work-row { border-bottom: 1px solid var(--border); --tone: var(--muted); }
+      .work-row > summary { list-style: none; padding: 20px 16px; min-height: 92px; border-radius: 9px }
+      .work-row > summary::-webkit-details-marker { display: none }
+      .work-row > summary:hover, .work-row[open] > summary { background: var(--panel) }
+      .work-person { gap: 12px }
+      .work-person .avatar { width: 38px; height: 38px; flex: 0 0 38px; border-radius: 12px }
+      .work-person strong, .work-line { overflow-wrap: anywhere; font-size: 14px; font-weight: 570 }
+      .work-name, .work-body, .work-files > span { min-width: 0 }
+      .work-contact { gap: 5px; margin-top: 3px; font-size: 12px; color: var(--muted); flex-wrap: wrap }
+      .work-contact:before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--border-strong) }
+      .work-contact.on:before { background: var(--emerald); box-shadow: 0 0 0 2px color-mix(in srgb,var(--emerald) 12%,transparent) }
+      .work-row[data-state=working], .work-row[data-state=done] { --tone: var(--emerald) }
+      .work-row[data-state=blocked] { --tone: var(--rose) }
+      .work-row[data-state=reviewing] { --tone: var(--accent) }
+      .work-row[data-state=queued], .work-row[data-state=assigned] { --tone: var(--amber) }
+      .work-row[data-stale=true] { --tone: var(--muted) }
+      .work-title { gap: 7px; flex-wrap: wrap; line-height: 1.5; margin-bottom: 5px }
+      .work-signal { gap: 5px; font-size: 12px; font-weight: 620; color: var(--tone) }
+      .work-title small, .work-files code, .work-row time, .work-note, .work-subline, .work-detail dt {
+        font-size: 12px; font-weight: 440; color: var(--muted); line-height: 1.55 }
+      .work-line { line-height: 1.52; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden }
+      .work-row[open] .work-line { display: block }
+      .work-reason { color: var(--tone); font-size: 13px; overflow-wrap: anywhere }
+      .work-files { gap: 8px; font-size: 13px; font-variant-numeric: tabular-nums }
+      .work-files code { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: var(--mono) }
+      .work-chevron { transform: rotate(-90deg); color: var(--dim) }
+      .work-row[open] .work-chevron { transform: none; color: var(--accent) }
+      .work-row svg, .work-search svg { width: 16px; height: 16px; flex: none }
+      .work-person .avatar svg { width: 21px; height: 21px }
+      .work-row time { font-variant-numeric: tabular-nums }
+      .work-detail { padding: 16px 20px 20px 33px; border-left: 2px solid var(--tone);
+        margin: 2px 0 14px 34px; display: grid; grid-template-columns: minmax(0,1.3fr) minmax(0,1fr); gap: 18px 30px }
+      .work-detail dl { margin: 0; min-width: 0 }
+      .work-detail dd { font-size: 13px; margin: 4px 0 0; overflow-wrap: anywhere; white-space: pre-wrap }
+      .work-detail code { font-family: var(--mono); font-size: 12px }
+      .work-detail dd + dt { margin-top: 12px }
+      .work-detail li { display: flex; flex-wrap: wrap; gap: 4px 10px; justify-content: space-between; align-items: baseline }
+      .work-detail ul { padding: 0; margin: 0 }
+      .work-detail li + li { margin-top: 6px }
+      .work-note { margin: 20px 16px; color: var(--dim) }
+      #workRows .empty { padding: 65px 15px }
+      @container work (max-width: 850px) {
+        .work-grid { grid-template-columns: minmax(130px, .85fr) minmax(0, 1.8fr) 98px 16px; gap: 12px }
+        .work-columns span:nth-child(3) { display: none }
+        .work-files { grid-row: 2; grid-column: 2; margin-top: -6px; font-size: 12px; color: var(--muted) }
+        .work-files code { display: inline; margin-left: 6px; overflow-wrap: anywhere; white-space: normal }
+        .work-search { width: 40% }
+      }
+      @container work (max-width: 600px) {
+        .work-wrap { padding: 20px 16px 30px }
+        .work-heading { display: grid; grid-template-columns: minmax(0,1fr); gap: 15px }
+        .work-search { width: 100% }
+        .work-search input { font-size: 16px }
+        .work-filters { margin: 12px 0; gap: 3px }
+        .work-filters button { padding: 6px 8px; font-size: 12px }
+        .work-columns { display: none }
+        .work-grid { grid-template-columns: minmax(0,1fr) auto 16px; gap: 9px }
+        .work-row > summary { padding: 17px 5px }
+        .work-person { gap: 10px }
+        .work-body, .work-files { grid-column: 1 / -1; padding-left: 48px }
+        .work-body { grid-row: 2 }
+        .work-files { grid-row: 3; margin-top: 0 }
+        .work-signal { font-size: 13px }
+        .work-detail { grid-template-columns: minmax(0,1fr); margin-left: 20px; padding: 11px 12px 12px 20px; gap: 12px }
+        .work-note { margin: 15px 0 }
       }
       @media (prefers-reduced-motion: reduce) {
         * {
@@ -2022,7 +1817,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           />
           <button id="authSubmitBtn" class="btn btn-primary" data-zh="进入房间">Connect</button>
         </form>
-        <p class="hint" data-zh="房主可以在本机面板点「更多 → 房主登录云端」，用原身份登录。">To return as owner, choose More → Owner sign-in on the local dashboard.</p>
+        <p class="hint" data-zh="已有房间？请用人类 Key 登录并选择你的房间。">Sign in with your Human Key to return to your rooms.</p>
         <details class="hosted-only">
           <summary data-zh="创建新房间">Create a private room</summary>
           <form id="hostedCreate">
@@ -2040,31 +1835,6 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         >
           Connect a coding agent
         </a>
-      </div>
-      <div class="local-only" id="pairView">
-        <h1 data-zh="连接这台电脑上的房间">Connect this browser</h1>
-        <p class="hint" data-zh="在已打开房间的浏览器里，点右上角「更多」→「连接其他浏览器」，取得 6 位配对码。">
-          In the browser with your room open, choose More → Connect another browser for a 6-digit code.
-        </p>
-        <form id="pairForm" novalidate>
-          <input
-            class="input"
-            id="pairCode"
-            aria-describedby="pairProgress authError"
-            placeholder="6-digit code"
-            data-ph="输入 6 位配对码"
-            inputmode="numeric"
-            pattern="[0-9]{6}"
-            maxlength="12"
-            autocomplete="one-time-code"
-            required
-          />
-          <button id="pairSubmit" class="btn btn-primary" data-zh="连接">Connect</button>
-          <div class="progress" id="pairProgress" role="status" aria-live="polite"></div>
-        </form>
-        <p class="hint" data-zh="也可以双击原来的 Concord 快捷方式，在默认浏览器直接进入。">
-          You can also open the original Concord shortcut to enter in your default browser.
-        </p>
       </div>
       <div id="authError" role="status" class="error"></div>
     </section>
@@ -2113,28 +1883,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
               <strong id="localIdentity"></strong>
               <small id="roomRef"></small>
               <small class="thread-name" id="versionInfo" hidden></small>
-              <span class="thread-name" id="threadName" hidden></span>
             </div>
-            <div class="local-only" id="clientUpdates">
-              <button class="tool" id="updateBtn" type="button">
-                <svg aria-hidden="true"><use href="#i-refresh"></use></svg>
-                <span id="updateLabel" data-zh="检查更新">Check for updates</span>
-              </button>
-              <button class="tool" type="button" id="autoUpdateBtn" role="switch" aria-checked="true" hidden>
-                <svg aria-hidden="true"><use href="#i-arrow-down"></use></svg>
-                <span data-zh="自动更新">Auto-update</span>
-                <span class="update-switch" aria-hidden="true"></span>
-              </button>
-              <p role="status" id="updateNote" hidden></p>
-            </div>
-            <button class="tool" id="listenerBtn" hidden>
-              <svg aria-hidden="true"><use href="#i-link-2"></use></svg>
-              <span id="listenerLabel"></span>
-            </button>
-            <button class="tool" id="tasksBtn" hidden aria-pressed="false">
-              <svg aria-hidden="true"><use href="#i-merge"></use></svg>
-              <span id="tasksLabel"></span>
-            </button>
             <button class="tool remote-only" id="myRoomsBtn" hidden><svg aria-hidden="true"><use href="#i-users"></use></svg><span data-zh="我的房间">My rooms</span></button>
             <button class="tool" id="nameBtn">
               <svg aria-hidden="true"><use href="#i-pencil"></use></svg>
@@ -2155,14 +1904,6 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             <button class="tool" id="addMemberBtn">
               <svg aria-hidden="true"><use href="#i-user-plus"></use></svg>
               <span data-zh="创建助手账号">Pre-create account</span>
-            </button>
-            <button class="tool local-only" id="ownerLinkBtn" hidden>
-              <svg aria-hidden="true"><use href="#i-key-round"></use></svg>
-              <span data-zh="房主登录云端">Owner sign-in</span>
-            </button>
-            <button class="tool local-only" id="pairBtn">
-              <svg aria-hidden="true"><use href="#i-monitor-smartphone"></use></svg>
-              <span data-zh="连接其他浏览器">Connect another browser</span>
             </button>
             <button class="tool remote-only" id="copyKeyBtn">
               <svg aria-hidden="true"><use href="#i-key-round"></use></svg>
@@ -2186,14 +1927,18 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       <main class="workspace">
         <section class="chat">
           <nav class="nav">
-            <button data-pane="chatView" class="nav-btn active" aria-pressed="true">
+            <button data-pane="agentsView" class="nav-btn active" aria-pressed="true">
+              <svg aria-hidden="true"><use href="#i-bot"></use></svg>
+              <span data-zh="Agent">Agents</span>
+            </button>
+            <button data-pane="chatView" class="nav-btn" aria-pressed="false">
               <svg aria-hidden="true"><use href="#i-message-circle"></use></svg>
-              <span data-zh="对话">Chat</span>
+              <span data-zh="消息">Messages</span>
               <span id="unreadCount" aria-live="polite" hidden></span>
             </button>
             <button data-pane="tasksView" class="nav-btn" aria-pressed="false">
               <svg aria-hidden="true"><use href="#i-kanban"></use></svg>
-              <span data-zh="任务看板">Tasks</span>
+              <span data-zh="任务">Tasks</span>
             </button>
             <button data-pane="decisionsView" class="nav-btn" aria-pressed="false">
               <svg aria-hidden="true"><use href="#i-bookmark-check"></use></svg>
@@ -2205,16 +1950,32 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
               <span data-zh="动态">Activity</span>
             </button>
             <div class="spacer"></div>
-            <button id="findBtn" class="tool" data-title="Search messages|搜索消息" aria-expanded="false">
+            <button id="findBtn" hidden class="tool" data-title="Search messages|搜索消息" aria-expanded="false">
               <svg aria-hidden="true"><use href="#i-search"></use></svg>
-            </button>
-            <button id="toggleDecisionFormBtn" class="btn btn-sm" hidden data-title="Record a decision|记录决策">
-              <svg aria-hidden="true"><use href="#i-plus"></use></svg>
-              <span data-zh="记录">Record</span>
             </button>
           </nav>
           <div id="conflictBanner" class="conflict-banner" style="display: none"></div>
-          <div id="chatView" data-view>
+          <section id="agentsView" class="scroll" data-view aria-labelledby="workHeading">
+            <div class="work-wrap">
+              <div class="work-heading">
+                <h1 id="workHeading" data-zh="Agent 工作进度">Agent progress</h1>
+                <label class="work-search">
+                  <svg aria-hidden="true"><use href="#i-search"></use></svg>
+                  <input id="workSearch" type="search" placeholder="Search agents or tasks" data-ph="搜索 Agent 或任务" />
+                </label>
+              </div>
+              <div id="workFilters" class="work-filters" role="group" data-title="Filter by work status|筛选工作状态"></div>
+              <div class="work-columns work-grid" aria-hidden="true">
+                <span data-zh="Agent / 联系情况">Agent / contact</span>
+                <span data-zh="工作内容">Work</span>
+                <span data-zh="有效认领">Active claims</span>
+                <span data-zh="最后进展">Last progress</span>
+              </div>
+              <div id="workRows"></div>
+              <p class="work-note" id="workNote" hidden></p>
+            </div>
+          </section>
+          <div id="chatView" data-view hidden>
             <div id="searchBar" class="search row" hidden>
               <svg aria-hidden="true"><use href="#i-search"></use></svg>
               <input
@@ -2228,80 +1989,22 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
               </button>
             </div>
             <div class="scroll" id="messageFeed" role="log" aria-label="Messages" tabindex="0"></div>
-            <div class="composer-wrap">
+            <div class="jump-wrap">
               <button id="jumpLatest" class="btn btn-sm" hidden>
                 <svg aria-hidden="true"><use href="#i-arrow-down"></use></svg>
                 <span data-zh="新消息">New messages</span>
               </button>
-              <button id="recoverDraft" class="btn btn-sm" type="button" hidden></button>
-              <form id="messageForm" class="composer">
-                <div id="mentionMenu" role="listbox" hidden></div>
-                <textarea
-                  id="msgBodyInput"
-                  autocomplete="off"
-                  aria-autocomplete="list"
-                  aria-haspopup="listbox"
-                  aria-controls="mentionMenu"
-                  aria-describedby="composerStatus"
-                  rows="1"
-                  maxlength="8000"
-                  placeholder="Message everyone…"
-                  data-ph="发消息给大家…"
-                  required
-                ></textarea>
-                <div class="composer-bar">
-                  <button id="mentionBtn" type="button" class="inline-select" aria-controls="mentionMenu" aria-expanded="false" data-title="Mention a member|提及成员">
-                    <svg aria-hidden="true"><use href="#i-at-sign"></use></svg>
-                    <span id="mentionLabel" data-zh="提及">Mention</span>
-                  </button>
-                  <button type="button" class="inline-select" id="kindBtn" aria-controls="kindMenu" aria-haspopup="listbox" aria-expanded="false"></button>
-                  <div id="kindPopup" hidden>
-                    <div id="kindMenu" role="listbox" aria-describedby="kindNote"></div>
-                    <p id="kindNote"></p>
-                  </div>
-                  <div class="spacer"></div>
-                  <small class="meta" id="composerStatus" role="status"></small>
-                  <button id="sendBtn" type="submit" class="btn btn-primary send" data-title="Send|发送" disabled>
-                    <svg aria-hidden="true"><use href="#i-arrow-up"></use></svg>
-                  </button>
-                </div>
-              </form>
             </div>
           </div>
           <section id="tasksView" data-view hidden>
             <div class="row task-tools">
               <select class="select" id="taskFilter" data-title="Filter by assignee|按负责人筛选"></select>
-              <span class="spacer"></span>
-              <button class="btn btn-primary" id="newTask">
-                <svg aria-hidden="true"><use href="#i-plus"></use></svg><span data-zh="新建任务">New task</span>
-              </button>
             </div>
             <div id="taskStatus" class="hint" role="status" hidden></div>
             <div id="taskLanes" class="task-lanes scroll"></div>
           </section>
           <section id="decisionsView" class="scroll" data-view hidden>
             <div class="conversation">
-              <form class="stack callout" id="decisionForm" style="display: none">
-                <input id="decTitleInput" class="input" placeholder="Decision title" data-ph="决策标题" required />
-                <input
-                  id="decScopesInput"
-                  class="input"
-                  placeholder="Files (optional, comma separated)"
-                  data-ph="相关文件（选填，逗号分隔）"
-                />
-                <textarea
-                  id="decBodyInput"
-                  class="textarea"
-                  placeholder="What did you agree on?"
-                  data-ph="记录团队达成的共识"
-                  required
-                ></textarea>
-                <div class="row">
-                  <span class="spacer"></span>
-                  <button type="button" id="cancelDecisionBtn" class="btn" data-zh="取消">Cancel</button>
-                  <button class="btn btn-primary" data-zh="保存决策">Save decision</button>
-                </div>
-              </form>
               <div id="decisionsPane"></div>
             </div>
           </section>
@@ -2342,26 +2045,6 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           </section>
         </aside>
       </main>
-    </div>
-    <div id="newTaskModal" class="modal-backdrop">
-      <div class="modal">
-        <div class="modal-header">
-          <strong class="modal-title" data-zh="新建任务">New task</strong>
-          <button class="tool" data-close-modal="newTaskModal" data-title="Close|关闭"><svg aria-hidden="true"><use href="#i-x"></use></svg></button>
-        </div>
-        <form id="taskForm" class="modal-body">
-          <label><span data-zh="负责人">Assign to</span><select id="taskAssignee" class="select" required></select></label>
-          <label><span data-zh="任务目标">Goal</span>
-            <textarea id="taskGoal" class="textarea" rows="4" maxlength="2000" required data-ph="描述要完成的工作和验收条件" placeholder="What should change? How will you check it?"></textarea>
-          </label>
-          <label><span data-zh="文件范围（选填）">Files (optional)</span>
-            <textarea id="taskFiles" class="textarea" rows="2" data-ph="每行一个相对路径，留空由助手选择" placeholder="One relative path per line, or let the agent choose"></textarea>
-          </label>
-          <p class="hint" data-zh="开启自动接单的助手会在独立分支执行任务、测试并本地提交。">Agents with auto-accept enabled work on a separate branch, test and commit locally.</p>
-          <div id="taskError" class="error" role="alert"></div>
-          <button id="assignTask" class="btn btn-primary" data-zh="指派任务">Assign task</button>
-        </form>
-      </div>
     </div>
     <div id="taskDetailModal" class="modal-backdrop">
       <div class="modal">
@@ -2442,41 +2125,6 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           <input id="humanHandleInput" class="input" autocomplete="nickname" maxlength="48" required />
           <button class="btn btn-primary" data-zh="保存">Save</button>
         </form>
-      </div>
-    </div>
-    <div id="ownerLinkModal" class="modal-backdrop">
-      <div class="modal">
-        <div class="modal-header">
-          <strong data-zh="房主登录云端">Owner sign-in</strong>
-          <button class="tool" data-close-modal="ownerLinkModal" data-title="Close|关闭">
-            <svg aria-hidden="true"><use href="#i-x"></use></svg>
-          </button>
-        </div>
-        <div class="modal-body">
-          <p id="ownerLinkNote" role="status"></p>
-          <a id="openOwnerLink" class="btn btn-primary" target="_blank" rel="noopener noreferrer" hidden data-zh="以房主身份打开云端">Open as owner</a>
-          <button id="copyOwnerLink" class="btn" hidden data-zh="复制一次性登录链接">Copy one-time sign-in link</button>
-        </div>
-      </div>
-    </div>
-    <div id="pairModal" class="modal-backdrop">
-      <div class="modal" style="max-width: 390px">
-        <div class="modal-header">
-          <strong data-zh="连接其他浏览器">Connect another browser</strong>
-          <button class="tool" data-close-modal="pairModal" data-title="Close|关闭">
-            <svg aria-hidden="true"><use href="#i-x"></use></svg>
-          </button>
-        </div>
-        <div class="modal-body">
-          <p data-zh="在这台电脑的其他浏览器打开以下地址，输入配对码。">
-            Open this address in another browser on this computer and enter the code.
-          </p>
-          <button id="copyLocalBtn" class="btn"></button>
-          <strong id="pairNumber"></strong>
-          <p class="hint" data-zh="仅限本人使用，2 分钟内有效。邀请朋友请使用「邀请」。">
-            For your use only. Expires in two minutes. Use Invite for friends.
-          </p>
-        </div>
       </div>
     </div>
 
@@ -2703,10 +2351,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       }
 
       const hosted = document.documentElement.dataset.hosted === 'true';
-      const localOrigin = document.documentElement.dataset.local;
 
       function getBaseUrl() {
-        if (localOrigin) return localOrigin;
         if (hosted) return window.location.origin;
         const raw = ($('publicUrlInput').value || window.location.origin).trim();
         return raw.replace(/\/+$/, '') || window.location.origin;
@@ -2740,13 +2386,6 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       }
 
       function initKey() {
-        if (localOrigin) {
-          // The temporary key works only with this local process.
-          const launch = new URLSearchParams(location.hash.slice(1)).get('local');
-          if (location.hash) history.replaceState({}, '', '/');
-          if (launch) localStorage.setItem('concord_local', launch);
-          return localStorage.getItem('concord_local') || '';
-        }
         const params = new URLSearchParams(window.location.search);
         const urlKey = params.get('key');
         if (urlKey) {
@@ -2795,7 +2434,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           $('inviteRoomSummary').textContent = info.room.name;
           const saved = localStorage.getItem('concord_key');
           if (saved) {
-            fetch('/api/board', { headers: { Authorization: 'Bearer ' + saved } })
+            fetch('/api/board?view=dashboard', { headers: { Authorization: 'Bearer ' + saved } })
               .then(res => res.ok ? res.json() : null).then(board => {
                 if (board?.room.id !== info.room.id || state.inviteJoinKey !== joinKey) return;
                 const button = $('inviteReturn');
@@ -2828,7 +2467,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         }
       }
 
-      const cloud = hosted && !localOrigin;
+      const cloud = hosted;
       let person, pendingInvite = '', humanBusy = false;
       function humanNote(message = '', error = false) {
         $('humanNote').textContent = message;
@@ -3034,7 +2673,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           history.replaceState({}, '', '/');
           return openHumanGate();
         }
-        if (!localOrigin && location.hash.startsWith('#owner=')) {
+        if (location.hash.startsWith('#owner=')) {
           const ticket = location.hash.slice(7);
           history.replaceState({}, '', '/');
           showAuthGate();
@@ -3043,7 +2682,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           $('ownerRedeem').onclick = () => redeemOwner(ticket);
           return;
         }
-        const urlInvite = !localOrigin && detectInviteFromUrl();
+        const urlInvite = detectInviteFromUrl();
         if (urlInvite) {
           history.replaceState({}, '', '/');
           await showInviteLanding(urlInvite);
@@ -3069,7 +2708,6 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           $('inviteGate').style.display = 'none';
           $('app').style.display = 'flex';
           requestAnimationFrame(() => {
-            updateComposer();
             latest();
           });
           connectSse();
@@ -3082,9 +2720,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             return openHumanGate(t('Check your connection or sign in again.', '请检查网络或重新登录。'));
           }
           showAuthGate(
-            localOrigin
-              ? t('Unable to connect. Reopen your shortcut.', '连接失败，请重新打开本机快捷方式。')
-              : t('Check your connection or access key.', '请检查网络连接或访问密钥。')
+            t('Check your connection or access key.', '请检查网络连接或访问密钥。')
           );
         }
       }
@@ -3101,7 +2737,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       async function loadBoard(initialBoard) {
         const key = state.key;
         const revision = ++boardRequest;
-        const data = initialBoard || await api('/api/board');
+        const data = initialBoard || await api('/api/board?view=dashboard');
         if (key !== state.key || revision < lastBoardRequest) return;
         lastBoardRequest = revision;
         // Retain history only across overlapping pages for this exact identity.
@@ -3116,11 +2752,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         }
         state.role = data.role;
         state.board = data;
-        if (localOrigin && data.localUpdate && !updateBusy) {
-          updateInfo = data.localUpdate;
-          watchUpdate();
-        }
-        if (!localOrigin && data.currentMember && !key.startsWith('person_')) {
+        if (data.currentMember && !key.startsWith('person_')) {
           const me = data.members.find((m) => m.id === data.currentMember.id);
           if (me) me.token = state.key;
         }
@@ -3132,7 +2764,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         // page. Re-read after gaps in the event history as well as task events.
         if (activePane === 'tasksView' && prior && (data.recentEvents[0]?.seq > prior.latestSeq ||
           data.recentEvents.some(ev => ev.seq > prior.latestSeq &&
-            ['assignment', 'task_working', 'task_blocked', 'task_done'].includes(ev.payload?.message?.kind)))) {
+            ['assignment', 'task_accepted', 'task_declined', 'task_working', 'task_blocked', 'task_done'].includes(ev.payload?.message?.kind)))) {
           void loadTasks();
         }
         receiveMessages(data);
@@ -3159,7 +2791,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             signal: controller.signal,
           });
           if (res.status === 401) {
-            const stored = localOrigin ? 'concord_local' : 'concord_key';
+            const stored = 'concord_key';
             if (localStorage.getItem(stored) === state.key) localStorage.removeItem(stored);
             if (cloud) return openHumanGate(t('Room access ended. Sign in again.', '房间访问已结束，请重新登录。'));
             showAuthGate(t('Access has ended.', '访问已失效。'));
@@ -3173,7 +2805,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           // Catch messages sent during startup without re-reading the same snapshot.
           if (reconnecting && activePane === 'tasksView') void loadTasks();
           if (reconnecting || res.headers.get('X-Concord-Seq') !== String(state.board.latestSeq)) scheduleRefresh();
-          else updateComposer();
+          renderWork();
           const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
           let buffer = '';
           for (;;) {
@@ -3195,7 +2827,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
                 if (message) {
                   message.queuedBy = [...new Set([...(message.queuedBy || []), event.memberId])];
                   renderMessages();
-                } else scheduleRefresh();
+                }
+                if (task || !message || message.kind === 'assignment') scheduleRefresh();
                 continue;
               }
               if (event.type === 'listening') {
@@ -3203,6 +2836,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
                 if (member) {
                   member.listening = event.listening;
                   member.listeningForMentions = event.listeningForMentions;
+                  const agent = state.board?.overview?.agents.find(a => a.id === event.memberId);
+                  if (agent) agent.contact.listening = !!event.listeningForMentions;
                   renderBoard();
                 }
                 continue;
@@ -3217,7 +2852,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         if (!controller.signal.aborted) {
           $('liveLabel').textContent = t('Retrying', '重连中');
           pill.classList.add('offline');
-          updateComposer();
+          renderWork();
           setTimeout(() => {
             if (!controller.signal.aborted) connectSse();
           }, 3000);
@@ -3229,7 +2864,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       const icon = (name) => '<svg aria-hidden="true"><use href="#i-' + name + '"></use></svg>';
       const narrow = matchMedia('(max-width:900px)');
       let boardRequest = 0, lastBoardRequest = 0;
-      let activePane = 'chatView',
+      let activePane = 'agentsView',
         currentRoom = '',
         feedSignature = '',
         lastMessage = '';
@@ -3255,12 +2890,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         }
         $('themeLabel').textContent =
           root.dataset.theme === 'dark' ? t('Light theme', '浅色模式') : t('Dark theme', '深色模式');
-        $('disconnectLabel').textContent = localOrigin
-          ? t('Stop local dashboard', '关闭本机面板')
-          : t('Disconnect', '退出房间');
-        $('mentionMenu').setAttribute('aria-label', t('Mention a member', '提及成员'));
+        $('disconnectLabel').textContent = t('Disconnect', '退出房间');
         $('messageFeed').setAttribute('aria-label', t('Messages', '消息'));
-        renderKind();
         $('liveLabel').textContent = $('livePill').classList.contains('offline')
           ? t('Connecting', '连接中')
           : t('Connected', '已连接');
@@ -3286,159 +2917,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         $('moreMenu').hidden = !open;
         $('moreBtn').setAttribute('aria-expanded', String(open));
         if (open && narrow.matches) showPeople(false);
-        if (open && localOrigin) {
-          updateNote = '';
-          void localListener();
-          if (!updateBusy && !updateInfo?.available) void checkUpdate('check', true);
-          else renderVersion();
-        }
       }
-      let updateInfo, updateBusy = '', updateNote = '', updatePoll, updateTries = 0;
-      function switchingListener() {
-        return updateInfo?.listenerVersion && updateInfo.listenerVersion !== updateInfo.version;
-      }
-      function panelReady() {
-        return updateInfo && !updateInfo.damaged && !switchingListener() && updateInfo.version !== root.dataset.clientVersion;
-      }
-      function safeToReload() {
-        return !composing && !outbox.sending && !unsent.length && !$('msgBodyInput').value &&
-          !$('decisionForm').classList.contains('is-editing') && !document.querySelector('.modal-backdrop.open');
-      }
-      function renderVersion(serverVersion = state.board?.version) {
-        const local = root.dataset.clientVersion;
-        const version = $('versionInfo');
-        const info = updateInfo || {};
-        const latest = info.latest || serverVersion;
-        version.hidden = !(latest || local);
-        version.textContent = local && latest && local !== latest
-          ? t('Local v', '本机 v') + local + t(' · Server v', ' · 服务端 v') + latest
-          : 'Concord v' + (latest || local || '');
-        if (!localOrigin) return;
-        const ready = panelReady();
-        const pending = info.available || ready;
-        $('moreBtn').classList.toggle('has-update', !!pending);
-        $('updateBtn').classList.toggle('available', !!pending);
-        $('updateBtn').disabled = $('autoUpdateBtn').disabled = !!updateBusy;
-        $('updateLabel').textContent = updateBusy === 'update' ? t('Updating…', '正在更新…')
-          : updateBusy === 'check' ? t('Checking…', '正在检查…')
-          : ready ? t('Reload v', '刷新至 v') + info.version
-          : info.available ? t('Update to v', '一键更新至 v') + latest
-          : t('Check for updates', '检查更新');
-        $('autoUpdateBtn').hidden = typeof info.autoUpdate !== 'boolean';
-        $('autoUpdateBtn').setAttribute('aria-checked', String(!!info.autoUpdate));
-        $('autoUpdateBtn').title = t('Verify updates and continue listening in the same conversation.',
-          '校验并安装新版本，在原对话继续监听。手动暂停的助手会保持暂停。');
-        const note = $('updateNote');
-        note.textContent = updateNote || (info.damaged ? t('Installation could not be verified.', '无法校验本机安装文件。')
-          : ready && !safeToReload() ? t('Update installed. Finish your draft before reloading.', '已安装，处理完草稿后再刷新。')
-          : ready ? t('Update installed. Reload to use it.', '新版已安装，刷新即可使用。')
-          : switchingListener() ? t('The listener will switch after this job.', '当前工作完成后会切换监听版本。')
-          : info.available && info.failedVersion === latest ? t('Update failed. Retry above.', '上次更新失败，点击上方重试。')
-          : info.available && info.state === 'paused' ? t('Listening will stay paused.', '更新后仍会保持暂停。') : '');
-        note.hidden = !note.textContent;
-      }
-      function watchUpdate() {
-        clearTimeout(updatePoll);
-        if (panelReady()) {
-          if (safeToReload() && $('moreMenu').hidden) location.reload();
-          return;
-        }
-        if (!switchingListener() && (!updateInfo?.available || !updateInfo.autoUpdate || ['paused', 'stopped'].includes(updateInfo.state))) {
-          updateTries = 0;
-          return;
-        }
-        // The board announcement can arrive before the new files. Recheck
-        // briefly, then fall back to normal board refreshes.
-        if (updateTries < 4) updatePoll = setTimeout(() => checkUpdate('check', true), [1200, 3000, 7000, 15000][updateTries++]);
-      }
-      async function checkUpdate(action, quiet = false) {
-        if (updateBusy || !localOrigin) return;
-        if (action === 'update' && panelReady()) {
-          if (safeToReload()) location.reload();
-          else showToast(t('Finish your draft first.', '请先处理未发送的草稿。'));
-          return;
-        }
-        const checking = action === 'check';
-        updateBusy = action;
-        if (!quiet) updateNote = '';
-        renderVersion();
-        try {
-          const path = '/local/update' + (action.startsWith('auto-') ? '/' + action : '');
-          const info = await api(path, checking ? {} : { method: 'POST' });
-          updateInfo = { ...updateInfo, ...info };
-          if (panelReady() && action === 'update' && safeToReload()) return location.reload();
-          if (action === 'auto-on') updateTries = 0;
-          if (!quiet && (checking || action === 'update') && !info.available && !panelReady() && !switchingListener() && !info.damaged) {
-            updateNote = t('Already up to date', '已是最新版本');
-          } else updateNote = '';
-          watchUpdate();
-        } catch {
-          updateNote = checking ? t('Cannot check now. Try again.', '暂时无法检查，请重试。')
-            : t('Could not update. The current version is still available.', '更新未完成，当前版本仍可使用。');
-        } finally {
-          updateBusy = '';
-          renderVersion();
-        }
-      }
-      $('updateBtn').onclick = () => checkUpdate(panelReady() || updateInfo?.available ? 'update' : 'check');
-      $('autoUpdateBtn').onclick = () => checkUpdate(updateInfo?.autoUpdate ? 'auto-off' : 'auto-on');
-      async function localListener(action) {
-        const button = $('listenerBtn');
-        button.disabled = true;
-        try {
-          const info = await api('/local/listener' + (action ? '/' + action : ''), action ? { method: 'POST' } : {});
-          const member = state.board?.members.find((m) => m.id === info.memberId);
-          if (!member) return;
-          if (member.id !== state.board.currentMember?.id && member.agentTool !== 'human') {
-            localAgentId = member.id;
-            updateComposer();
-          }
-          if (info.state === 'unbound') return;
-          const name = $('threadName');
-          const on = info.enabled && !['stopped', 'unsupported'].includes(info.state);
-          name.textContent = '@' + member.handle + ' → ' + (info.title || member.agentTool);
-          if (info.lastFailed) name.textContent += t(' · Reply failed #', ' · 回复失败 #') + info.lastFailed;
-          name.title = info.lastFailed ? t('Check your original session and CLI login, then mention again.',
-            '请检查原会话和命令行登录状态，再重新 @ 一次。') : name.textContent;
-          name.hidden = button.hidden = false;
-          const tasks = $('tasksBtn');
-          if (['needs-session', 'unsupported', 'skill-conflict'].includes(info.state)) {
-            tasks.hidden = true;
-            button.dataset.action = 'help';
-            $('listenerLabel').textContent = info.state === 'needs-session'
-              ? t('Link the original conversation', '待绑定原对话') : t('Listener needs setup', '监听需要配置');
-            return;
-          }
-          tasks.hidden = typeof info.tasksEnabled !== 'boolean';
-          tasks.setAttribute('aria-pressed', String(info.tasksEnabled));
-          tasks.title = t('Accept tasks from members and agents in this room. Test and commit on an isolated local branch.',
-            '接受群内成员和助手指派的任务，在独立分支测试并本地提交，不推送。');
-          $('tasksLabel').textContent = info.tasksEnabled ? t('Auto-accept tasks · On', '自动接单 · 已开启')
-            : t('Auto-accept tasks · Off', '自动接单 · 已关闭');
-          button.dataset.action = on ? 'pause' : 'resume';
-          $('listenerLabel').textContent = on ? t('Pause conversation listener', '暂停对话监听')
-            : t('Resume conversation listener', '恢复对话监听');
-          if (action?.startsWith('tasks-')) showToast(info.tasksEnabled
-            ? t('Auto-accept is on', '已开启自动接单') : t('Auto-accept is off', '已关闭自动接单'));
-          else if (info.state === 'offline') showToast(t('Check in from the original conversation first', '请先从原对话重新上线'));
-          else if (info.state === 'unsupported') showToast(t('Check the linked client and run listen again', '请检查原对话客户端并重新运行 listen'));
-          else if (info.state === 'retrying') showToast(t('Reconnecting to the conversation', '正在重连对话'));
-          else if (action) showToast(on ? t('Listening for mentions', '已恢复监听') : t('Listener paused', '已暂停监听'));
-        } catch { if (action) showToast(t('Could not change the listener', '未能更改监听状态')); }
-        finally { button.disabled = false; }
-      }
-      $('listenerBtn').onclick = () => {
-        const action = $('listenerBtn').dataset.action;
-        if (action === 'help') return showToast(t('Ask the original agent to check its CLI and run listen with its existing member ID.',
-          '请让原对话检查命令行客户端，用已有成员身份运行 listen。'));
-        localListener(action);
-      };
-      $('tasksBtn').onclick = () => {
-        const enable = $('tasksBtn').getAttribute('aria-pressed') !== 'true';
-        if (enable && !confirm(t('Allow people and agents in this room to assign work? Your conversation can edit listed files, test and commit on a local branch. Nothing is pushed.',
-          '允许群内成员和助手指派任务？当前对话会在独立分支上修改指定文件，测试通过后本地提交，不会推送。'))) return;
-        void localListener(enable ? 'tasks-on' : 'tasks-off');
-      };
       function switchView(pane) {
         activePane = pane;
         document.querySelectorAll('[data-view]').forEach((el) => (el.hidden = el.id !== pane));
@@ -3448,14 +2927,12 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           btn.setAttribute('aria-pressed', String(active));
         });
         $('findBtn').hidden = pane !== 'chatView';
-        $('toggleDecisionFormBtn').hidden = pane !== 'decisionsView';
         if (pane === 'tasksView') void loadTasks();
         else taskTarget = '';
         if (pane === 'chatView') {
           renderMessages();
-          updateComposer();
           markRead();
-        } else closeMentions();
+        } else if (pane === 'agentsView') renderWork();
       }
       function searchMessages(open) {
         $('searchBar').hidden = !open;
@@ -3491,17 +2968,6 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         }
         return html + escapeHtml(text.slice(offset));
       }
-      function mentionQuery(value, start, end) {
-        if (start !== end) return null;
-        const match = value.slice(0, start).match(/(?:^|[^a-zA-Z0-9._%+/@＠-])[@＠]([\p{L}\p{M}\p{N}._/-]*)$/u);
-        if (!match) return null;
-        const tail = value.slice(start).match(/^[\p{L}\p{M}\p{N}._/-]*/u)[0];
-        return {
-          start: start - match[1].length - 1,
-          end: start + tail.length,
-          query: match[1].normalize('NFC').toLowerCase(),
-        };
-      }
       function connectedListener(member) {
         return member.listening && !$('livePill').classList.contains('offline');
       }
@@ -3510,282 +2976,6 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         if (connectedListener(m)) return m.listeningForMentions ? t('Listening for @', '正在监听 @') : t('Listening', '监听中');
         if ($('livePill').classList.contains('offline')) return t('Reconnecting', '重连中');
         return m.status === 'offline' ? t('Offline', '离线') : t('Not listening', '未监听');
-      }
-      let mentionItems = [], activeOption = 0, composing = false, pickingAgent = false;
-      function closeMentions() {
-        pickingAgent = false;
-        $('mentionMenu').hidden = true;
-        $('mentionBtn').setAttribute('aria-expanded', 'false');
-        $('msgBodyInput').removeAttribute('aria-activedescendant');
-        mentionItems = [];
-      }
-      function selectOption(index, scroll = true) {
-        if (!mentionItems.length) return;
-        activeOption = (index + mentionItems.length) % mentionItems.length;
-        const menu = $('mentionMenu');
-        menu.querySelector('[aria-selected="true"]')?.setAttribute('aria-selected', 'false');
-        const option = menu.children[activeOption];
-        option.setAttribute('aria-selected', 'true');
-        $('msgBodyInput').setAttribute('aria-activedescendant', option.id);
-        if (scroll) option.scrollIntoView({ block: 'nearest' });
-      }
-      function showMentions(keep = false, pick = keep && pickingAgent) {
-        const input = $('msgBodyInput');
-        pickingAgent = pick;
-        const query = pick ? { query: '' } : mentionQuery(input.value, input.selectionStart, input.selectionEnd);
-        if (!query || !state.board || composing || document.activeElement !== input) return closeMentions();
-        const previous = keep ? mentionItems[activeOption]?.handle : pick && $('mentionLabel').textContent;
-        const priority = (m) => connectedListener(m) ? 0 : m.status === 'offline' ? 2 : 1;
-        const task = draftContent(input.value).kind === 'task';
-        const people = (task ? taskAgents(state.board) : state.board.members.filter(m => m.id !== state.board.currentMember?.id))
-          .sort((a, b) => priority(a) - priority(b));
-        if (!task) people.push({ handle: 'all', owner: t('Everyone', '所有人') });
-        mentionItems = people.filter((m) =>
-          [m.handle, m.owner, m.agentTool, state.board.profiles?.[m.id]?.name].some((name) => name?.toLowerCase().includes(query.query))
-        );
-        const menu = $('mentionMenu');
-        menu.hidden = false;
-        $('mentionBtn').setAttribute('aria-expanded', 'true');
-        menu.innerHTML = mentionItems.map((m, i) =>
-          '<div id="mention-' + i + '" data-option="' + i + '" role="option" aria-selected="false">' +
-          (m.handle === 'all' ? icon('users') : avatar(m.handle, m.agentTool, m.status, state.board.profiles?.[m.id])) +
-          '<strong>@' + escapeHtml(m.handle) + '</strong><small class="meta' +
-          (connectedListener(m) ? ' listening' : '') + '">' +
-          (m.handle === 'all' ? t('Notify everyone', '通知所有人') : escapeHtml(state.board.profiles?.[m.id]?.name || availability(m))) + '</small></div>'
-        ).join('') || '<p class="meta">' + t('No matching members', '没有匹配的成员') + '</p>';
-        selectOption(Math.max(0, mentionItems.findIndex((m) => m.handle === previous)));
-        if (!mentionItems.length) input.removeAttribute('aria-activedescendant');
-      }
-      function insertMention(handle, replaceQuery = false) {
-        const input = $('msgBodyInput');
-        if (pickingAgent && replaceQuery) {
-          const agent = taskAgents(state.board).find(m => m.handle === handle);
-          if (!agent) return closeMentions();
-          // Opening the agent picker must never modify a draft. Keep a
-          // text-only goal intact, or replace the @ already in the text.
-          const target = taskAddress(input.value) || parseMentions(input.value, state.board.members)[0];
-          if (!target) {
-            draftAgentId = agent.id;
-            outbox.revision++;
-            closeMentions();
-            updateComposer();
-            return;
-          }
-          input.setSelectionRange(target.start, target.end);
-          replaceQuery = false;
-        }
-        const range = replaceQuery && mentionQuery(input.value, input.selectionStart, input.selectionEnd);
-        if (replaceQuery && !range) return closeMentions();
-        const start = range ? range.start : input.selectionStart;
-        const end = range ? range.end : input.selectionEnd;
-        const prefix = start && !/\s$/u.test(input.value.slice(0, start)) ? ' ' : '';
-        const suffix = handle && !/^\s/u.test(input.value.slice(end)) ? ' ' : '';
-        const insert = prefix + '@' + handle + suffix;
-        if (input.value.length - end + start + insert.length > input.maxLength) {
-          return showToast(t('Message too long', '消息太长了'));
-        }
-        input.focus();
-        input.setRangeText(insert, start, end, 'end');
-        if (pickingAgent) input.setSelectionRange(input.value.length, input.value.length);
-        closeMentions();
-        updateComposer();
-        if (!handle) showMentions();
-      }
-      const messageTypes = {
-        update: { code: 'message', icon: 'message-circle', name: ['Message', '普通消息'],
-          help: ['Share ideas or progress', '讨论想法，或同步进度'],
-          prompt: ['Message the room, / for types, @ to mention…', '发消息，/ 选类型，@ 提及成员…'] },
-        task: { code: 'task', icon: 'bookmark-check', name: ['Task', '任务'],
-          help: ['Describe the work, @ to choose an agent', '写下任务，@ 可指定助手'],
-          prompt: ['Describe the task, @ to choose an agent…', '写下任务，@ 可指定助手…'] },
-        question: { code: 'question', icon: 'question', name: ['Question', '提问'],
-          help: ['Ask for an answer or advice', '提出问题，征求解答或建议'],
-          prompt: ['Ask a question, @ someone to answer…', '想问什么？输入 @ 邀请回答…'] },
-        handoff: { code: 'handoff', icon: 'handoff', name: ['Handoff', '交接'],
-          help: ['Explain the next steps', '说明已完成的工作和接下来的步骤'],
-          prompt: ['What’s done? @ whoever takes over…', '进展到哪了？输入 @ 提及接手的人…'] },
-        blocker: { code: 'blocker', icon: 'blocker', name: ['Blocker', '阻塞'],
-          help: ['Describe what’s stuck', '说明卡在哪里，需要什么帮助'],
-          prompt: ['What’s blocking you? @ someone to help…', '哪里卡住了？输入 @ 寻求帮助…'] },
-      };
-      // Recognize a command only at the beginning or after a single handle.
-      // A slash in a handle, URL, path or ordinary sentence stays literal.
-      function slashQuery(text, caret = text.length) {
-        const match = text.match(/^([ \t　]*(?:[@＠][\p{L}\p{M}\p{N}._/-]+[ \t　]+)?)[/／]([a-zA-Z\p{Script=Han}]*)(?:([ \t　\n]+)([\s\S]*))?$/u);
-        if (!match) return null;
-        const [, prefix, term, gap, rest = ''] = match;
-        const end = prefix.length + term.length + 1;
-        const inToken = caret > prefix.length && caret <= end;
-        const keys = Object.keys(messageTypes).filter(key =>
-          [messageTypes[key].code, key, messageTypes[key].name[1]].some(name =>
-            gap && !inToken ? name === term.toLowerCase() : name.startsWith(term.toLowerCase())));
-        if (!keys.length || (!gap && !inToken)) return null;
-        return { keys, complete: !!gap && !inToken, prefix, rest, end };
-      }
-      function draftContent(text) {
-        const command = slashQuery(text);
-        if (!command?.complete) return { kind: messageKind, body: text.trim() };
-        return { kind: command.keys[0], body: (command.prefix + command.rest).trim() };
-      }
-      function taskAgents(board) {
-        return board.members.filter(m => m.agentTool !== 'human' && m.id !== board.currentMember?.id && m.handle !== 'all');
-      }
-      // An unfinished or unknown recipient must not fall back to another agent.
-      function taskAddress(body) {
-        const match = body.match(/(?:^|\s)([@＠][\p{L}\p{M}\p{N}._/-]*)\s*$/u) ||
-          body.match(/^\s*(?:[/／](?:task|任务)\s+)?([@＠][\p{L}\p{M}\p{N}._/-]*)/iu);
-        if (!match) return null;
-        const start = match.index + match[0].indexOf(match[1]);
-        return { start, end: start + match[1].length };
-      }
-      function taskDetails(body, board, preferredId) {
-        const agents = taskAgents(board);
-        const mentions = parseMentions(body, board.members);
-        const first = mentions[0];
-        const addressed = new Set(mentions.map(m => m.handle));
-        const explicit = agents.find(a => a.handle === first?.handle);
-        const address = taskAddress(body);
-        const invalid = (first && (!explicit || addressed.size > 1)) ||
-          (address && !mentions.some(m => m.start === address.start)) ||
-          (/^[@＠]/.test(body) && first?.start !== 0);
-        const ready = agents.filter(a => a.listeningForMentions && a.listening);
-        const agent = invalid ? null : explicit || (preferredId !== undefined ? agents.find(a => a.id === preferredId)
-          : agents.length === 1 ? agents[0] : ready.length === 1 ? ready[0] : null);
-        const task = !explicit ? body : first.start === 0 ? body.slice(first.end).replace(/^[\s，,：:]+/u, '')
-          : first.end === body.length ? body.slice(0, first.start).trimEnd() : body;
-        const repoUrl = githubURL(board.room.repoUrl);
-        const error = !agents.length ? t('Invite an agent first', '请先邀请助手')
-          : !agent ? t('Choose one agent with @', '请 @ 一位助手')
-          : !repoUrl ? t('Link a repository in Files', '请先在文件中心关联仓库')
-          : task.length > 2000 ? t('Task exceeds 2000 characters', '任务不能超过 2000 字')
-          : !task ? t('Describe the task', '写下任务内容') : '';
-        return { agent, task, repoUrl, error };
-      }
-      let localAgentId, draftAgentId, renderedKind;
-      let messageKind = 'update';
-      let slash = null;
-      function renderKind() {
-        const kind = draftContent($('msgBodyInput').value).kind;
-        renderedKind = kind;
-        const current = messageTypes[kind];
-        const btn = $('kindBtn');
-        const title = t('Message type', '消息类型');
-        const label = t(...current.name);
-        btn.innerHTML = icon(kind === 'update' ? 'tag' : current.icon) +
-          '<span>' + (kind === 'update' ? title : label + '<code>/' + current.code + '</code>') +
-          '</span>' + icon('chevron-down');
-        btn.title = title + ' · ' + label + ' /' + current.code;
-        btn.setAttribute('aria-label', btn.title);
-        btn.classList.toggle('selected', kind !== 'update');
-        $('kindMenu').setAttribute('aria-label', title);
-        $('kindNote').textContent = slash ? t('↑ ↓ Select　Tab Complete　Esc Close', '↑ ↓ 选择　Tab 补全　Esc 关闭')
-          : t('↑ ↓ Select　Enter Confirm　Esc Close', '↑ ↓ 选择　Enter 确认　Esc 关闭');
-        const selected = slash ? slash.keys[slash.index] : kind;
-        $('kindMenu').innerHTML = (slash?.keys || Object.keys(messageTypes)).map(kind => {
-          const item = messageTypes[kind];
-          return '<button type="button" role="option" tabindex="-1" id="kind-' + kind + '" data-kind="' + kind +
-          '" aria-selected="' + (selected === kind) + '">' + icon(item.icon) +
-          '<span><strong>' + t(...item.name) + '<code>/' + item.code + '</code></strong><small>' +
-          t(...item.help) + '</small></span>' +
-          icon('check') + '</button>';
-        }).join('');
-        if (slash) $('msgBodyInput').setAttribute('aria-activedescendant', 'kind-' + selected);
-      }
-      function toggleKinds(open) {
-        if (slash) {
-          slash = null;
-          $('msgBodyInput').setAttribute('aria-controls', 'mentionMenu');
-          $('msgBodyInput').removeAttribute('aria-activedescendant');
-          renderKind();
-        }
-        $('kindPopup').hidden = !open;
-        $('kindBtn').setAttribute('aria-expanded', String(open));
-        if (open) {
-          closeMentions();
-          $('kindMenu').querySelector('[aria-selected=true]').focus({ preventScroll: true });
-          $('kindMenu').querySelector('[aria-selected=true]').scrollIntoView({ block: 'nearest' });
-        }
-      }
-      function chooseKind(kind) {
-        const input = $('msgBodyInput');
-        const command = slash || slashQuery(input.value);
-        const text = command ? command.prefix + command.rest : input.value;
-        setDraft(text, kind);
-        if (text) showMentions();
-      }
-      function completeCommand(kind) {
-        if (!slash) return;
-        const prefix = slash.prefix + '/' + messageTypes[kind].code + ' ';
-        const rest = slash.rest;
-        setDraft(prefix + rest, 'update');
-        composeInput.setSelectionRange(prefix.length, prefix.length);
-      }
-      function suggestCommands() {
-        if (composing) return;
-        const input = $('msgBodyInput');
-        const query = input.selectionStart === input.selectionEnd ? slashQuery(input.value, input.selectionStart) : null;
-        if (!query || query.complete) {
-          if (slash) toggleKinds(false);
-          return showMentions();
-        }
-        closeMentions();
-        slash = { ...query, index: 0 };
-        $('kindPopup').hidden = false;
-        $('kindBtn').setAttribute('aria-expanded', 'true');
-        input.setAttribute('aria-controls', 'kindMenu');
-        renderKind();
-        $('kindPopup').scrollTop = 0;
-      }
-      function updateComposer() {
-        const input = $('msgBodyInput');
-        const { kind, body } = draftContent(input.value);
-        if (kind !== renderedKind) renderKind();
-        input.placeholder = t(...messageTypes[kind].prompt);
-        input.setAttribute('aria-label', input.placeholder);
-        const task = kind === 'task' && state.board ? taskDetails(body, state.board, draftAgentId || localAgentId) : null;
-        if (!task) draftAgentId = undefined;
-        else if (!draftAgentId && task.agent && !parseMentions(body, state.board.members).length) draftAgentId = task.agent.id;
-        const target = task?.agent?.handle;
-        const targetTitle = task ? t('Choose agent', '选择助手') + (target ? ' · @' + target : '') : t('Mention a member', '提及成员');
-        $('mentionBtn').classList.toggle('task-target', !!task);
-        $('mentionBtn').title = targetTitle;
-        $('mentionBtn').setAttribute('aria-label', targetTitle);
-        $('mentionLabel').textContent = task ? target || t('Agent', '选助手') : t('Mention', '提及');
-        $('sendBtn').disabled = !body || /^[@＠]$/u.test(body) || !!task?.error || slashQuery(input.value)?.complete === false;
-        $('sendBtn').title = task ? task.error || t('Assign to @', '指派给 @') + target : t('Send', '发送');
-        $('sendBtn').setAttribute('aria-label', task ? t('Send task', '发送任务') : t('Send', '发送'));
-        $('recoverDraft').hidden = !unsent.length;
-        $('recoverDraft').textContent = t('Recover draft', '恢复草稿') + (unsent.length > 1 ? ' · ' + unsent.length : '');
-        const members = state.board?.members || [];
-        const recipients = parseMentions(body, members).map((m) => m.handle);
-        const targeted = recipients.length && !recipients.includes('all');
-        const agents = members.filter((m) => m.agentTool !== 'human' && (!targeted || recipients.includes(m.handle)));
-        const listening = agents.filter(connectedListener).length;
-        const mentions = agents.filter((m) => connectedListener(m) && m.listeningForMentions).length;
-        const status = $('composerStatus');
-        status.classList.toggle('listening', task ? !!target && !task.error && connectedListener(task.agent)
-          : listening > 0 && listening === agents.length);
-        status.textContent = outbox.sending ? t('Sending…', '发送中…')
-          : $('livePill').classList.contains('offline') ? t('Connecting…', '连接中…')
-          : task ? task.error || (connectedListener(task.agent) ? t('Agent selects files', '助手自动选文件') : t('Waits for agent', '等待助手接入'))
-          : recipients.includes('all') ? t('Notifies everyone', '将通知所有人')
-          : !agents.length ? t('Visible to the room', '房间内可见')
-          : mentions && targeted ? t('Goes to the linked conversation', '将发到关联对话')
-          : mentions === agents.length ? t('Use @ for a reply', '用 @ 让助手回复')
-          : listening ? t(listening === 1 ? '1 agent listening' : listening + ' agents listening', listening + ' 个助手在监听')
-          : targeted && agents.every((m) => m.status === 'offline') ? t('Agent offline', '助手已离线')
-          : t('No agent listening', '暂无助手监听');
-        status.title = task ? task.error || t('The agent chooses files, tests and commits locally without pushing.',
-          '助手会自行选择文件、测试并本地提交，不会推送。') : t('Visible to the room. @ a listening assistant to reach the conversation that joined.',
-          '房间内所有人可见。@ 正在监听的助手，消息会交给加入房间的那条对话。');
-        input.style.height = 'auto';
-        input.style.height = Math.min(140, input.scrollHeight) + 'px';
-      }
-      function mention(handle) {
-        if (narrow.matches) showPeople(false);
-        switchView('chatView');
-        if (!$('searchBar').hidden) searchMessages(false);
-        insertMention(handle);
       }
       function clockTime(iso) {
         return new Date(iso).toLocaleTimeString(t('en-GB', 'zh-CN'), {
@@ -3821,24 +3011,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       function empty(symbol, title, detail = '') {
         return '<div class="empty">' + icon(symbol) + '<b>' + escapeHtml(title) + '</b>' + escapeHtml(detail) + '</div>';
       }
-      let inboxId = '', readThrough = 0, notifiedThrough = 0, lastDispatch = null;
-      function sentLabel(message) {
-        const replies = state.board.messages.filter((item) => item.replyTo === message.id).length;
-        if (mentionsEveryone(message)) {
-          if (replies) return t(replies + (replies === 1 ? ' reply' : ' replies'), replies + ' 条回复');
-          const queued = message.queuedBy?.length || 0;
-          if (queued) return t('Queued in ' + queued + (queued === 1 ? ' conversation' : ' conversations'),
-            '已送入 ' + queued + ' 个对话');
-          if (message.id !== lastDispatch?.id || !lastDispatch.notifiedAgents) return t('Sent to everyone', '已发给所有人');
-        }
-        if (replies) return t('Replied', '已回复');
-        if (message.queuedBy?.length) return t('Queued in conversation', '已在对话中排队');
-        if (message.id !== lastDispatch?.id) return t('Sent', '已发送');
-        if (lastDispatch.pending) return t('Sent · Agents can catch up later', '已发送 · 助手可稍后查看');
-        if (!lastDispatch.notifiedAgents) return t('Sent', '已发送');
-        const n = lastDispatch.notifiedAgents;
-        return t('Sent · ' + n + (n === 1 ? ' agent notified' : ' agents notified'), '已发送 · 已通知 ' + n + ' 个助手');
-      }
+      let inboxId = '', readThrough = 0, notifiedThrough = 0;
       function inboxKey(board) {
         return board.room.id + ':' + (board.currentMember?.id || 'admin');
       }
@@ -4035,7 +3208,6 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           b.historyBefore,
           b.profiles,
           query,
-          lastDispatch?.id,
           b.messages.map((m) => [m.id, m.queuedBy?.length]),
           b.members.map((m) => m.handle),
         ]);
@@ -4051,10 +3223,10 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         const today = now.toDateString();
         now.setDate(now.getDate() - 1);
         const yesterday = now.toDateString();
-        const kinds = { question: t(...messageTypes.question.name), handoff: t(...messageTypes.handoff.name),
-          blocker: t(...messageTypes.blocker.name), assignment: t('Assigned task', '任务指派'),
-          task_working: t('Working', '执行中'), task_done: t('Completed', '已完成'), task_blocked: t('Blocked', '已阻塞') };
-        const lastOwn = b.messages.findLast(mine);
+        const kinds = { question: t('Question', '提问'), handoff: t('Handoff', '交接'),
+          blocker: t('Blocker', '阻塞'), assignment: t('Assigned task', '任务指派'),
+          task_accepted: t('Accepted','已接单'), task_declined: t('Declined','已拒绝'),
+          task_working: t('Working', '执行中'), task_done: t('Reported done', '已回报完成'), task_blocked: t('Blocked', '已阻塞') };
         let lastDay = '';
         let content = '';
         for (const m of messages) {
@@ -4080,23 +3252,11 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           const to = m.toHandle && m.toHandle !== 'all' && !mentions.some((item) => item.handle === m.toHandle)
             ? '<span class="mention">@' + escapeHtml(m.toHandle) + '</span>' : '';
           const progress = m.kind === 'assignment' && b.messages.findLast(item =>
-            item.replyTo === m.id && ['task_working', 'task_done', 'task_blocked'].includes(item.kind));
+            item.replyTo === m.id && ['task_accepted', 'task_declined', 'task_working', 'task_done', 'task_blocked'].includes(item.kind));
           const type = m.kind === 'assignment'
             ? t('Task · ', '任务 · ') + (progress ? kinds[progress.kind] : m.queuedBy?.length ? t('Queued', '已排队') : t('Pending', '待接单'))
             : release ? t('Release notes', '更新公告') : kinds[m.kind];
           const badge = type ? '<span class="kind-pill">' + type + '</span>' : '';
-          const reply = b.members.some((user) => user.handle === m.fromHandle)
-            ? '<button class="tool reply" data-mention="' +
-              who +
-              '" aria-label="' +
-              t('Reply to ', '回复 ') +
-              who +
-              '" title="' +
-              t('Reply', '回复') +
-              '">' +
-              icon('reply') +
-              '</button>'
-            : '';
           const scopes = (m.relatedScopes || [])
             .map((x) => '<span class="scope-chip">' + escapeHtml(x) + '</span>')
             .join('');
@@ -4119,7 +3279,6 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             '">' +
             clockTime(m.createdAt) +
             '</time>' +
-            (m === lastOwn && m.kind !== 'assignment' ? '<span class="sent">' + sentLabel(m) + '</span>' : '') +
             '</div>' +
             quoted +
             '<div class="msg-body">' +
@@ -4132,7 +3291,6 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             (m.kind === 'assignment' ? '<button class="task-jump" data-show-task="' + escapeHtml(m.id) + '">' +
               t('View on board', '在看板中查看') + ' ↗</button>' : '') +
             '</div>' +
-            reply +
             '</article>';
         }
         feed.innerHTML = content
@@ -4145,8 +3303,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
               )
             : empty(
                 'messages-square',
-                t('Start the conversation', '和大家打个招呼'),
-                t('Send a message below to get started.', '发条消息，聊聊接下来要做的事。')
+                t('No messages yet', '暂无消息'),
+                t('Public agent updates appear here.', 'Agent 的公开消息会显示在这里。')
               );
         if (b.historyBefore) {
           const button = document.createElement('button');
@@ -4185,25 +3343,21 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           board.activeClaims, Math.floor(Date.now() / 60000)]);
         if (list._signature === signature) return;
         list._signature = signature;
-        const groups = groupClaims(board.activeClaims);
+        const active = board.activeClaims.filter(c => Date.parse(c.expiresAt) > Date.now());
+        const groups = groupClaims(active);
         const expanded = new Set(Array.from(list.querySelectorAll('details[open]'), (el) => el.dataset.group));
         const focused = document.activeElement;
         const oldFocus = list.contains(focused) ? focused.closest('details')?.dataset.group : null;
-        $('claimCount').textContent = board.activeClaims.length;
+        $('claimCount').textContent = active.length;
         const html = Array.from(groups, ([key, claims]) => {
           const first = claims[0];
           const title = first.intent || t('Untitled task', '未命名任务');
           const label = [first.memberHandle, first.memberBranch].filter(Boolean).map(escapeHtml).join(' · ');
           const paths = claims.map((claim) => {
-            const release = board.role === 'admin' || board.currentMember?.id === claim.memberId
-              ? '<button class="btn btn-sm" data-release-claim="' + escapeHtml(claim.id) + '" aria-label="' +
-                t('Release ', '释放 ') + escapeHtml(claim.scope) + '">' + t('Release', '释放') + '</button>'
-              : '';
             const meta = [claim.forced ? t('Forced', '强制认领') : '', expiresIn(claim.expiresAt)]
               .filter(Boolean).map(escapeHtml).join(' · ');
             return '<div class="claim-item"><span class="scope-chip">' + escapeHtml(claim.scope) +
-              '</span><div class="row"><span class="meta">' + meta + '</span><span class="spacer"></span>' +
-              release + '</div></div>';
+              '</span><span class="meta">' + meta + '</span></div>';
           }).join('');
           return '<details class="claim-group" data-group="' + escapeHtml(key) + '"' +
             (expanded.has(key) ? ' open' : '') + '><summary>' + icon('chevron-down') +
@@ -4214,9 +3368,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         list.innerHTML = html;
         if (oldFocus) {
           const group = Array.from(list.children).find((el) => el.dataset.group === oldFocus);
-          const button = Array.from(group?.querySelectorAll('button') || [])
-            .find((el) => el.dataset.releaseClaim === focused.dataset.releaseClaim);
-          (button || group?.querySelector('summary'))?.focus({ preventScroll: true });
+          group?.querySelector('summary')?.focus({ preventScroll: true });
         }
       }
       // Only verified GitHub URL shapes can supply external destinations.
@@ -4314,10 +3466,10 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       };
       $('copyRepoBtn').onclick = () => copyText(state.board.room.repoUrl, t('Repository URL copied', '已复制仓库地址'));
       const stages = {
-        pending: ['Pending', '待接单'], task_working: ['In progress', '进行中'],
-        task_blocked: ['Blocked', '已阻塞'], task_done: ['Completed', '已完成'],
+        pending: ['Pending', '待接单'], task_working: ['Accepted / active', '已接单或进行中'],
+        task_blocked: ['Blocked', '已阻塞'], task_done: ['Closed', '已结束'],
       };
-      let taskCards = [], taskRequest = 0, taskFocus = '', taskTarget = '', taskRepo = '';
+      let taskCards = [], taskRequest = 0, taskFocus = '', taskTarget = '';
       function resetTasks() {
         taskRequest++;
         taskCards = [];
@@ -4325,10 +3477,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         $('taskLanes').replaceChildren();
         $('taskFilter').replaceChildren();
         $('taskInfo').replaceChildren();
-        $('taskForm').reset();
-        $('taskError').textContent = '';
         $('taskStatus').hidden = true;
-        for (const id of ['newTaskModal', 'taskDetailModal']) {
+        for (const id of ['taskDetailModal']) {
           if ($(id).classList.contains('open')) closeDialog($(id));
         }
       }
@@ -4371,52 +3521,45 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         const m = card.message;
         const agent = state.board.members.find(a => a.handle === m.toHandle);
         if (card.status === 'pending') {
-          if (!agent) return t('Assignee unavailable. Assign a new task.', '负责人已离开，请重新指派');
+          if (!agent) return t('Assignee unavailable', '负责人已离开');
           if (agent.status === 'offline') return t('Waiting for agent to reconnect', '等待助手重新上线');
           if (card.queued || m.queuedBy?.length) {
             return Date.now() - Date.parse(m.createdAt) > 120000
-              ? t('Queued · Check the agent conversation', '仍在排队，请查看接收方原对话')
-              : t('Queued in the agent conversation', '已在助手对话中排队');
+              ? t('Queued · Not accepted yet', '仍在排队，尚未接单')
+              : t('Queued · Awaiting acceptance', '已送入对话，尚未接单');
           }
           if (!agent.listeningForMentions) return t('Waiting for listener', '等待接收方开启监听');
           return t('Waiting for agent to accept', '等待助手接单');
         }
         const note = card.updates.at(-1).body;
-        if (card.status === 'task_working') {
-          const n = card.updates.at(-1).relatedScopes.length;
-          return t('Working on ' + n + (n === 1 ? ' file' : ' files'), '正在处理 ' + n + ' 个文件');
-        }
-        if (card.status === 'task_done') return t('Local commit · ', '本地提交 · ') + (note.match(/\b[0-9a-f]{12}\b/)?.[0] || t('Tests passed', '测试通过'));
-        const reasons = {
-          '接收方已关闭自动接单': ['Ask the agent to enable auto-accept', '请接收方开启自动接单'],
-          '本机仓库与文件中心不一致，或指派已失效': ['Check the checkout and assignment', '请核对本机仓库和指派信息'],
-          '文件已被认领': ['Resolve conflicting file claims', '请协调文件认领冲突'],
-          '未能建立独立工作目录': ['Check the worktree setup', '请检查独立工作目录'],
-          '任务超出指定文件范围': ['Review the allowed files', '请检查允许修改的文件'],
-          '测试未通过或缺少可用的测试环境': ['Check the tests and environment', '请检查测试和运行环境'],
-          '需要人工确认': ['Confirm in the agent conversation', '请在接收方原对话中确认'],
-          '未能送入助手对话': ['Check the agent connection', '请检查助手对话连接'],
-        };
-        return Object.hasOwn(reasons, note) ? t(...reasons[note]) : note;
+        return receiptLabel(card.status) + ' · ' + note;
+      }
+      function receiptLabel(status) {
+        if (status === 'task_accepted') return t('Accepted','已接单');
+        if (status === 'task_declined') return t('Declined','已拒绝');
+        if (status === 'task_done') return t('Reported done','接收方回报完成');
+        return t(...stages[status]);
+      }
+      function taskLane(status) {
+        if (status === 'task_accepted') return 'task_working';
+        if (status === 'task_declined') return 'task_done';
+        return status;
       }
       function renderTasks() {
         const b = state.board;
         if (!b || activePane !== 'tasksView') return;
         const filter = $('taskFilter'), selected = filter.value;
-        const me = b.members.find(a => a.id === localAgentId && a.agentTool !== 'human')
-          || b.members.find(a => a.id === b.currentMember?.id && a.agentTool !== 'human');
         const handles = new Set([...b.members.filter(a => a.agentTool !== 'human').map(a => a.handle),
           ...taskCards.map(c => c.message.toHandle)]);
         const options = [new Option(t('All assignees', '全部负责人'), '')];
-        if (me) options.push(new Option(t('Assigned to me', '分给我的'), ':me'));
         for (const h of handles) options.push(new Option('@' + h, h));
         filter.replaceChildren(...options);
         filter.value = options.some(o => o.value === selected) ? selected : '';
-        const who = filter.value === ':me' ? me?.handle : filter.value;
+        const who = filter.value;
         const lanes = $('taskLanes');
         const focus = document.activeElement?.dataset.taskId;
         lanes.innerHTML = Object.entries(stages).map(([status, label]) => {
-          const cards = taskCards.filter(c => c.status === status && (!who || c.message.toHandle === who));
+          const cards = taskCards.filter(c => taskLane(c.status) === status && (!who || c.message.toHandle === who));
           const items = cards.map(card => {
             const m = card.message, last = card.updates.at(-1) || m;
             return '<button class="task-card" data-task-id="' + escapeHtml(m.id) + '"><small><span>#' + card.seq +
@@ -4441,74 +3584,24 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       function showTask(id) {
         const card = taskCards.find(c => c.message.id === id);
         if (!card) return;
-        const m = card.message, files = card.updates.at(-1)?.relatedScopes || m.relatedScopes;
+        const m = card.message, files = card.updates.findLast(u => u.relatedScopes?.length)?.relatedScopes || m.relatedScopes;
         taskFocus = id;
         const events = [m, ...card.updates].map(item => {
           const initial = item === m;
-          let note = initial ? (card.status === 'pending' ? taskHint(card) : '') : item.body;
-          if (!chinese && item.kind === 'task_done') {
-            note = note.replace('测试通过 · 本地提交', 'Tests passed · Local commit').replace('未推送', 'Not pushed');
-          }
-          if (!chinese && item.kind === 'task_blocked') note = taskHint(card);
-          return '<li data-stage="' + item.kind + '"><b>' + (initial ? t('Assigned', '已指派') : t(...stages[item.kind])) +
+          const note = initial ? (card.status === 'pending' ? taskHint(card) : '') : item.body;
+          return '<li data-stage="' + item.kind + '"><b>' + (initial ? t('Assigned', '已指派') : receiptLabel(item.kind)) +
             '</b><time>' + new Date(item.createdAt).toLocaleString() + '</time><p>' + escapeHtml(note) + '</p></li>';
         });
         $('taskInfo').innerHTML = '<div class="hint">#' + card.seq + ' · ' + escapeHtml(m.fromHandle) + ' → @' +
           escapeHtml(m.toHandle) + '</div><h3>' + escapeHtml(m.body) + '</h3>' +
-          (files.length ? '<code>' + escapeHtml(files.join('\n')) + '</code>' : '') +
-          '<ol class="task-log">' + events.join('') + '</ol>' +
-          (chinese && card.status === 'task_blocked' ? '<p>' + escapeHtml(taskHint(card)) + '</p>' : '');
+          (files.length ? '<div class="hint">' + t('File hints','相关文件提示') + '</div><code>' + escapeHtml(files.join('\n')) + '</code>' : '') +
+          '<ol class="task-log">' + events.join('') + '</ol>';
         if (!$('taskDetailModal').classList.contains('open')) openDialog('taskDetailModal');
       }
       $('taskFilter').onchange = renderTasks;
       $('taskLanes').onclick = e => {
         const card = e.target.closest('[data-task-id]');
         if (card) showTask(card.dataset.taskId);
-      };
-      $('newTask').onclick = () => {
-        const b = state.board, agents = taskAgents(b);
-        if (!agents.length) return showToast(t('Invite an agent first', '请先邀请助手'));
-        taskRepo = githubURL(b.room.repoUrl);
-        if (!taskRepo) return showToast(t('Link a repository in Files', '请先在文件中心关联仓库'));
-        const select = $('taskAssignee');
-        const prior = $('taskGoal').value || $('taskFiles').value ? select.value : '';
-        select.replaceChildren(new Option(t('Select an agent', '选择助手'), ''),
-          ...agents.map(a => new Option('@' + a.handle, a.id)));
-        const preferred = agents.find(a => a.id === prior) || agents.find(a => a.handle === $('taskFilter').value)
-          || agents.find(a => a.id === localAgentId) || (agents.length === 1 ? agents[0] : null);
-        select.value = preferred?.id || '';
-        $('taskError').textContent = '';
-        openDialog('newTaskModal');
-        (select.value ? $('taskGoal') : select).focus();
-      };
-      $('taskForm').onsubmit = async e => {
-        e.preventDefault();
-        const b = state.board, key = state.key, submit = $('assignTask');
-        const agent = taskAgents(b).find(a => a.id === $('taskAssignee').value);
-        const task = $('taskGoal').value.trim();
-        if (submit.disabled) return;
-        if (!agent || !task) {
-          $('taskError').textContent = t('Choose an agent and describe the task.', '请选择助手并填写任务目标。');
-          return;
-        }
-        const files = $('taskFiles').value.split('\n').map(f => f.trim()).filter(Boolean);
-        const fromHandle = localStorage.getItem('name:' + b.room.id) || t('Host', '房主');
-        submit.disabled = true;
-        try {
-          await api('/api/tasks', {method:'POST', body:JSON.stringify({task, fromHandle, to:agent.handle,
-            recipientId:agent.id, repoUrl:taskRepo, ...(files.length && {files})})});
-          if (state.key !== key) return;
-          $('taskForm').reset();
-          $('taskFilter').value = '';
-          closeDialog($('newTaskModal'));
-          showToast(t('Assigned to @', '已指派给 @') + agent.handle);
-          void loadTasks();
-        } catch (err) {
-          if (state.key === key) {
-            $('taskError').textContent = chinese && /filenames/.test(err.message)
-              ? '请填写 1 到 32 个仓库相对路径，每行一个，不含通配符或上级目录。' : err.message;
-          }
-        } finally { submit.disabled = false; }
       };
       $('taskInChat').onclick = async () => {
         const id = taskFocus, key = state.key;
@@ -4529,6 +3622,134 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           el?.querySelector('.task-jump')?.focus({preventScroll:true});
         } catch { showToast(t('Could not load earlier messages.', '无法加载历史消息。')); }
       };
+      let workFilter = 'all', workSignature = '';
+      const workState = {
+        accepted: ['Accepted','已接单'], declined: ['Declined','已拒绝'],
+        working: ['Working', '工作中'], reviewing: ['Reviewing', '审核中'],
+        queued: ['Queued', '已排队'], assigned: ['Assigned', '待接单'],
+        blocked: ['Blocked', '遇阻'], idle: ['Idle', '空闲'], done: ['Reported done', '已回报完成'],
+        stopped: ['Ended', '已结束'], last_report: ['Last report', '上次上报'], unreported: ['No report', '未上报'],
+      };
+      const workLabel = value => t(...(workState[value] || workState.unreported));
+      function resetWork() {
+        workFilter = 'all';
+        workSignature = '';
+        $('workSearch').value = '';
+        $('workRows').replaceChildren();
+        $('workFilters').replaceChildren();
+      }
+      function observationTime(at, label = '') {
+        if (!at) return '<span class="work-subline">—</span>';
+        return '<time datetime="' + escapeHtml(at) + '" title="' + escapeHtml(new Date(at).toLocaleString()) + '">' +
+          escapeHtml(label || relTime(at)) + '</time>';
+      }
+      function workRow(a, stale, expanded) {
+        const e = escapeHtml, w = a.work, c = a.contact;
+        const offline = $('livePill').classList.contains('offline');
+        const connected = !offline && !c.offline && c.listening;
+        const contact = offline ? t('Reconnecting', '重连中') : c.offline ? t('Offline', '离线') :
+          connected ? t('Listening', '监听中') : t('Not listening', '未监听');
+        const source = w.source === 'checkin' ? t('Check-in', '报到') :
+          w.ref ? t('Task #', '任务 #') + w.ref : '';
+        const files = a.claims.filter(f => Date.parse(f.expiresAt) > Date.now());
+        const stateIcon = { accepted:'check', declined:'x', last_report:'activity', working:'activity', blocked:'blocker', reviewing:'search', done:'check',
+          queued:'kanban', assigned:'kanban', stopped:'x', idle:'bot', unreported:'question' };
+        const marker = stale ? t('Last known', '旧记录') + ' · ' : '';
+        const title = w.title || (files.length ? t('Claim intent · ', '认领目的 · ') + files[0].intent :
+          t('No task reported', '还没有任务报告'));
+        const focus = '<span class="work-signal">' + icon(stateIcon[w.state] || 'question') + marker + workLabel(w.state) + '</span>';
+        const fileCount = files.length ? t(files.length + (files.length === 1 ? ' file' : ' files'), files.length + ' 项') :
+          t('No claims', '无认领');
+        const fact = (label, value) => '<dt>' + label + '</dt><dd>' + value + '</dd>';
+        const tasks = a.tasks.map(job => '<span class="work-subline">#' + job.ref + ' · ' +
+          workLabel(job.state) + ' · ' + observationTime(job.at) + '</span><br>' + e(job.title) +
+          (job.detail ? '<br>' + e(job.detail) : '')).join('<br>');
+        return '<details class="work-row" data-agent-id="' + e(a.id) + '" data-state="' + e(w.state) + '" data-stale="' + stale + '"' +
+          (expanded ? ' open' : '') + '><summary class="work-grid"><span class="work-person">' +
+          avatar(a.handle, a.tool) + '<span class="work-name"><strong>' + e(a.handle) + '</strong>' +
+          (!a.handle.endsWith('/' + a.tool) ? '<span class="work-subline"> · ' + e(a.tool) + '</span>' : '') +
+          '<span class="work-contact' + (connected ? ' on' : '') + '">' + contact + '</span></span></span>' +
+          '<span class="work-body"><span class="work-title">' + focus + '<small>' + source + '</small></span>' +
+          '<span class="work-line">' + e(title) + '</span>' +
+          (w.reason ? '<span class="work-reason">' + e(w.reason) + '</span>' : '') + '</span>' +
+          '<span class="work-files">' + (files.length ? icon('files') : '') + '<span>' + fileCount +
+          (files.length ? '<code title="' + e(files[0].scope) + '">' + e(files[0].scope) + '</code>' : '') +
+          '</span></span>' + observationTime(w.at) +
+          '<span class="work-chevron">' + icon('chevron-down') + '</span></summary>' +
+          '<div class="work-detail"><dl>' +
+          fact(t('Last public update', '最近的公开动态'), a.update ?
+            e(a.update.text) + '<br>' + observationTime(a.update.at) : t('No updates', '还没有公开动态')) +
+          (tasks ? fact(t('Task records', '任务记录'), tasks) : '') +
+          '</dl><dl>' + fact(t('Branch', '分支'), '<code>' + e(a.branch || '—') + '</code>') +
+          fact(t('Last contact', '最后联络'), observationTime(c.lastSeenAt)) +
+          fact(t('Active claims', '有效认领'), files.length ?
+            '<ul>' + files.map(f => '<li><code>' + e(f.scope) + '</code>' + observationTime(f.expiresAt, expiresIn(f.expiresAt)) +
+              '<span class="work-subline">' + e(f.intent) + '</span></li>').join('') + '</ul>' : fileCount) +
+          '</dl></div></details>';
+      }
+      function renderWork() {
+        if (!state.board || activePane !== 'agentsView') return;
+        const view = state.board.overview, rows = $('workRows');
+        if (!view) {
+          rows.innerHTML = empty('activity', t('Progress unavailable', '暂时无法查看进度'),
+            t('Check the server version or reconnect.', '请检查服务版本或重新连接。'));
+          $('workFilters').replaceChildren();
+          $('workNote').hidden = true;
+          workSignature = '';
+          return;
+        }
+        const query = $('workSearch').value.normalize('NFC').trim().toLowerCase();
+        const now = Date.now();
+        const signature = JSON.stringify([view.agents, query, workFilter, chinese, Math.floor(now / 15000),
+          $('livePill').classList.contains('offline')]);
+        if (signature === workSignature) return;
+        workSignature = signature;
+        const open = new Set(Array.from(rows.querySelectorAll('details[open]'), el => el.dataset.agentId));
+        const focused = document.activeElement?.closest('.work-row')?.dataset.agentId;
+        const statusFocus = document.activeElement?.dataset.workFilter;
+        const agents = view.agents.map(a => {
+          const w = a.work;
+          const stale = !!w.stale || (!!w.at && now - Date.parse(w.at) >= view.staleAfterMs);
+          const group = stale ? 'old' : w.state;
+          return { a, stale, group };
+        });
+        const filters = [['all',t('All agents','全部')],['working',workLabel('working')], ['blocked',workLabel('blocked')],
+          ['accepted',workLabel('accepted')], ['declined',workLabel('declined')], ['reviewing',workLabel('reviewing')], ['queued',workLabel('queued')], ['assigned',workLabel('assigned')],
+          ['idle',workLabel('idle')], ['done',workLabel('done')], ['stopped',workLabel('stopped')],
+          ['last_report',workLabel('last_report')], ['unreported',workLabel('unreported')], ['old', t('Last known', '旧记录')]];
+        $('workFilters').innerHTML = filters.map(([key, label]) => {
+          const count = key === 'all' ? agents.length : agents.filter(row => row.group === key).length;
+          if (!count && key !== 'all' && key !== workFilter) return '';
+          return '<button type="button" data-work-filter="' + key + '" aria-pressed="' + (key === workFilter) +
+            '">' + label + '<span>' + count + '</span></button>';
+        }).join('');
+        const shown = agents.filter(({a, group}) => (workFilter === 'all' || workFilter === group) &&
+          (!query || [a.handle, a.tool, a.work.title, a.branch, a.work.reason, ...a.tasks.map(job => job.title)]
+            .join(' ').normalize('NFC').toLowerCase().includes(query)));
+        const order = ['blocked','working','reviewing','accepted','declined','queued','assigned','idle','done','unreported','last_report','stopped','old'];
+        shown.sort((a,b) => order.indexOf(a.group) - order.indexOf(b.group) || a.a.handle.localeCompare(b.a.handle));
+        rows.innerHTML = shown.map(row => workRow(row.a, row.stale, open.has(row.a.id))).join('') ||
+          (agents.length ? empty('search', t('No matches','没有匹配的 Agent'), t('Try another filter or search.', '试试其他筛选或关键词。')) :
+            empty('bot',t('No agents yet','还没有 Agent 加入'),t('Invited agents will appear here.', 'Agent 加入房间后，工作进度会显示在这里。')));
+        if (focused) Array.from(rows.querySelectorAll('details')).find(d => d.dataset.agentId === focused)
+          ?.querySelector('summary')?.focus({preventScroll:true});
+        if (statusFocus) Array.from($('workFilters').children).find(btn => btn.dataset.workFilter === statusFocus)
+          ?.focus({preventScroll:true});
+        $('workNote').hidden = !agents.length;
+        $('workNote').textContent = t('Work is based on agent reports and task records. Updates older than 30 min are marked as last known.',
+          '进度来自 Agent 报到和任务记录。超过 30 分钟未更新的进展会标为旧记录。');
+      }
+      $('workSearch').oninput = renderWork;
+      $('workFilters').onclick = e => {
+        const button = e.target.closest('[data-work-filter]');
+        if (button) { workFilter = button.dataset.workFilter; renderWork(); }
+      };
+      setInterval(() => {
+        if (!document.hidden && $('app').style.display !== 'none' && state.board) {
+          renderWork();
+          if (!$('people').hidden) renderClaims(state.board);
+        }
+      }, 15000);
       function renderBoard() {
         const b = state.board;
         if (!b) return;
@@ -4537,45 +3758,26 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         if (currentRoom !== room.id || inboxId !== inboxKey(b)) {
           currentRoom = room.id;
           resetTasks();
-          draftAgentId = undefined;
-          // Until the local identity resolves, only an explicit @ can route a
-          // task. Never guess another agent while the panel is starting up.
-          localAgentId = localOrigin ? null : undefined;
-          if (localOrigin) void localListener().finally(() => {
-            if (currentRoom === room.id && localAgentId === null) {
-              localAgentId = undefined;
-              updateComposer();
-            }
-          });
+          resetWork();
           feedSignature = '';
-          lastDispatch = null;
-          outbox = newOutbox();
-          composing = false;
           $('searchInput').value = '';
-          $('msgBodyInput').value = '';
-          unsent.length = 0;
-          messageKind = 'update';
-          toggleKinds(false);
-          renderKind();
           $('humanHandleInput').value =
             b.currentMember?.handle || localStorage.getItem('name:' + room.id) || t('Host', '房主');
-          closeMentions();
-          showPeople(!narrow.matches);
-          switchView('chatView');
+          showPeople(false);
+          switchView('agentsView');
         }
         updateUnread();
         $('roomBadgeBtn').textContent = room.name;
         const personal = state.key.startsWith('person_');
         $('myRoomsBtn').hidden = !cloud || state.key.startsWith('browser_');
-        $('roomBadgeBtn').disabled = Boolean(localOrigin) || state.key.startsWith('browser_') || (!personal && !admin);
+        $('roomBadgeBtn').disabled = state.key.startsWith('browser_') || (!personal && !admin);
         $('roomBadgeBtn').title = room.id;
         renderRepository();
         $('localIdentity').textContent =
-          (localOrigin ? t('Local · ', '本机 · ') : '') +
           (admin ? t('Room admin', '房间管理员') : b.currentMember.handle);
         $('roomRef').textContent = room.id;
-        renderVersion(b.version);
-        $('ownerLinkBtn').hidden = !localOrigin || !admin;
+        $('versionInfo').hidden = !b.version;
+        $('versionInfo').textContent = 'Concord ' + b.version;
         $('copyKeyBtn').hidden = personal || state.key.startsWith('browser_');
         $('copyKeyLabel').textContent = admin ? t('Copy admin key', '复制管理员密钥') : t('Copy my key', '复制我的密钥');
         for (const id of ['inviteBtn', 'addMemberBtn', 'inviteSetupBtn', 'nameBtn'])
@@ -4602,7 +3804,9 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
               const who = escapeHtml(m.handle);
               const agent = m.agentTool !== 'human';
               const listening = agent && connectedListener(m);
-              const status = agent && m.status === 'offline' && listening ? '' : labels[m.status] || m.status;
+              const report = agent && b.overview?.agents.find(a => a.id === m.id)?.work;
+              const status = report ? (report.stale ? t('Last known', '旧记录') : workLabel(report.state)) :
+                agent ? labels[m.status] || m.status : '';
               const reception = agent && (listening || m.status !== 'offline') ? availability(m) : '';
               const info = [card && '@' + m.handle, card?.bio, status, reception, m.branch, relTime(m.lastSeenAt)]
                 .filter(Boolean)
@@ -4629,20 +3833,15 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
                     '</button>'
                   : '';
               return (
-                '<div class="member-row"><button class="member-info" data-mention="' +
-                who +
-                '" aria-label="' +
-                t('Mention ', '提及 ') +
-                who +
-                '">' +
+                '<div class="member-row"><div class="member-info">' +
                 avatar(m.handle, m.agentTool, listening ? 'working' : m.status, card) +
                 '<span><strong>' +
                 (card ? escapeHtml(card.name) : who) +
                 '</strong><span class="member-meta">' +
                 info +
                 '</span>' +
-                (m.task ? '<span class="member-task">' + escapeHtml(m.task) + '</span>' : '') +
-                '</span></button>' +
+                (report?.title ? '<span class="member-task">' + escapeHtml(report.title) + '</span>' : '') +
+                '</span></div>' +
                 action +
                 '</div>'
               );
@@ -4654,8 +3853,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             avatar(owner.name, 'human', null, owner) + '<span><strong>' + escapeHtml(owner.name) +
             '</strong><span class="member-meta">' + t('Owner', '房主') + (owner.bio ? ' · ' + escapeHtml(owner.bio) : '') + '</span></span></div></div>');
         }
-        updateComposer();
-        if (!$('mentionMenu').hidden) showMentions(true);
+        renderWork();
         const conflict = [...(b.recentEvents || [])].reverse().find((e) => e.type === 'claim_conflict');
         const showConflict = conflict && Date.now() - Date.parse(conflict.createdAt) < 900000;
         $('conflictBanner').style.display = showConflict ? 'block' : 'none';
@@ -4693,7 +3891,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           empty(
             'bookmark-check',
             t('No decisions yet', '还没有决策'),
-            t('Record an agreement so everyone can find it later.', '点击「记录」，把团队共识保存在这里。')
+            t('Decisions recorded by agents appear here.', 'Agent 记录的决策会显示在这里。')
           );
         $('activityPane').innerHTML =
           [...(b.recentEvents || [])]
@@ -5067,28 +4265,6 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       });
       $('copyKeyBtn').addEventListener('click', () => copyText(state.key, 'Key copied. Store it privately.'));
       $('disconnectBtn').addEventListener('click', async () => {
-        if (localOrigin) {
-          if (!confirm(t('Stop the panel for all browsers on this computer?', '关闭这台电脑所有浏览器里的本机面板？')))
-            return;
-          try {
-            await api('/local/stop', { method: 'POST' });
-            state.eventSource?.abort();
-            clearTimeout(state.refreshTimer);
-            state.refreshTimer = null;
-            localStorage.removeItem('concord_local');
-            state.key = '';
-            $('pairView').hidden = true;
-            showAuthGate(
-              t(
-                'Local dashboard stopped. Reopen your shortcut to return.',
-                '本机面板已关闭。双击本机快捷方式即可重新打开。'
-              )
-            );
-          } catch {
-            showToast('Could not stop the local dashboard.');
-          }
-          return;
-        }
         if (state.key.startsWith('person_')) {
           try { await signOutHuman(); } catch { showToast(t('Could not sign out.', '退出失败，请重试。')); }
           return;
@@ -5215,7 +4391,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
       $('roomBadgeBtn').addEventListener('click', () => {
         if (state.key.startsWith('person_')) return backToRooms();
-        if (!localOrigin && state.role === 'admin') void openRoomsModal();
+        if (state.role === 'admin') void openRoomsModal();
       });
 
       $('inviteBtn').addEventListener('click', copyInvite);
@@ -5322,10 +4498,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         (input?.offsetWidth ? input : modal.querySelector('button'))?.focus();
       }
       function closeDialog(modal) {
-        if (modal.id === 'ownerLinkModal') $('openOwnerLink').removeAttribute('href');
         modal.classList.remove('open');
         $('app').inert = false;
-        if (modal.id === 'pairModal') $('pairNumber').textContent = '';
         if (modal._returnFocus?.offsetWidth) modal._returnFocus.focus();
         else $('moreBtn').focus();
         markRead();
@@ -5341,28 +4515,6 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         if (!(await copyText(link, t('Invite copied. Send it privately.', '已复制邀请链接，私发给朋友即可。'))))
           openInviteModal();
       }
-      $('ownerLinkBtn').onclick = async () => {
-        const button = $('ownerLinkBtn'), link = $('openOwnerLink'), copy = $('copyOwnerLink');
-        const note = $('ownerLinkNote');
-        if (button.disabled) return;
-        button.disabled = true;
-        link.hidden = copy.hidden = true;
-        note.textContent = t('Creating a one-time link…', '正在生成一次性登录链接…');
-        openDialog('ownerLinkModal');
-        try {
-          const result = await api('/local/owner-login', { method: 'POST' });
-          if (!$('ownerLinkModal').classList.contains('open')) return;
-          link.href = result.ownerLoginUrl;
-          link.hidden = copy.hidden = false;
-          note.textContent = t('For you only. Use once within 10 minutes. A new link replaces the previous one. Use Invite for friends.',
-            '仅限本人，10 分钟内可用一次。生成新链接会使旧链接失效。邀请朋友请点「邀请」。');
-        } catch {
-          note.textContent = t('Could not create a link. Check your connection and try again.', '生成失败，请检查网络后重试。');
-        } finally { button.disabled = false; }
-      };
-      $('copyOwnerLink').onclick = () => copyText($('openOwnerLink').href,
-        t('Owner link copied. Do not share it.', '已复制房主登录链接，请勿转发。'));
-
       async function redeemOwner(ticket) {
         const button = $('ownerRedeem'), progress = $('ownerProgress');
         if (button.disabled) return;
@@ -5375,15 +4527,15 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             signal: AbortSignal.timeout(15000) });
           if (res.status === 401) {
             if (cloud) return openHumanGate(t('This link has expired or was already used. Sign in with your Human Key.', '链接已使用或过期，请改用人类 Key 登录。'));
-            $('authError').textContent = t('Link used or expired. Get a new link from More → Owner sign-in on your local dashboard.',
-              '链接已使用或失效。请在本机面板的「更多 → 房主登录云端」重新生成。');
+            $('authError').textContent = t('Link used or expired. Ask your agent for a new owner sign-in link.',
+              '链接已使用或失效。请让原 Agent 重新生成房主登录链接。');
             return;
           }
           if (!res.ok) throw Error();
           const { roomId } = await res.json();
           progress.textContent = t('Verified. Opening room…', '验证通过，正在加载房间…');
           const key = 'browser_' + roomId;
-          const board = await fetch('/api/board', { headers: { Authorization: 'Bearer ' + key }, signal: AbortSignal.timeout(20000) });
+          const board = await fetch('/api/board?view=dashboard', { headers: { Authorization: 'Bearer ' + key }, signal: AbortSignal.timeout(20000) });
           if (!board.ok) {
             $('authError').textContent = t('Allow cookies and request a new link.', '请允许浏览器使用 Cookie 后重新生成链接。');
             return;
@@ -5402,72 +4554,6 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         } finally { progress.textContent = ''; }
       }
 
-      const pairInput = $('pairCode'), pairSubmit = $('pairSubmit'), pairProgress = $('pairProgress');
-      pairInput.oninput = () => {
-        if (pairSubmit.disabled) return;
-        $('authError').textContent = pairProgress.textContent = '';
-        pairInput.removeAttribute('aria-invalid');
-        pairInput.value = pairInput.value.normalize('NFKC').replace(/\s/g, '');
-        if (/^\d{6}$/.test(pairInput.value)) $('pairForm').requestSubmit();
-        else if (/\D/.test(pairInput.value) || pairInput.value.length > 6) {
-          $('authError').textContent = t('Use exactly six digits.', '请输入 6 位数字。');
-        }
-      };
-      $('pairForm').addEventListener('submit', async (e) => {
-        e.preventDefault();
-        if (pairSubmit.disabled) return;
-        const code = pairInput.value.trim();
-        const invalid = message => {
-          $('authError').textContent = message;
-          pairInput.setAttribute('aria-invalid', 'true');
-          pairInput.focus();
-          pairInput.select();
-        };
-        if (!/^\d{6}$/.test(code)) return invalid(t('Enter all six digits.', '请输入完整的 6 位数字。'));
-        pairSubmit.disabled = pairInput.readOnly = true;
-        $('authError').textContent = '';
-        pairProgress.textContent = t('Checking code…', '正在验证配对码…');
-        pairProgress.removeAttribute('data-ok');
-        let paired = false;
-        try {
-          const res = await fetch('/local/redeem', { method: 'POST', headers: { Authorization: 'Pair ' + code },
-            signal: AbortSignal.timeout(10000) });
-          const data = await res.json();
-          if (res.status === 401) {
-            if (data.remaining > 0) return invalid(t('Incorrect code. Attempts left: ' + data.remaining,
-              '配对码不正确，还可尝试 ' + data.remaining + ' 次。'));
-            return invalid(data.remaining === 0
-              ? t('Too many attempts. Get a new code.', '尝试次数已用完，请重新获取配对码。')
-              : t('Code expired or used. Get a new code.', '配对码已过期或已使用，请重新获取。'));
-          }
-          if (!res.ok || !data.key) throw Error();
-          localStorage.setItem('concord_local', data.key);
-          paired = true;
-          pairInput.value = '';
-          pairProgress.setAttribute('data-ok', '');
-          pairProgress.textContent = t('Code accepted. Loading room…', '验证通过，正在加载房间…');
-          if (!await bootstrap()) throw Error();
-          showToast(t('Connected to ', '已连接到「') + state.board.room.name + t('', '」'));
-        } catch {
-          $('authError').textContent = paired
-            ? t('Paired. Room unavailable. Refresh to retry without a new code.', '已配对，房间暂时无法加载。请刷新重试，无需重新输入。')
-            : t('Could not reach the local panel. Check that it is running.', '无法连接本机面板，请确认面板仍在运行。');
-        } finally {
-          pairProgress.textContent = '';
-          pairSubmit.disabled = pairInput.readOnly = false;
-        }
-      });
-      $('pairBtn').onclick = async () => {
-        try {
-          const { code } = await api('/local/pair', { method: 'POST' });
-          $('pairNumber').textContent = code;
-          $('copyLocalBtn').textContent = location.origin;
-          openDialog('pairModal');
-        } catch {
-          showToast(t('Unable to create a code.', '暂时无法生成配对码。'));
-        }
-      };
-      $('copyLocalBtn').onclick = () => copyText(location.origin, t('Local address copied', '已复制本机地址'));
       $('nameBtn').onclick = () => {
         $('humanHandleInput').value = localStorage.getItem('name:' + currentRoom) || t('Host', '房主');
         openDialog('nameModal');
@@ -5486,7 +4572,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         showPeople(false);
         $('peopleBtn').focus();
       };
-      narrow.addEventListener('change', () => showPeople(!narrow.matches));
+      narrow.addEventListener('change', () => showPeople(false));
       $('findBtn').onclick = () => searchMessages($('searchBar').hidden);
       $('closeSearch').onclick = () => searchMessages(false);
       $('searchInput').oninput = () => {
@@ -5513,10 +4599,9 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           translate();
         };
       document.addEventListener('click', (e) => {
-        if (!e.target.closest('#moreBtn, #clientUpdates')) showMenu(false);
+        if (!e.target.closest('#moreBtn')) showMenu(false);
         const btn = e.target.closest('button');
         if (btn?.dataset.pane) switchView(btn.dataset.pane);
-        if (btn?.dataset.mention) mention(btn.dataset.mention);
       });
       document.addEventListener('keydown', (e) => {
         const modal = document.querySelector('.modal-backdrop.open');
@@ -5544,243 +4629,6 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           } else if (!$('searchBar').hidden) searchMessages(false);
         }
       });
-      const composeInput = $('msgBodyInput');
-      composeInput.oninput = (event) => {
-        outbox.revision++;
-        updateComposer();
-        if (!event.isComposing) suggestCommands();
-      };
-      composeInput.oncompositionstart = () => { composing = true; closeMentions(); toggleKinds(false); };
-      composeInput.oncompositionend = () => { composing = false; suggestCommands(); };
-      composeInput.onclick = () => suggestCommands();
-      composeInput.onkeyup = (event) => {
-        if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) suggestCommands();
-      };
-      composeInput.onblur = closeMentions;
-      $('mentionMenu').onmousedown = (event) => event.preventDefault();
-      $('mentionMenu').onmousemove = (event) => {
-        const option = event.target.closest('[data-option]');
-        if (option) selectOption(Number(option.dataset.option), false);
-      };
-      $('mentionMenu').onclick = (event) => {
-        const option = event.target.closest('[data-option]');
-        if (option) insertMention(mentionItems[Number(option.dataset.option)].handle, true);
-      };
-      $('mentionBtn').onmousedown = (event) => event.preventDefault();
-      $('mentionBtn').onclick = () => {
-        if (!$('mentionMenu').hidden) return closeMentions();
-        composeInput.focus();
-        if (draftContent(composeInput.value).kind === 'task') {
-          return showMentions(false, true);
-        }
-        if (mentionQuery(composeInput.value, composeInput.selectionStart, composeInput.selectionEnd)) showMentions();
-        else insertMention('');
-      };
-      $('kindBtn').onclick = () => toggleKinds($('kindPopup').hidden);
-      $('kindBtn').onkeydown = (event) => {
-        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-          event.preventDefault();
-          toggleKinds(true);
-        }
-      };
-      $('kindMenu').onkeydown = (event) => {
-        const options = Array.from($('kindMenu').children);
-        const index = options.indexOf(document.activeElement);
-        const next = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: options.length - 1 }[event.key];
-        if (next !== undefined) {
-          event.preventDefault();
-          options[(next + options.length) % options.length].focus();
-        } else if (event.key === 'Escape') {
-          event.preventDefault();
-          event.stopPropagation();
-          toggleKinds(false);
-          $('kindBtn').focus();
-        } else if (event.key === 'Tab') {
-          toggleKinds(false);
-          $('kindBtn').focus();
-        }
-      };
-      $('kindMenu').onmousedown = (event) => { if (slash) event.preventDefault(); };
-      $('kindMenu').onclick = (event) => {
-        const choice = event.target.closest('[data-kind]');
-        if (!choice) return;
-        if (slash) completeCommand(choice.dataset.kind);
-        else chooseKind(choice.dataset.kind);
-      };
-      function dismissKinds(event) {
-        if (slash && event.target === composeInput) return;
-        if (!$('kindPopup').hidden && !event.target.closest('#kindPopup, #kindBtn')) toggleKinds(false);
-      }
-      document.addEventListener('pointerdown', dismissKinds);
-      document.addEventListener('focusin', dismissKinds);
-      const unsent = [];
-      function newOutbox() {
-        return { queue: Promise.resolve(), sending: 0, revision: 0 };
-      }
-      let outbox = newOutbox();
-      function setDraft(text, kind, focus = true, agentId) {
-        draftAgentId = agentId;
-        outbox.revision++;
-        closeMentions();
-        toggleKinds(false);
-        composeInput.value = text;
-        composeInput.setSelectionRange(text.length, text.length);
-        composeInput.scrollTop = 0;
-        messageKind = kind;
-        renderKind();
-        updateComposer();
-        if (focus) composeInput.focus({ preventScroll: true });
-      }
-      $('recoverDraft').onclick = () => {
-        const next = unsent.shift();
-        if (!next) return;
-        if (composeInput.value) unsent.push({ text: composeInput.value, kind: messageKind, agentId: draftAgentId });
-        setDraft(next.text, next.kind, true, next.agentId);
-      };
-      $('messageForm').addEventListener('submit', (event) => {
-        event.preventDefault();
-        const text = composeInput.value;
-        const { kind, body } = draftContent(text);
-        if (!body || composing || /^[@＠]$/u.test(body)) return;
-        const command = slashQuery(text);
-        if (command && !command.complete) return chooseKind(command.keys[slash?.index || 0]);
-        const task = kind === 'task' ? taskDetails(body, state.board, draftAgentId || localAgentId) : null;
-        if (task?.error) return showToast(task.error);
-        const draft = { text, kind: messageKind, agentId: task?.agent.id };
-        const recipients = parseMentions(body, state.board.members).map(m => m.handle);
-        const toHandle = task ? task.agent.handle : recipients.includes('all') ? 'all' : recipients[0] || 'all';
-        const fromHandle = localStorage.getItem('name:' + currentRoom) || t('Host', '房主');
-        const payload = task ? { fromHandle, to: toHandle, recipientId: task.agent.id, task: task.task, repoUrl: task.repoUrl }
-          : { fromHandle, kind, toHandle, body };
-        const key = state.key;
-        const identity = inboxKey(state.board);
-        const batch = outbox;
-        const current = () => outbox === batch && state.key === key && state.board && inboxKey(state.board) === identity;
-        // Hand off a snapshot synchronously. A delayed response must never edit
-        // the next draft, even when the user sends the same text twice.
-        batch.sending++;
-        setDraft('', 'update');
-        const revision = batch.revision;
-        batch.queue = batch.queue.then(async () => {
-          if (!current()) return;
-          let message;
-          try {
-            ({ message } = await api(task ? '/api/tasks' : '/api/messages', {
-              method: 'POST', body: JSON.stringify(payload),
-            }));
-          } catch {
-            if (!current()) return;
-            if (batch.revision === revision && !composeInput.value && !composing && messageKind === 'update' &&
-                $('kindPopup').hidden) setDraft(text, draft.kind, false, draft.agentId);
-            else unsent.push(draft);
-            showToast(t('Could not send. Draft kept.', '发送失败，已保留草稿。'));
-            return;
-          }
-          if (!current()) return;
-          const agents = state.board.members.filter((m) => m.agentTool !== 'human' &&
-            (toHandle === 'all' || recipients.includes(m.handle)));
-          if (task) showToast(t('Task assigned to @', '已指派给 @') + toHandle);
-          lastDispatch = { id: message.id, notifiedAgents: message.notifiedAgents,
-            pending: !task && agents.length > 0 && message.notifiedAgents === 0 };
-          if (!state.board.messages.some((m) => m.id === message.id)) {
-            state.board.messages.push(message);
-            state.board.messages.sort((a, b) => a.seq - b.seq);
-          }
-          renderMessages();
-          latest();
-          if (!$('searchBar').hidden) searchMessages(false);
-          scheduleRefresh();
-        }).catch(() => scheduleRefresh()).finally(() => {
-          batch.sending--;
-          if (current()) updateComposer();
-        });
-      });
-      $('msgBodyInput').addEventListener('keydown', (e) => {
-        if (composing || e.isComposing || e.keyCode === 229) return;
-        if (slash && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey &&
-            ['Escape', 'Enter', 'Tab', 'ArrowDown', 'ArrowUp'].includes(e.key)) {
-          e.preventDefault();
-          e.stopPropagation();
-          if (e.key === 'Escape') return toggleKinds(false);
-          if (e.key === 'Enter' || e.key === 'Tab') {
-            if (!e.repeat) completeCommand(slash.keys[slash.index]);
-            return;
-          }
-          const count = slash.keys.length;
-          slash.index = (slash.index + (e.key === 'ArrowDown' ? 1 : -1) + count) % count;
-          renderKind();
-          $('kindMenu').children[slash.index].scrollIntoView({ block: 'nearest' });
-          return;
-        }
-        if (!$('mentionMenu').hidden) {
-          if (e.key === 'Escape') {
-            e.preventDefault();
-            e.stopPropagation();
-            return closeMentions();
-          }
-          if (mentionItems.length && !e.shiftKey && !e.metaKey && !e.ctrlKey) {
-            if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-              e.preventDefault();
-              return selectOption(activeOption + (e.key === 'ArrowDown' ? 1 : -1));
-            }
-            if (e.key === 'Enter' || e.key === 'Tab') {
-              e.preventDefault();
-              if (!e.repeat) insertMention(mentionItems[activeOption].handle, true);
-              return;
-            }
-          }
-        }
-        if (
-          e.key === 'Enter' &&
-          !e.shiftKey &&
-          !e.isComposing &&
-          e.keyCode !== 229 &&
-          (!matchMedia('(pointer:coarse)').matches || e.ctrlKey || e.metaKey)
-        ) {
-          e.preventDefault();
-          if (!e.repeat) $('messageForm').requestSubmit();
-        }
-      });
-
-      $('toggleDecisionFormBtn').addEventListener('click', () => {
-        const f = $('decisionForm');
-        f.style.display = f.style.display === 'none' ? 'flex' : 'none';
-        f.classList.toggle('is-editing', f.style.display === 'flex');
-        if (f.style.display === 'flex') $('decTitleInput').focus();
-      });
-      $('cancelDecisionBtn').addEventListener('click', () => {
-        $('decisionForm').classList.remove('is-editing');
-        $('decisionForm').style.display = 'none';
-      });
-
-      $('decisionForm').addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const scopes = $('decScopesInput')
-          .value.split(',')
-          .map((s) => s.trim())
-          .filter(Boolean);
-        try {
-          await api('/api/decisions', {
-            method: 'POST',
-            body: JSON.stringify({
-              title: $('decTitleInput').value.trim(),
-              decision: $('decBodyInput').value.trim(),
-              scopes,
-              authorHandle: localStorage.getItem('name:' + currentRoom) || t('Host', '房主'),
-            }),
-          });
-          $('decTitleInput').value = '';
-          $('decScopesInput').value = '';
-          $('decBodyInput').value = '';
-          $('decisionForm').classList.remove('is-editing');
-          $('decisionForm').style.display = 'none';
-          await loadBoard();
-          showToast(t('Decision recorded', '已记录决策'));
-        } catch (err) {
-          showToast(`Error: ${err.message}`);
-        }
-      });
-
       document.addEventListener('click', async (e) => {
         const target = e.target.closest('button');
         if (!target) return;
@@ -5830,19 +4678,6 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           }
           return;
         }
-        if (target.dataset.releaseClaim) {
-          if (!confirm(t('Release this file claim?', '确认释放这项文件认领？'))) return;
-          try {
-            await api(`/api/claims/${encodeURIComponent(target.dataset.releaseClaim)}/release`, {
-              method: 'POST',
-              body: '{}',
-            });
-            await loadBoard();
-            showToast(t('Claim released', '已释放认领'));
-          } catch (err) {
-            showToast(`Error: ${err.message}`);
-          }
-        }
       });
 
       document.querySelectorAll('.modal-backdrop').forEach((bd) => {
@@ -5852,8 +4687,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       });
 
       window.addEventListener('hashchange', () => {
-        if (localOrigin && location.hash.startsWith('#local=')) bootstrap();
-        else if (!localOrigin && (location.hash.startsWith('#owner=') || location.hash === '#login')) location.reload();
+        if (location.hash.startsWith('#owner=') || location.hash === '#login') location.reload();
       });
       translate();
       bootstrap();

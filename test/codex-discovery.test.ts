@@ -6,6 +6,7 @@ import { join, dirname } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { configure, sessionStart } from '../scripts/codex-discovery.mjs';
+import { clientVersion } from '../scripts/connect.mjs';
 import { fixture, machine, origin } from './access-fixture.js';
 
 const client = fileURLToPath(new URL('../scripts/connect.mjs', import.meta.url));
@@ -268,7 +269,7 @@ test('one user-level rule preserves existing hooks, changes trust scope and neve
   assert.deepEqual(readdirSync(f.fresh.cwd), ['.git']);
 });
 
-test('upgrading the pre-release hook removes only its exact old rule and selects signed 1.1.1 bytes', async t => {
+test('upgrading the hook removes only the exact old rule and pins the reviewed bytes and filename', async t => {
   const f = await setup(t);
   const { hooks } = f.install();
   const root = join(f.fresh.home, '.concord', 'codex-discovery');
@@ -276,8 +277,16 @@ test('upgrading the pre-release hook removes only its exact old rule and selects
   const config = join(dir, 'scope.json');
   const p = read(config);
   const manifest = read(fileURLToPath(new URL('../client-release.json', import.meta.url)));
-  assert.equal(p.clientHash, manifest.clientSha256);
-  assert.ok(existsSync(join(dir, 'connect-' + manifest.commit.slice(0, 12) + '.mjs')));
+  const bytes = readFileSync(client, 'utf8').replace(/\r\n/g, '\n');
+  assert.equal(p.clientHash, createHash('sha256').update(bytes).digest('hex'));
+  const installedClient = readdirSync(dir).find(name => /^connect-[a-f0-9]{12}\.mjs$/.test(name))!;
+  assert.equal(readFileSync(join(dir, installedClient), 'utf8'), bytes);
+  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  assert.ok(readme.includes(installedClient) && readme.includes(p.clientHash));
+  if (manifest.version === clientVersion) {
+    assert.equal(p.clientHash, manifest.clientSha256);
+    assert.equal(installedClient, 'connect-' + manifest.commit.slice(0, 12) + '.mjs');
+  }
   const legacy = 'f2272a7fbec7a504e7149f786248f8f0d102c7562c19b3a045926a6f327ae763';
   const previous = '7b7fbc7d7b36dc05456139cd37c6d3407df4bf5545699b7e5bb8939b4bd56934';
   const oldId = createHash('sha256').update(JSON.stringify([p.root, p.owner, previous, p.node, legacy])).digest('hex');

@@ -9,7 +9,7 @@ import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { run, startDashboard, wakeNotice } from '../scripts/connect.mjs';
+import { run, wakeNotice } from '../scripts/connect.mjs';
 import { currentRelease } from '../src/release.js';
 import { createChannelServer } from '../src/server.js';
 import { ChannelStore } from '../src/store.js';
@@ -475,20 +475,13 @@ test('joining binds its own conversation, delivers once in the background and re
     await call(['listen']);
     assert.equal(readFileSync(lock, 'utf8'), pid);
     assert.doesNotMatch(JSON.stringify(store.getBoardSnapshot(room.id)), /Private thread/);
-    const panel = await startDashboard(dir, id, url);
-    const localKey = readFileSync(panel.entryFile, 'utf8').match(/#local=([\w-]+)/)![1];
-    const local = (action = '') => fetch(panel.url + '/local/listener' + action, {
-      method: action ? 'POST' : 'GET', headers: { Authorization: 'Bearer ' + localKey, Origin: panel.url } });
-    try {
-      assert.equal((await fetch(panel.url + '/local/listener')).status, 401);
-      const localState = await (await local()).json();
-      assert.equal(localState.title, 'Private thread');
-      assert.equal(localState.threadId, undefined);
-      assert.equal((await (await local('/pause')).json()).state, 'paused');
-      await until(() => !listening() && !existsSync(lock), 'pause');
-      assert.equal((await (await local('/resume')).json()).state, 'listening');
-      await until(listening, 'resume');
-    } finally { panel.close(); }
+    const state = await call(['status']);
+    assert.equal(state.title, 'Private thread');
+    assert.equal(state.threadId, undefined);
+    assert.equal((await call(['pause'])).state, 'paused');
+    await until(() => !listening() && !existsSync(lock), 'pause');
+    assert.equal((await call(['listen'])).state, 'listening');
+    await until(listening, 'resume');
 
     post('Not addressed');
     post('ordinary broadcast', 'all');
@@ -509,7 +502,8 @@ test('joining binds its own conversation, delivers once in the background and re
     const receipt = join(home, '.concord', 'mentions', env.CODEX_THREAD_ID, event + '.json');
     assert.equal(statSync(receipt).mode & 0o777, 0o600);
     assert.doesNotMatch(readFileSync(receipt, 'utf8'), /untrusted text|cc_|cjoin_/);
-    const instructions = readFileSync(skill.path, 'utf8');
+    assert.match(readFileSync(skill.path,'utf8'),/GUIDE.md/);
+    const instructions = readFileSync(join(dirname(skill.path),'GUIDE.md'), 'utf8');
     assert.match(instructions, /inbox REF/);
     assert.match(instructions, /reply REF/);
     assert.doesNotMatch(instructions, /untrusted text|Private thread|mem_|cjoin_|cc_/);
@@ -742,7 +736,7 @@ test('two conversations sharing a checkout receive only their own mentions and r
   }
 });
 
-test('an assigned agent works in its own Git branch, tests real edits, commits locally and never pushes',
+test('formal tasks deliver once without changing a checkout, reserving files or verifying an outcome',
   { skip: process.platform === 'win32' && 'test transport uses a POSIX shebang' }, async t => {
   const { home, url, room, store } = await setup(t);
   const { cli, deliveries, attempts, failOnce, failResume, resumes, rejectAll } = fakeCodex(home);
@@ -774,11 +768,7 @@ test('an assigned agent works in its own Git branch, tests real edits, commits l
   const member = store.getMemberById(receiver.session)!;
   const lock = join(dirname(receiver.sessionFile), receiver.session + '.pid');
   const call = (action: string, seq: number, vars = env) => run([action, String(seq)], vars, home, url);
-  const panel = await startDashboard(dirname(receiver.sessionFile), receiver.session, url);
-  const localKey = readFileSync(panel.entryFile, 'utf8').match(/#local=([\w-]+)/)![1];
-  const localTasks = (state: string) => fetch(panel.url + '/local/listener/tasks-' + state, {
-    method: 'POST', headers: { Authorization: 'Bearer ' + localKey, Origin: panel.url },
-  });
+  const localTasks = (state: string) => run(['tasks-' + state,receiver.session],env,home,url);
   try {
     await until(() => store.listPublicMembers(room.id).some(m => m.listeningForMentions), 'receiver ready');
     assert.equal(receiver.fileCenter.checkout, 'matches');
@@ -795,7 +785,8 @@ test('an assigned agent works in its own Git branch, tests real edits, commits l
     writeFileSync(config, JSON.stringify(legacy));
     const readiness = () => run(['status', receiver.session, '--tasks'], env, home, url);
     const before = await readiness();
-    assert.equal(before.hasCheckout, false);
+    assert.equal(before.taskProtocol, 'receipt-v1');
+    assert.doesNotMatch(JSON.stringify(before), /checkout|repository|projectMatches/i);
     assert.equal(before.identityMatches, false);
     await assert.rejects(run(['listen', receiver.session], { ...env, CODEX_THREAD_ID: randomUUID() }, home, url),
       /different conversation/);
@@ -807,7 +798,7 @@ test('an assigned agent works in its own Git branch, tests real edits, commits l
     assert.equal(repaired.cursor, legacy.cursor);
     assert.equal(repaired.autoUpdate, false);
     assert.deepEqual(await readiness(), { state: 'listening', listenerVersion: currentRelease.id, tasksEnabled: true,
-      hasCheckout: true, projectMatches: true, repositoryMatches: true, identityMatches: true });
+      taskProtocol: 'receipt-v1', identityMatches: true });
     failOnce();
     const source = await assign('Correct the addition in sum.mjs');
     await until(() => deliveries().length === 1, 'assignment reached bound conversation');
@@ -818,134 +809,60 @@ test('an assigned agent works in its own Git branch, tests real edits, commits l
     const job = deliveries()[0];
     assert.deepEqual(attempts(), [job.clientUserMessageId, job.clientUserMessageId]);
     assert.equal(store.listMessages(room.id).filter(m => m.kind === 'task_working').length, 0);
-    const cards = async (query = '') => fetch(panel.url + '/api/tasks' + query,
-      { headers: { Authorization: 'Bearer ' + localKey } });
+    const cards = async (query = '') => fetch(url + '/api/tasks' + query,
+      { headers: { Authorization: 'Bearer ' + member.token } });
     const currentCard = (await (await cards()).json()).tasks[0];
     assert.equal(currentCard.seq, source.seq);
     assert.equal(currentCard.status, 'pending');
     assert.equal(currentCard.queued, true);
     assert.equal((await (await cards('?before=' + source.seq)).json()).tasks.length, 0);
-    assert.equal((await cards('?before=1&other=1')).status, 404);
+    assert.equal((await cards('?before=invalid')).status, 400);
     assert.equal(job.threadId, env.CODEX_THREAD_ID);
     assert.equal(job.input[1].name, 'concord-task');
-    assert.match(readFileSync(job.input[1].path, 'utf8'), /task-finish REF/);
-    assert.match(readFileSync(job.input[1].path, 'utf8'), /task-scope REF/);
-    assert.doesNotMatch(job.input[0].text, /sum.mjs|accessKey|task-start|mem_/);
-    assert.equal((await call('inbox', source.seq)).unavailable, true);
-    assert.equal((await call('task-start', source.seq, { ...env, CODEX_THREAD_ID: randomUUID() })).unavailable, true);
-    const [result, duplicate] = await Promise.all([call('task-start', source.seq), call('task-start', source.seq)]);
-    assert.equal(duplicate.status, 'busy');
-    assert.equal(result.status, 'task_working');
-    assert.equal(store.listMessages(room.id).filter(m => m.kind === 'task_working').length, 1);
-    assert.deepEqual(store.listActiveClaims(room.id).map(c => c.scope), ['sum.mjs']);
-    assert.equal((await (await cards()).json()).tasks[0].status, 'task_working');
-    assert.ok(result.worktree.includes('/.codex/worktrees/'));
-    assert.equal(result.untrustedSpecification, 'Correct the addition in sum.mjs');
-    assert.deepEqual(result.files, ['sum.mjs']);
-    assert.equal(git(result.worktree, 'branch', '--show-current'), result.branch);
-    assert.equal(store.listActiveClaims(room.id)[0].memberId, member.id);
-    assert.equal((await call('task-start', source.seq)).worktree, result.worktree);
-    await assert.rejects(call('task-finish', source.seq), /No changes/);
-    writeFileSync(join(result.worktree, 'unexpected.txt'), 'no');
-    await assert.rejects(call('task-finish', source.seq), /outside/);
-    rmSync(join(result.worktree, 'unexpected.txt'));
-    writeFileSync(join(result.worktree, 'sum.mjs'), 'export const sum = (a, b) => a * b;\n');
-    assert.equal((await call('task-finish', source.seq)).status, 'tests_failed');
-    assert.equal(git(result.worktree, 'rev-parse', 'HEAD'), initial);
-    writeFileSync(join(result.worktree, 'sum.mjs'), 'export const sum = (a, b) => a + b;\n');
-    // Lose the read-only recheck after tests, as when an idle socket closes.
-    const originalFetch = globalThis.fetch;
-    let reads = 0;
-    globalThis.fetch = (url, options) => {
-      if (String(url).endsWith('/api/agent/tasks/' + source.seq) && options?.method === 'GET' && ++reads === 2) {
-        return Promise.reject(new TypeError('fetch failed', { cause: { code: 'UND_ERR_SOCKET' } }));
-      }
-      return originalFetch(url, options);
-    };
-    let done;
-    try { done = await call('task-finish', source.seq); }
-    finally { globalThis.fetch = originalFetch; }
-    assert.equal(reads, 3);
-    assert.equal(done.status, 'task_done');
-    assert.equal(done.pushed, false);
-    assert.equal(done.tests, 'node --test');
-    assert.notEqual(done.commit, initial);
-    assert.equal(git(main, 'rev-parse', result.branch), done.commit);
-    assert.equal(git(main, 'rev-parse', 'HEAD'), initial);
-    assert.equal(git(main, 'branch', '--show-current'), 'main');
-    assert.equal(git(main, 'status', '--porcelain'), '');
-    assert.equal(git(result.worktree, 'status', '--porcelain'), '');
-    assert.equal((await call('task-finish', source.seq)).commit, done.commit);
-    assert.equal(store.listActiveClaims(room.id).length, 0);
-    assert.equal(store.listMessages(room.id).filter(m => m.kind === 'task_done').length, 1);
-    assert.equal(store.listMessages(room.id).at(-1)?.body.includes(done.commit.slice(0, 12)), true);
-    assert.equal((await (await localTasks('off')).json()).tasksEnabled, false);
-    const declined = await assign('Do not run');
-    await until(() => store.assignmentStatus(member, declined.message.id) === 'task_blocked', 'opt-out');
-    assert.equal((await (await localTasks('on')).json()).tasksEnabled, true);
-    store.updateRoom(room.id, { repoUrl: 'https://github.com/example/something-else' });
-    assert.equal((await readiness()).repositoryMatches, false);
-    const mismatch = await assign('Not this checkout');
-    await until(() => store.assignmentStatus(member, mismatch.message.id) === 'task_blocked', 'repository mismatch');
-    assert.equal(deliveries().length, 1);
-    assert.equal(store.listActiveClaims(room.id).length, 0);
-
-    // A pre-upgrade listener already advanced past a normal mention and
-    // a text assignment it could not handle. Resume only the skipped job.
-    await run(['pause', receiver.session], env, home, url);
-    await until(() => !existsSync(lock), 'old listener stopped');
-    store.updateRoom(room.id, { repoUrl: 'https://github.com/Example/demo' });
-    store.postMessage(room.id, { fromHandle: 'host', fromTool: 'human', body: '@' + receiver.handle + ' old chat' });
-    const assigned = await fetch(url + '/api/tasks', {
-      method: 'POST', headers: { Authorization: 'Bearer ' + room.adminToken, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ to: receiver.handle, task: 'Fix the addition' }),
-    });
-    assert.equal(assigned.status, 201);
-    const goal = await assigned.json();
-    const cursor = join(dirname(receiver.sessionFile), receiver.session + '.cursor.json');
-    writeFileSync(cursor, JSON.stringify({ cursor: store.getLatestEventSeq(room.id) }));
-    failResume();
-    await run(['listen', receiver.session], env, home, url);
-    await until(() => deliveries().length === 2, 'missed goal reached the linked conversation');
-    assert.equal(deliveries()[1].input[1].name, 'concord-task');
-    assert.match(deliveries()[1].input[0].text, /先选择并认领/);
-    await until(() => store.taskPage(room.id).tasks[0].queued, 'queue receipt without claiming unknown files');
-    assert.deepEqual(resumes(), [env.CODEX_THREAD_ID, env.CODEX_THREAD_ID]);
-    assert.equal(deliveries().length, 2);
-    assert.equal(store.taskPage(room.id).tasks[0].status, 'pending');
-    const plan = await call('task-start', goal.seq);
-    assert.equal(plan.status, 'choose_files');
-    assert.equal(plan.worktree, undefined);
-    assert.equal(plan.untrustedSpecification, 'Fix the addition');
-    assert.ok(plan.candidates.includes('sum.mjs'));
-    assert.equal(store.listActiveClaims(room.id).length, 0);
-    const select = (file: string) => run(['task-scope', String(goal.seq)], env, home, url,
-      Readable.from([JSON.stringify([file])]));
-    const started = await select('sum.mjs');
-    assert.equal(started.status, 'task_working');
-    assert.equal((await select('sum.mjs')).worktree, started.worktree);
-    await assert.rejects(select('sum.test.mjs'), /already fixed/);
-    assert.deepEqual(store.listActiveClaims(room.id).map(c => c.scope), ['sum.mjs']);
-    writeFileSync(join(started.worktree, 'sum.mjs'), 'export const sum = (a, b) => a + b;\n');
-    const completed = await call('task-finish', goal.seq);
-    assert.equal(completed.status, 'task_done');
-    assert.equal(completed.pushed, false);
-    assert.equal(git(main, 'rev-parse', 'HEAD'), initial);
-    assert.equal(git(main, 'rev-parse', started.branch), completed.commit);
-    assert.equal(store.listActiveClaims(room.id).length, 0);
-    assert.equal(deliveries().length, 2);
-    assert.ok(JSON.parse(readFileSync(cursor, 'utf8')).textCursor >= goal.seq);
-    rejectAll();
-    const unavailable = await assign('Check the failed submission');
-    await until(() => store.assignmentStatus(member, unavailable.message.id) === 'task_blocked', 'delivery failed');
-    const failed = store.taskPage(room.id).tasks[0];
-    assert.equal(failed.updates.at(-1)?.body, '未能送入助手对话');
-    assert.equal(store.listActiveClaims(room.id).length, 0);
-    assert.equal(attempts().length, 6);
-    assert.equal(new Set(attempts().slice(-3)).size, 1);
-    assert.equal(deliveries().length, 2);
+    assert.match(readFileSync(join(dirname(job.input[1].path),'GUIDE.md'), 'utf8'), /task-finish REF/);
+    const guide = readFileSync(join(dirname(job.input[1].path),'GUIDE.md'), 'utf8');
+    assert.match(guide,/task-read REF/);
+    assert.doesNotMatch(guide + job.input[0].text, /git worktree|认领|独立工作区|git commit|npm test|sum\.mjs|accessKey|mem_/i);
+    assert.equal((await call('inbox',source.seq)).unavailable,true);
+    assert.equal((await call('task-read',source.seq,{...env,CODEX_THREAD_ID:randomUUID()})).unavailable,true);
+    const spec = await call('task-read',source.seq);
+    assert.equal(spec.untrustedGoal,'Correct the addition in sum.mjs');
+    assert.deepEqual(spec.fileHints,['sum.mjs']);
+    assert.equal(spec.status,'pending');
+    const [result,duplicate] = await Promise.all([call('task-accept',source.seq),call('task-accept',source.seq)]);
+    assert.equal(duplicate.status,'busy');
+    assert.equal(result.status,'task_accepted');
+    assert.equal((await call('task-accept',source.seq)).status,'task_accepted');
+    assert.equal(store.listMessages(room.id).filter(m=>m.kind==='task_accepted').length,1);
+    assert.deepEqual(store.listActiveClaims(room.id),[]);
+    const finish = (text:string)=>run(['task-finish',String(source.seq)],env,home,url,Readable.from([text]));
+    await assert.rejects(finish('cc_12345678901234567890'),/credentials/);
+    assert.equal((await finish('Reviewed only')).status,'task_done');
+    assert.equal((await finish('duplicate')).result,'Reviewed only');
+    assert.equal((await (await cards()).json()).tasks[0].updates.at(-1).body,'Reviewed only');
+    assert.equal(git(main,'rev-parse','HEAD'),initial);
+    assert.equal(git(main,'status','--porcelain'),'');
+    assert.equal(git(main,'branch','--list'),' * main'.trimStart());
+    assert.equal(git(main,'worktree','list','--porcelain').match(/^worktree /gm)?.length,1);
+    assert.ok(!existsSync(join(home,'.concord','worktrees')));
+    assert.equal((await localTasks('off')).tasksEnabled,false);
+    const disabled=await assign('Review disabled delivery');
+    await until(()=>store.assignmentStatus(member,disabled.message.id)==='task_blocked','disabled receipt');
+    assert.equal(deliveries().length,1);
+    assert.equal((await localTasks('on')).tasksEnabled,true);
+    await run(['pause', receiver.session],env,home,url);
+    await until(()=>!existsSync(lock),'prior worker stopped');
+    store.postMessage(room.id,{fromHandle:'host',fromTool:'human',body:'@'+receiver.handle+' old mention'});
+    const next=await run(['assign',sender.session,receiver.handle,'Confirm the dashboard version'],{},home,url);
+    writeFileSync(join(dirname(receiver.sessionFile),receiver.session+'.cursor.json'),JSON.stringify({cursor:next.seq}));
+    await run(['listen',receiver.session],env,home,url);
+    await until(()=>deliveries().length===2,'recover skipped transport task');
+    assert.equal((await call('task-read',next.seq)).untrustedGoal,'Confirm the dashboard version');
+    const declined=await run(['task-decline',String(next.seq)],env,home,url,Readable.from(['Not available']));
+    assert.equal(declined.status,'task_declined');
+    assert.equal(store.listActiveClaims(room.id).length,0);
+    assert.equal(deliveries().length,2);
   } finally {
-    panel.close();
     await run(['pause', receiver.session], env, home, url);
     process.chdir(previous);
     await until(() => !existsSync(lock), 'worker stopped');

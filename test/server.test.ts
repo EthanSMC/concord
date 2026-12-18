@@ -73,8 +73,10 @@ describe('End-to-end Streamable HTTP MCP (Codex <-> DSH) & Dashboard API', () =>
       'channel_decide',
       'channel_find',
       'channel_post',
+      'channel_propose',
       'channel_register',
       'channel_release',
+      'channel_task',
       'channel_wait',
     ]);
 
@@ -207,7 +209,7 @@ describe('End-to-end Streamable HTTP MCP (Codex <-> DSH) & Dashboard API', () =>
     assert.equal(apiBoard.decisions.length, 1);
     assert.equal(apiBoard.decisions[0].title, 'OAuth route location');
 
-    // 8. Admin can inject a human message and manually release a claim
+    // 8. Admins manage permissions but cannot inject chat messages
     const humanMsgRes = await fetch(`${url}/api/messages`, {
       method: 'POST',
       headers: {
@@ -221,7 +223,8 @@ describe('End-to-end Streamable HTTP MCP (Codex <-> DSH) & Dashboard API', () =>
         body: 'Looks good, ship OAuth tests too!',
       }),
     });
-    assert.equal(humanMsgRes.status, 201);
+    assert.equal(humanMsgRes.status, 403);
+    assert.ok(!store.listMessages(room.id).some(m=>m.body==='Looks good, ship OAuth tests too!'));
 
     const releaseRes = await fetch(
       `${url}/api/claims/${encodeURIComponent(apiBoard.activeClaims[0].id)}/release`,

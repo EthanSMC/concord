@@ -1,6 +1,8 @@
 import { Humans, type Profile } from './humans.js';
 import { matchingUpdate } from './mention-receipts.js';
 import { readBrief, type BriefQuery } from './brief.js';
+import { agentWork } from './agent-work.js';
+import { Proposals, type IssuePublisher } from './proposals.js';
 import { CapabilityDirectory } from './capabilities.js';
 import { ProjectAdmission } from './admission.js';
 import { InputError } from './hosted.js';
@@ -95,6 +97,7 @@ export class ChannelStore {
   readonly capabilities = new CapabilityDirectory(this);
   readonly admission: ProjectAdmission;
   readonly humans: Humans;
+  private readonly proposals: Proposals;
   public readonly events: ChannelEventBus;
   // Volatile presence only. A check-in or open dashboard is not an agent waiting for work.
   private readonly waiting = new Map<string, number>();
@@ -139,6 +142,7 @@ export class ChannelStore {
     this.initSchema();
     this.admission = new ProjectAdmission(this.db, this);
     this.humans = new Humans(this.db);
+    this.proposals = new Proposals(this.db);
     // Bound the hosted database to 2 GiB with SQLite's default 4 KiB pages.
     if (hosted) this.db.exec('PRAGMA max_page_count = 524288');
   }
@@ -220,9 +224,11 @@ export class ChannelStore {
 
       CREATE INDEX IF NOT EXISTS idx_messages_room_seq
         ON messages (room_id, seq);
-      CREATE INDEX IF NOT EXISTS idx_task_progress
+      CREATE INDEX IF NOT EXISTS idx_agent_update ON messages(room_id, from_member_id, seq DESC)
+        WHERE kind IN ('update','blocker','handoff','question');
+      CREATE INDEX IF NOT EXISTS idx_task_progress_v2
         ON messages (room_id, reply_to, seq)
-        WHERE kind IN ('task_working', 'task_blocked', 'task_done');
+        WHERE kind IN ('task_accepted', 'task_declined', 'task_working', 'task_blocked', 'task_done');
 
       CREATE TABLE IF NOT EXISTS decisions (
         id TEXT PRIMARY KEY,
@@ -255,6 +261,8 @@ export class ChannelStore {
 
       CREATE INDEX IF NOT EXISTS idx_events_room_seq
         ON events (room_id, seq);
+      CREATE INDEX IF NOT EXISTS idx_agent_report ON events(room_id, actor_handle, seq DESC)
+        WHERE type = 'checkin';
       CREATE INDEX IF NOT EXISTS idx_assignment_events ON events (room_id, seq)
         WHERE type = 'message' AND json_extract(payload_json, '$.assignment.recipient') IS NOT NULL;
 
@@ -662,6 +670,7 @@ export class ChannelStore {
       branch?: string;
       task: string;
       status?: PresenceStatus;
+      finished?: boolean;
     }
   ): PublicMember {
     const ts = nowIso();
@@ -688,7 +697,7 @@ export class ChannelStore {
       member.handle,
       null,
       `${member.handle} checked in (${status}${branch ? ` on ${branch}` : ''}): ${task}`,
-      { branch, task, status }
+      { branch, task, status, ...(status === 'offline' && input.finished && { finished: true }) }
     );
 
     const updated = this.getMemberById(member.id)!;
@@ -980,16 +989,25 @@ export class ChannelStore {
     ).run(nowIso(), member.id, member.roomId, version);
   }
 
+  findAssignment(roomId: string, deliveryKey: string) {
+    const row = this.db.prepare(`SELECT seq, payload_json FROM events
+      WHERE room_id=? AND type='message' AND json_extract(payload_json,'$.assignment.recipient') IS NOT NULL
+      AND json_extract(payload_json,'$.assignment.deliveryKey')=? LIMIT 1`).get(roomId, deliveryKey);
+    return row && { seq: Number(row.seq), message: JSON.parse(String(row.payload_json)).message as Message };
+  }
+
   assignmentStatus(member: Member, sourceId: string) {
     return this.assignmentProgress(member, sourceId).status;
   }
 
   assignmentProgress(member: Member, sourceId: string) {
     const row = this.db.prepare(
-      "SELECT kind, related_scopes_json FROM messages WHERE room_id = ? AND from_member_id = ? AND reply_to = ? " +
-      "AND kind IN ('task_working', 'task_blocked', 'task_done') ORDER BY seq DESC LIMIT 1"
+      "SELECT kind, body, created_at, related_scopes_json FROM messages WHERE room_id = ? AND from_member_id = ? AND reply_to = ? " +
+      "AND kind IN ('task_accepted', 'task_declined', 'task_working', 'task_blocked', 'task_done') ORDER BY seq DESC LIMIT 1"
     ).get(member.roomId, member.id, sourceId);
     return { status: row ? String(row.kind) : 'pending',
+      queued: !row && !!this.queued.get(sourceId)?.has(member.id),
+      result: row ? String(row.body) : null, at: row ? String(row.created_at) : null,
       scopes: row ? JSON.parse(String(row.related_scopes_json)) as string[] : [] };
   }
 
@@ -1078,7 +1096,7 @@ export class ChannelStore {
       body: string;
       replyTo?: string | null;
       relatedScopes?: string[];
-      assignment?: { recipient: string; repoUrl: string; byAdmin?: true };
+      assignment?: { recipient: string; repoUrl: string | null; byAdmin?: true; protocol?: 'receipt-v1'; deliveryKey?: string };
     },
     pending?: ChannelEvent[]
   ): Message & { notifiedAgents: number } {
@@ -1173,7 +1191,7 @@ export class ChannelStore {
   // messages newer than its parent. Only typed progress from its assignee
   // belongs to the card. Never expose the private execution record here.
   taskPage(roomId: string, before = Number.MAX_SAFE_INTEGER) {
-    // Event numbers are the task IDs used for claims, worktrees and the CLI.
+    // Event numbers are the task IDs used to match goals and receipts.
     // The message sequence is a separate cursor for the chat history.
     const rows = this.db.prepare(
       "SELECT seq, payload_json FROM events WHERE room_id = ? AND seq < ? AND type = 'message' " +
@@ -1183,7 +1201,7 @@ export class ChannelStore {
     if (more) rows.pop();
     const progress = this.db.prepare(
       "SELECT * FROM messages WHERE room_id = ? AND reply_to = ? AND from_member_id = ? " +
-      "AND kind IN ('task_working', 'task_blocked', 'task_done') ORDER BY seq"
+      "AND kind IN ('task_accepted', 'task_declined', 'task_working', 'task_blocked', 'task_done') ORDER BY seq"
     );
     const tasks = rows.map(row => {
       const { message, assignment } = JSON.parse(String(row.payload_json)) as {
@@ -1361,6 +1379,7 @@ export class ChannelStore {
       mentionsOnly?: boolean;
       includeAssignments?: boolean;
       includeTextAssignments?: boolean;
+      includeReceipts?: boolean;
       includeOwnResponses?: boolean;
       signal?: AbortSignal;
     }
@@ -1392,8 +1411,11 @@ export class ChannelStore {
           if (msg.fromMemberId === member.id && (msg.replyTo ||
               (msg.kind === 'update' && msg.toHandle && msg.toHandle !== 'all'))) return true;
         }
-        const request = ev.payload.assignment as { recipient?: string } | undefined;
+        const request = ev.payload.assignment as { recipient?: string; protocol?: string } | undefined;
         if (options.includeAssignments && ev.type === 'message' && request?.recipient === member.id) {
+          // Never wake an older coding executor for a transport-only task.
+          if (request.protocol === 'receipt-v1') return !!options.includeReceipts;
+          if (options.includeReceipts) return false;
           // Older listeners would treat a missing file list as an invalid job.
           const message = ev.payload.message as Message;
           return !!options.includeTextAssignments || message.relatedScopes.length > 0;
@@ -1486,6 +1508,19 @@ export class ChannelStore {
   // event cursor from which listeners start. Older mentions are context only.
   joinSnapshot(roomId: string) {
     return this.getBoardSnapshot(roomId, { messageLimit: 60, decisionLimit: 30, eventLimit: 40 })!;
+  }
+
+  submitProposal(member: Member, input: unknown, publish?: IssuePublisher) {
+    return this.proposals.submit(member, input, publish, () => {
+      const live = this.getMemberByToken(member.token);
+      return !!live && live.id === member.id && live.roomId === member.roomId && live.agentTool !== 'human';
+    });
+  }
+
+  agentOverview(roomId: string, agent?: string, snapshot?: BoardSnapshot) {
+    if (snapshot && snapshot.room.id !== roomId) throw new InputError('Room mismatch.');
+    return agentWork(this.db, roomId, snapshot?.members ?? this.listPublicMembers(roomId),
+      snapshot?.activeClaims ?? this.listActiveClaims(roomId), this.queued, agent);
   }
 
   agentBrief(member: Member, query: BriefQuery = {}) {

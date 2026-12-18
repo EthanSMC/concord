@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { Readable } from 'node:stream';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -77,8 +77,7 @@ async function setup(t: TestContext, git = false) {
       "fs.appendFileSync(path.join(process.env.HOME,'calls.jsonl'), JSON.stringify({cli,args,request,secret,permission:process.env.OPENCODE_PERMISSION})+'\\n');",
       "if(prompt.includes('delay_reply')){setTimeout(()=>{},30000);return}",
       "const reply=prompt.includes('secret_output')?'cc_aaaaaaaaaaaaaaaaaaaa':'OK '+cli;",
-      "const edit={path:prompt.includes('outside_scope')?'unrelated.mjs':'sum.mjs',find:'a - b',replace:prompt.includes('bad_test')?'a * b':'a + b'};",
-      "const answer=JSON.stringify(request.candidates?{ref,files:[prompt.includes('unsafe_files')?'.env':'sum.mjs']}:request.task?{ref,edits:[edit]}:{ref:prompt.includes('bad_ref')?'wrong':ref,reply});",
+      "const answer=JSON.stringify(request.task?{ref,action:'accept'}:{ref:prompt.includes('bad_ref')?'wrong':ref,reply});",
       "const print=o=>console.log(JSON.stringify(o));",
       "if(cli==='opencode'){print({type:'step_start',sessionID:id});print({type:'text',sessionID:wrong,part:{text:answer}})}",
       "if(cli==='dsh'){print({type:'thinking',text:'private'});print({type:'final',sessionId:wrong,reason:{kind:'completed'},text:answer})}",
@@ -206,62 +205,27 @@ test('an unbound member can recover, ignores unsafe output and stops an in-fligh
   assert.equal(replies(last.id).length, 0);
 });
 
-test('human assignments reach a native client, test in a real worktree and publish only a local commit', posix, async t => {
-  const { connect, home, work, store, room, url, post, repoUrl, calls, replies } = await setup(t, true);
-  const git = (...args: string[]) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args],
-    { cwd: work, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  git('init', '-b', 'main');
-  git('remote', 'add', 'origin', repoUrl);
-  writeFileSync(join(work, 'sum.mjs'), 'export const sum = (a, b) => a - b;\n');
-  writeFileSync(join(work, 'sum.test.mjs'), "import { sum } from './sum.mjs';\nimport assert from 'node:assert/strict';\nassert.equal(sum(3, 2), 5);\n");
-  git('add', '.');
-  git('-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-m', 'Initial');
-  const head = git('rev-parse', 'HEAD');
-  const c = await connect('dsh', { DSH_SESSION_ID: clients[1][3] });
-  const person = store.createMember(room.id, { owner: 'Alice', agentTool: 'human' });
-  const member = store.getMemberById(c.session)!;
-  const assign = async (task: string, auto = false) => {
-    const response = await fetch(url + '/api/tasks', {
-      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + person.token },
-      body: JSON.stringify({ to: c.handle, recipientId: c.session, task, files: auto ? undefined : ['sum.mjs'], repoUrl }),
-    });
-    assert.equal(response.status, 201);
-    return response.json();
-  };
-  const plain = post('@' + c.handle + ' /task fix a bug');
-  await until(() => replies(plain.id).length === 1, 'ordinary mention');
-  assert.equal(git('branch', '--format=%(refname:short)'), 'main');
-  const first = await assign('Correct the sum');
-  const status = (job: any) => store.assignmentStatus(member, job.message.id);
-  await until(() => ['task_done','task_blocked'].includes(status(first)), 'task result');
-  assert.equal(status(first), 'task_done', replies(first.message.id).map(m => m.body).join(', '));
-  const branch = 'codex/concord-' + room.id.slice(5) + '-' + first.seq;
-  assert.match(git('show', branch + ':sum.mjs'), /a \+ b/);
-  assert.equal(git('rev-parse', branch + '^'), head);
-  assert.equal(git('branch', '-r'), '');
-  assert.equal(calls()[1].request.files[0].path, 'sum.mjs');
-  assert.equal(calls()[1].request.files.length, 1);
-  assert.doesNotMatch(JSON.stringify(replies(first.message.id)), /sum\.test\.mjs|private|mock answer/);
-  const goal = await assign('Fix the addition and verify it', true);
-  await until(() => ['task_done', 'task_blocked'].includes(status(goal)), 'choose files and work');
-  assert.equal(status(goal), 'task_done');
-  assert.ok(calls()[2].request.candidates.includes('sum.mjs'));
-  assert.equal(calls()[2].request.files, undefined);
-  assert.deepEqual(calls()[3].request.files.map((f: any) => f.path), ['sum.mjs']);
-  assert.match(git('show', 'codex/concord-' + room.id.slice(5) + '-' + goal.seq + ':sum.mjs'), /a \+ b/);
-  const unsafe = await assign('unsafe_files', true);
-  await until(() => status(unsafe) === 'task_blocked', 'invalid file selection');
-  assert.equal(calls().length, 5);
-  assert.equal(store.listActiveClaims(room.id).length, 0);
-  for (const task of ['outside_scope', 'bad_test']) {
-    const bad = await assign(task);
-    await until(() => status(bad) === 'task_blocked', 'rejected ' + task);
-    assert.equal(store.listActiveClaims(room.id).length, 0);
-    assert.equal(git('rev-parse', 'codex/concord-' + room.id.slice(5) + '-' + bad.seq), head);
-    assert.ok(!existsSync(join(home, '.concord/worktrees/concord-' + room.id.slice(5) + '-' + bad.seq,
-      basename(work), 'unrelated.mjs')));
-  }
-  assert.equal(git('rev-parse', 'HEAD'), head);
-  assert.equal(git('status', '--porcelain'), '');
-  assert.match(readFileSync(join(work, 'sum.mjs'), 'utf8'), /a - b/);
+test('native clients can receive a task without a repository or any file operations',posix,async t=>{
+  const {connect,home,work,store,room,url,calls}=await setup(t,false);
+  const vars={DSH_SESSION_ID:clients[1][3]};
+  const c=await connect('dsh',vars);
+  const sender=store.createMember(room.id,{owner:'Alice',agentTool:'codex'});
+  const member=store.getMemberById(c.session)!;
+  const note=join(work,'unrelated.txt');
+  writeFileSync(note,'never send me');
+  const res=await fetch(url+'/api/agent/delegate',{method:'POST',
+    headers:{Authorization:'Bearer '+sender.token,'Content-Type':'application/json'},
+    body:JSON.stringify({to:c.handle,task:'Report progress',requestId:'native-1'})});
+  assert.equal(res.status,201);
+  const msg=await res.json();
+  await until(()=>store.assignmentStatus(member,msg.message.id)==='task_accepted','native acceptance');
+  assert.equal(calls().length,1);
+  assert.equal(calls()[0].request.task.goal,'Report progress');
+  assert.doesNotMatch(JSON.stringify(calls()[0].request),/never send|unrelated|worktree|edits/);
+  const receipt=await run(['task',c.session,String(msg.seq),'finish'],vars,home,url,Readable.from(['Status confirmed']));
+  assert.equal(receipt.result,'Status confirmed');
+  assert.equal(store.listMessages(room.id).at(-1)?.kind,'task_done');
+  assert.equal(readFileSync(note,'utf8'),'never send me');
+  assert.equal(store.listActiveClaims(room.id).length,0);
+  assert.ok(!existsSync(join(work,'.git')));
 });

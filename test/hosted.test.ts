@@ -1,11 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, statSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
-import { get } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { browserPreference, clientVersion, launchDashboard, run, startDashboard } from '../scripts/connect.mjs';
+import { clientVersion, run } from '../scripts/connect.mjs';
 import { currentRelease } from '../src/release.js';
 import { githubRepoUrl, publicRepoUrl } from '../src/repository.js';
 import { ChannelStore } from '../src/store.js';
@@ -19,8 +18,6 @@ async function setup(t: import('node:test').TestContext, hosted = true) {
   t.after(async () => {
     await server.stop();
     store.close();
-    // On Windows, a detached panel keeps its working directory locked until
-    // process exit, just after the HTTP stop response has been flushed.
     await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   const create = (name: string) => fetch(url + '/api/rooms', {
@@ -43,15 +40,15 @@ test('the version is shared by the service, standalone panel, lockfile and relea
   assert.equal((await (await fetch(url + '/health')).json()).version, version);
   const user = await run(['connect', 'codex', '--private'], {}, dir, url);
   assert.equal(user.board.version, version);
-  const panel = await localPanel(t, url, user);
-  assert.ok((await (await fetch(panel.url)).text()).includes('data-client-version="' + version + '"'));
+  assert.equal(user.cloudLoginUrl, url + '/#login');
+  assert.equal(user.humanEntry, undefined);
   assert.equal(store.publishRelease(currentRelease), 1);
   assert.equal(store.publishRelease(currentRelease), 0);
-  const board = await (await panel.request('/api/board')).json();
+  const board = await run(['board', user.session], {}, dir, url);
   assert.equal(board.version, version);
-  assert.equal(board.localUpdate.version, version);
-  assert.equal(board.localUpdate.available, false);
-  assert.equal((await panel.request('/local/update')).status, 200);
+  const infoVersion = await run(['check-update', user.session], {}, dir, url);
+  assert.equal(infoVersion.available, false);
+  assert.equal(infoVersion.version, version);
   assert.equal((await fetch(url + '/api/client-update')).status, 401);
   const authenticated = { headers: { Authorization: 'Bearer ' + JSON.parse(readFileSync(user.sessionFile, 'utf8')).accessKey } };
   const update = await fetch(url + '/api/client-update', authenticated);
@@ -157,100 +154,37 @@ test('standalone connector reuses the local room, joins by invite and finishes a
   assert.equal((await run(['connect', 'cloud'], {}, peer, url)).roomId, a.roomId);
 });
 
-async function localPanel(t: import('node:test').TestContext, url: string, connection: {
-  session: string; sessionFile: string; humanEntry: string;
-}) {
-  const shortcut = readFileSync(connection.humanEntry, 'utf8');
-  assert.match(shortcut, /dashboard/);
-  assert.ok(shortcut.includes(connection.session));
-  const panel = await startDashboard(dirname(connection.sessionFile), connection.session, url);
-  t.after(panel.close);
-  assert.match(panel.url, /^http:\/\/127\.0\.0\.1:\d+$/);
-  const html = readFileSync(panel.entryFile, 'utf8');
-  const key = html.match(/#local=([a-f0-9-]+)/)![1];
-  assert.doesNotMatch(shortcut + html + JSON.stringify(panel), /(?:cadm|cjoin|cc)_[\w-]{15,}/);
-  assert.ok(!(shortcut + JSON.stringify(panel)).includes(key));
-  if (process.platform !== 'win32') {
-    assert.equal(statSync(panel.entryFile).mode & 0o777, 0o600);
-    assert.equal(statSync(connection.humanEntry).mode & 0o777, 0o700);
+test('cloud handoffs return only the trusted login URL and never create local browser launchers or pair codes', async t => {
+  const {dir,url,store}=await setup(t);
+  const a=await run(['connect','codex','--private'],{},dir,url);
+  const room=store.getRoom(a.roomId)!;
+  const guest=join(dir,'peer');
+  const b=await run(['join','dsh',room.id],{CONCORD_JOIN_KEY:room.joinToken},guest,url);
+  for(const [who,home] of [[a,dir],[b,guest]] as const){
+    assert.equal(who.cloudLoginUrl,url+'/#login');
+    assert.equal(who.localDashboard,undefined);
+    assert.equal(who.humanEntry,undefined);
+    assert.doesNotMatch(who.chatInstructions,/humanEntry|localhost|127[.]0[.]0[.]1|pairingFile/);
+    assert.ok(readdirSync(dirname(who.sessionFile)).every(f=>!/[.](sh|cmd|command|html)$/.test(f)));
+    const dashboard=await run(['dashboard',who.session],{},home,url);
+    assert.deepEqual(dashboard,{mode:'cloud',roomId:room.id,dashboard:url,cloudLoginUrl:url+'/#login'});
+    assert.doesNotMatch(JSON.stringify(dashboard),/clogin_|cadm_|cc_|cjoin_|#local=/);
   }
-  const headers = { Authorization: 'Bearer ' + key, Origin: panel.url, 'Content-Type': 'application/json' };
-  const request = (path: string, method = 'GET', body?: object) =>
-    fetch(panel.url + path, { method, headers, body: body && JSON.stringify(body) });
-  return { ...panel, request, headers };
-}
-
-test('local dashboard requires its private launcher and only forwards room actions', async t => {
-  const { dir, url } = await setup(t);
-  const a = await run(['connect', 'codex', '--private'], {}, dir, url);
-  const panel = await localPanel(t, url, a);
-  const doc = await (await fetch(panel.url)).text();
-  assert.ok(doc.includes('data-local="' + url + '"'));
-  assert.ok(!doc.includes(panel.headers.Authorization.slice(7)));
-  assert.equal((await fetch(panel.url + '/api/board')).status, 401);
-  const crossSite = await fetch(panel.url + '/api/board', { headers: { ...panel.headers, Origin: 'https://example.com' } });
-  assert.equal(crossSite.status, 403);
-  assert.equal(crossSite.headers.get('access-control-allow-origin'), null);
-  const wrongHost = await new Promise(resolve => {
-    get(panel.url, { headers: { Host: 'example.com' } }, res => { res.resume(); resolve(res.statusCode); });
-  });
-  assert.equal(wrongHost, 403);
-  for (const path of ['/api/rooms', '/api/register', '/api/members', '/mcp', '/api/messages?key=value']) {
-    assert.equal((await panel.request(path, 'POST', {})).status, 404);
-  }
-  assert.equal((await panel.request('/api/messages', 'POST', { body: 'x'.repeat(32769) })).status, 413);
-  const updated = await panel.request('/api/room', 'PATCH', { allowSelfRegister: false });
-  assert.equal(updated.status, 200);
-  assert.doesNotMatch(await updated.text(), /cadm_/);
-  assert.equal((await panel.request('/local/stop', 'POST')).status, 200);
-  assert.ok(!existsSync(panel.entryFile));
-  assert.ok(existsSync(a.humanEntry));
-});
-
-test('two local dashboards sync live without sharing admin rights or session keys', async t => {
-  const { dir, url, store } = await setup(t);
-  const a = await run(['connect', 'codex', '--private'], {}, dir, url);
-  const room = store.getRoom(a.roomId)!;
-  const b = await run(['connect', 'dsh'], { CONCORD_JOIN_KEY: room.joinToken }, join(dir, 'peer'), url);
-  const owner = await localPanel(t, url, a);
-  const guest = await localPanel(t, url, b);
-  const adminBoard = await (await owner.request('/api/board')).json();
-  const memberBoard = await (await guest.request('/api/board')).json();
-  assert.equal(adminBoard.role, 'admin');
-  assert.equal(memberBoard.role, 'member');
-  assert.equal(memberBoard.room.id, adminBoard.room.id);
-  assert.equal(memberBoard.currentMember.id, b.session);
-  assert.doesNotMatch(JSON.stringify(memberBoard), /(?:cadm|cjoin|cc)_[\w-]{15,}/);
-  assert.equal((await guest.request('/api/room', 'PATCH', { allowSelfRegister: false })).status, 403);
-  assert.equal((await fetch(guest.url + '/api/board', { headers: { Authorization: owner.headers.Authorization } })).status, 401);
-  const stream = await guest.request('/api/events');
-  const reader = stream.body!.pipeThrough(new TextDecoderStream()).getReader();
+  const token=JSON.parse(readFileSync(b.sessionFile,'utf8')).accessKey;
+  const headers={Authorization:'Bearer '+token};
+  assert.equal((await fetch(url+'/api/room',{method:'PATCH',headers,body:JSON.stringify({allowSelfRegister:false})})).status,403);
+  const reader=(await fetch(url+'/api/events',{headers})).body!.pipeThrough(new TextDecoderStream()).getReader();
   await reader.read();
-  const repoUrl = 'https://github.com/example/file-center';
-  assert.equal((await guest.request('/api/room', 'PATCH', { repoUrl })).status, 403);
-  assert.equal((await owner.request('/api/room', 'PATCH', { repoUrl })).status, 200);
-  assert.match((await reader.read()).value!, /"type":"room_updated"/);
-  assert.equal((await (await guest.request('/api/board')).json()).room.repoUrl, repoUrl);
-  assert.equal((await run(['board', b.session], {}, join(dir, 'peer'), url)).fileCenter.pullRequests, repoUrl + '/pulls');
-  const post = await owner.request('/api/messages', 'POST', { body: 'Review the latest update' });
-  assert.equal(post.status, 201);
+  await run(['post',a.session,'Review progress'],{},dir,url);
   assert.match((await reader.read()).value!, /"type":"message"/);
-  const latest = await (await guest.request('/api/board')).json();
-  assert.equal(latest.messages.at(-1).body, 'Review the latest update');
-  const task = { to: b.handle, recipientId: b.session, task: 'Improve the dashboard', repoUrl,
-    fromHandle: 'Host' };
-  const created = await owner.request('/api/tasks', 'POST', task);
-  assert.equal(created.status, 201);
-  const result = await created.json();
-  assert.equal(result.message.kind, 'assignment');
-  assert.deepEqual(result.message.relatedScopes, []);
-  assert.equal(result.message.fromTool, 'human');
-  assert.equal(result.message.toHandle, b.handle);
-  assert.match((await reader.read()).value!, /"kind":"assignment"/);
-  assert.equal((await guest.request('/api/tasks', 'POST', task)).status, 400);
-  assert.equal((await owner.request('/api/members/' + b.session, 'DELETE')).status, 200);
-  assert.equal((await reader.read()).done, true);
-  assert.equal((await guest.request('/api/board')).status, 401);
+  const board=await (await fetch(url+'/api/board?view=dashboard',{headers})).json();
+  assert.equal(board.messages.at(-1).body,'Review progress');
+  assert.equal(board.role,'member');
+  assert.equal(board.room.joinToken,undefined);
+  assert.doesNotMatch(JSON.stringify(board),/(?:cadm|cjoin|cc)_[\w-]{15,}/);
+  store.revokeMember(room.id,b.session);
+  assert.equal((await reader.read()).done,true);
+  assert.equal((await fetch(url+'/api/board',{headers})).status,401);
 });
 
 test('file center is opt-in, normalized, scoped to the room, and returned on invite and join', async t => {
@@ -295,7 +229,6 @@ test('join returns chronological history once, older pages stay isolated and can
   assert.doesNotMatch(await preview.text(), /@all history/);
   assert.equal((await fetch(url + '/api/messages')).status, 401);
   const reg = await run(['join', 'codex', room.id], { CONCORD_JOIN_KEY: room.joinToken }, dir, url);
-  const panel = await localPanel(t, url, reg);
   const { board } = reg;
   assert.equal(board.messages.length, 60);
   assert.equal(board.messages[0].body, '@all history 65');
@@ -307,7 +240,7 @@ test('join returns chronological history once, older pages stay isolated and can
   assert.deepEqual(fresh.events.map(e => (e.payload.message as any).body), ['@all new']);
   const page = await run(['history', reg.session, String(board.historyBefore)], {}, dir, url);
   assert.equal(page.messages.length, 60);
-  const first = await (await panel.request('/api/messages?before=' + page.historyBefore)).json();
+  const first = await run(['history', reg.session, String(page.historyBefore)], {}, dir, url);
   assert.equal(first.historyBefore, null);
   assert.deepEqual([...first.messages, ...page.messages, ...board.messages].map(m => m.body),
     Array.from({ length: 125 }, (_, i) => '@all history ' + i));
@@ -315,7 +248,7 @@ test('join returns chronological history once, older pages stay isolated and can
   for (const invalid of ['0', '-2', '99999999999999999999', 'foo']) {
     assert.equal((await fetch(url + '/api/messages?before=' + invalid, { headers })).status, 400);
   }
-  assert.equal((await panel.request('/api/messages?before=5&key=bad')).status, 404);
+  assert.equal((await fetch(url + '/api/messages?before=5&key=' + joined.token)).status, 401);
   const person = await (await fetch(url + '/api/register', {
     method: 'POST', headers: { Authorization: 'Bearer ' + room.joinToken },
     body: JSON.stringify({ owner: 'Lin', agentTool: 'human' }),
@@ -329,11 +262,10 @@ test('explicit invite to a different room never opens the default room admin das
   const a = await run(['connect', 'codex', '--private'], {}, dir, url);
   const { room } = await (await create('other')).json();
   const other = await run(['connect', 'codex'], { CONCORD_JOIN_KEY: room.joinToken }, dir, url);
-  const panel = await localPanel(t, url, other);
   const privateLinks = await run(['links', other.session], { CONCORD_INVITE: url + '/invite/' + room.joinToken }, dir, url);
   assert.deepEqual(privateLinks, { roomId: room.id, cloudLoginUrl: url + '/#login', inviteUrl: url + '/invite/' + room.joinToken });
   assert.equal((await run(['links', other.session], {}, dir, url)).inviteUrl, null);
-  const board = await (await panel.request('/api/board')).json();
+  const board = await (await fetch(url + '/api/board', { headers: { Authorization: 'Bearer ' + JSON.parse(readFileSync(other.sessionFile,'utf8')).accessKey } })).json();
   assert.equal(board.role, 'member');
   assert.equal(board.room.id, room.id);
   assert.notEqual(board.room.id, a.roomId);
@@ -346,13 +278,11 @@ test('the owner can sign into the same room again without joining or exposing th
   const room = store.getRoom(creator.roomId)!;
   const other = store.createRoom(room.name);
   const guest = await run(['join', 'codex', room.id], { CONCORD_JOIN_KEY: room.joinToken }, join(dir, 'peer'), url);
-  const guestPanel = await localPanel(t, url, guest);
-  const panel = await localPanel(t, url, creator);
   assert.doesNotMatch(JSON.stringify(creator), /clogin_|cadm_|cjoin_|cbrowser_/);
-  for (const term of ['listener.state', 'localDashboard.url', 'cloudLoginUrl', 'inviteUrl']) {
+  for (const term of ['listener.state', 'cloudLoginUrl', 'inviteUrl']) {
     assert.ok(creator.chatInstructions.includes(term));
   }
-  assert.equal((await guestPanel.request('/local/owner-login', 'POST')).status, 403);
+  await assert.rejects(run(['owner-login', guest.session], {}, join(dir, 'peer'), url), /original room owner/);
   const guestLinks = await run(['links', guest.session], {}, join(dir, 'peer'), url);
   assert.equal(guestLinks.ownerLoginUrl, undefined);
   assert.equal(guestLinks.inviteUrl, url + '/invite/' + room.joinToken);
@@ -371,12 +301,12 @@ test('the owner can sign into the same room again without joining or exposing th
   assert.equal(links.inviteUrl, guestLinks.inviteUrl);
   assert.equal(links.cloudLoginUrl, url + '/#login');
   assert.equal(links.ownerLoginUrl, undefined);
-  const first = await (await panel.request('/local/owner-login', 'POST')).json();
+  const first = await run(['owner-login', creator.session], {}, dir, url);
   assert.ok(first.ownerLoginUrl.startsWith(url + '/#owner=clogin_'));
   assert.ok(first.expiresAt > Date.now() && first.expiresAt <= Date.now() + 10 * 60_000);
   assert.ok(!JSON.stringify(first).includes(room.adminToken));
   assert.ok(!JSON.stringify(first).includes(store.getMemberById(creator.session)!.token));
-  const second = await (await panel.request('/local/owner-login', 'POST')).json();
+  const second = await run(['owner-login', creator.session], {}, dir, url);
   assert.equal((await redeem(first.ownerLoginUrl)).status, 401);
   assert.equal((await redeem(second.ownerLoginUrl, 'https://untrusted.invalid')).status, 403);
   assert.equal((await fetch(second.ownerLoginUrl)).status, 200);
@@ -395,7 +325,9 @@ test('the owner can sign into the same room again without joining or exposing th
   assert.equal(asOwner.role, 'admin');
   assert.equal(asOwner.room.id, room.id);
   assert.equal(asOwner.members.length, 2);
-  assert.equal((await post('room/owner-login', { roomId: room.id }, headers)).status, 403);
+  for (const action of ['room/owner-login','tasks','decisions','messages','agent/assign','agent/proposals']) {
+    assert.equal((await post(action,{ roomId:room.id },headers)).status,403,action);
+  }
   const rotate = await post('room/rotate-join-key', {}, headers);
   assert.equal(rotate.status, 200);
   assert.ok(!(await rotate.json()).room.adminToken);
@@ -408,7 +340,7 @@ test('the owner can sign into the same room again without joining or exposing th
   assert.equal((await board(headers)).status, 401);
   const later = await getLinks();
   assert.equal(later.inviteUrl, null);
-  assert.equal((await redeem((await (await panel.request('/local/owner-login', 'POST')).json()).ownerLoginUrl)).status, 200);
+  assert.equal((await redeem((await run(['owner-login', creator.session], {}, dir, url)).ownerLoginUrl)).status, 200);
   assert.equal(store.listPublicMembers(room.id).length, 2);
 });
 
@@ -455,106 +387,7 @@ test('owner tickets expire after ten minutes and browser access expires independ
   assert.ok(!store.hasOwnerSession(room.id, login.session));
 });
 
-test('a second browser can pair locally once, without receiving a hosted key', async t => {
-  const { dir, url } = await setup(t);
-  const a = await run(['connect', 'codex', '--private'], {}, dir, url);
-  const panel = await localPanel(t, url, a);
-  const issue = async () => (await (await panel.request('/local/pair', 'POST')).json()).code;
-  const redeem = (code: string, origin = panel.url) => fetch(panel.url + '/local/redeem', {
-    method: 'POST', headers: { Authorization: 'Pair ' + code, Origin: origin },
-  });
-  assert.equal((await fetch(panel.url + '/local/pair', { method: 'POST' })).status, 401);
-  const first = await issue();
-  assert.match(first, /^\d{6}$/);
-  assert.equal((await redeem(first, 'https://example.com')).status, 403);
-  for (let i = 0; i < 5; i++) {
-    const error = await redeem('000000');
-    assert.equal(error.status, 401);
-    assert.equal((await error.json()).remaining, 4 - i);
-  }
-  assert.equal((await (await redeem(first)).json()).reason, 'expired');
-  const code = await issue();
-  const {key} = await (await redeem(code)).json();
-  assert.doesNotMatch(key, /^(cadm|cjoin|cc)_/);
-  assert.equal((await redeem(code)).status, 401);
-  const headers = {Authorization: 'Bearer '+key};
-  const board = await (await fetch(panel.url + '/api/board', {headers})).json();
-  assert.equal(board.room.id, a.roomId);
-  assert.equal((await fetch(url + '/api/board', {headers})).status, 401);
-});
-
-test('browser handoff prefers the embedded browser, never launches both, and handles headless jobs', async t => {
-  assert.equal(browserPreference({}, 'darwin'), 'auto');
-  assert.equal(browserPreference({}, 'win32'), 'auto');
-  assert.equal(browserPreference({ DISPLAY: ':1' }, 'linux'), 'auto');
-  assert.equal(browserPreference({}, 'linux'), 'none');
-  assert.equal(browserPreference({ SSH_CONNECTION: 'session' }, 'darwin'), 'none');
-  assert.equal(browserPreference({ CI: 'true' }, 'win32'), 'none');
-  assert.equal(browserPreference({ CONCORD_BROWSER: 'system' }, 'darwin'), 'system');
-  const { dir, url } = await setup(t);
-  const a = await run(['connect', 'codex', '--private'], {}, dir, url);
-  const panel = await localPanel(t, url, a);
-  const opened: string[] = [];
-  const open = (file: string) => opened.push(file);
-  const auto = panel.openBrowser('auto', open);
-  const code = JSON.parse(readFileSync(auto.pairingFile, 'utf8')).code;
-  assert.deepEqual(opened, []);
-  assert.equal(auto.url, panel.url);
-  if (process.platform !== 'win32') assert.equal(statSync(auto.pairingFile).mode & 0o777, 0o600);
-  const redeem = (origin = panel.url) => fetch(panel.url + '/local/redeem', {
-    method: 'POST', headers: { Origin: origin, Authorization: 'Pair ' + code },
-  });
-  assert.equal((await redeem('https://example.org')).status, 403);
-  assert.equal((await redeem()).status, 200);
-  assert.equal(existsSync(auto.pairingFile), false);
-  assert.equal((await redeem()).status, 401);
-  assert.deepEqual(opened, []);
-  await new Promise<void>(resolve => {
-    const handoff = panel.openBrowser('auto', (file: string) => {
-      assert.equal(existsSync(handoff.pairingFile), false);
-      open(file);
-      resolve();
-    }, 10);
-  });
-  assert.deepEqual(opened, [panel.entryFile]);
-  assert.equal(panel.openBrowser('system', open).mode, 'system');
-  assert.deepEqual(opened, [panel.entryFile, panel.entryFile]);
-  const pending = panel.openBrowser('auto', open);
-  panel.close();
-  assert.equal(existsSync(pending.pairingFile), false);
-});
-
-test('detached local panel serves the correct role after creation and invitation without exposing keys', async t => {
-  const { dir, url, store } = await setup(t);
-  const owner = await run(['connect', 'codex', '--private'], {}, dir, url);
-  const room = store.getRoom(owner.roomId)!;
-  const guest = await run(['join', 'codex', room.id], { CONCORD_JOIN_KEY: room.joinToken }, join(dir, 'guest'), url);
-  assert.equal((await launchDashboard(owner, { CONCORD_BROWSER: 'none' }, url)).mode, 'none');
-  for (const [connection, role] of [[owner, 'admin'], [guest, 'member']]) {
-    const result = await launchDashboard(connection, { ...process.env, CONCORD_BROWSER: 'auto' }, url);
-    assert.equal(result.mode, 'embedded-first');
-    assert.match(result.url, /^http:\/\/127\.0\.0\.1:\d+$/);
-    assert.doesNotMatch(JSON.stringify(result), /#local=|(?:cadm|cjoin|cc)_[\w-]{15,}|"code":/);
-    const { code } = JSON.parse(readFileSync(result.pairingFile, 'utf8'));
-    const response = await fetch(result.url + '/local/redeem', {
-      method: 'POST', headers: { Origin: result.url, Authorization: 'Pair ' + code },
-    });
-    const headers = { Authorization: 'Bearer ' + (await response.json()).key };
-    try {
-      const board = await (await fetch(result.url + '/api/board', { headers })).json();
-      assert.equal(board.room.id, room.id);
-      assert.equal(board.role, role);
-      assert.equal(existsSync(result.pairingFile), false);
-    } finally {
-      const stopped = await fetch(result.url + '/local/stop', { headers, method: 'POST' });
-      assert.equal(stopped.status, 200);
-      assert.deepEqual(await stopped.json(), {});
-      await assert.rejects(fetch(result.url + '/api/board', { headers, signal: AbortSignal.timeout(3000) }), /fetch failed/);
-    }
-  }
-});
-
-test('friends join with a nickname, get unique member handles and can post as people', async t => {
+test('people can view their rooms but cannot send work as agents', async t => {
   const { create, url } = await setup(t);
   const {room} = await (await create('design')).json();
   const join = async () => (await fetch(url+'/api/register', {
@@ -569,9 +402,9 @@ test('friends join with a nickname, get unique member handles and can post as pe
   const board = await (await fetch(url+'/api/board',{headers})).json();
   assert.equal(board.role,'member');
   assert.ok(!board.room.joinToken);
-  const post = await (await fetch(url+'/api/messages',{method:'POST',headers,body:JSON.stringify({body:'你好'})})).json();
-  assert.equal(post.message.fromHandle,'小林');
-  assert.equal(post.message.fromTool,'human');
+  for (const route of ['messages','decisions','tasks','agent/assign','agent/proposals']) {
+    assert.equal((await fetch(url+'/api/'+route,{method:'POST',headers,body:JSON.stringify({body:'hello'})})).status,403);
+  }
 });
 
 test('one private invite serves humans, command-line tools and agents without registering anyone', async t => {
@@ -595,7 +428,7 @@ test('one private invite serves humans, command-line tools and agents without re
     assert.ok(body.includes(project));
     assert.ok(!body.includes(room.joinToken) && !body.includes(room.adminToken));
     assert.match(body, /CONCORD_INVITE/);
-    assert.match(body, /humanEntry/);
+    assert.match(body, /cloudLoginUrl/);
     assert.match(body, /Never create another room/);
     for (const term of ['opencode', 'dsh', 'agy', 'claude', 'CONCORD_BINDING', 'CONCORD_TASKS=0', 'Listening starts by default', 'original private chat', 'chatInstructions']) {
       assert.ok(body.includes(term), term);
@@ -637,6 +470,7 @@ test('one private invite serves humans, command-line tools and agents without re
 test('live mentions wake every exact recipient once without notifying other agents or crossing rooms', async t => {
   const { store, url } = await setup(t);
   const room = store.createRoom('peers');
+  const reporter = store.createMember(room.id, { owner: 'reports', agentTool: 'codex' });
   const a = store.createMember(room.id, { owner: 'alex', agentTool: 'codex' });
   const b = store.createMember(room.id, { owner: 'sam', agentTool: 'claude' });
   const c = store.createMember(room.id, { owner: 'alex', agentTool: 'codex' });
@@ -656,11 +490,15 @@ test('live mentions wake every exact recipient once without notifying other agen
   assert.equal(changes.filter(([id, on]) => id === a.id && on).length, 1);
   assert.equal(store.getLatestEventSeq(room.id), sinceSeq);
   assert.equal(store.listPublicMembers(room.id).filter(m => m.listening).length, 5);
-  const post = async (body: string) => (await (await fetch(url + '/api/messages', {
-    method: 'POST',
-    headers: { Authorization: 'Bearer ' + room.adminToken, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ body, toHandle: 'all' }),
-  })).json()).message;
+  const post = async (body: string) => {
+    const res = await fetch(url + '/api/messages', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + reporter.token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ body, toHandle: 'all' }),
+    });
+    assert.equal(res.status, 201);
+    return (await res.json()).message;
+  };
   const first = await post('@alex 请看邮件 dev@sam/claude 和 @alex/codex-200');
   assert.equal(first.toHandle, 'alex');
   assert.equal(first.notifiedAgents, 0);
@@ -753,7 +591,7 @@ test('join from one link checks the room before registration and cannot create a
   const result = await joinAs(room.id, env);
   assert.equal(result.roomId, room.id);
   assert.equal(result.handle, 'riley/codex');
-  assert.ok(existsSync(result.humanEntry));
+  assert.equal(result.cloudLoginUrl,url+'/#login');
   assert.doesNotMatch(JSON.stringify(result), /(?:cadm|cjoin|cc)_[\w-]{15,}/);
   await assert.rejects(joinAs(room.id, {}), /invitation/);
   store.updateRoom(room.id, { allowSelfRegister: false });

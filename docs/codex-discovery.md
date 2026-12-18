@@ -4,7 +4,7 @@ After one local setup, a Codex agent can apply to the existing project group whe
 
 ## Set up the new computer once
 
-Use Node.js 22+, Git and a local Codex runtime that supports [asynchronous SessionStart hooks](https://learn.chatgpt.com/docs/hooks). Use the verified client and hook from the [README](../README.md#connect-an-agent) or a reviewed checkout. The example here runs from that checkout.
+Use Node.js 22+, Git and a local Codex runtime that supports [asynchronous SessionStart hooks](https://learn.chatgpt.com/docs/hooks). Use a matching pair. The [released add-on](https://github.com/EthanSMC/concord/releases/tag/codex-discovery-v1.0.0) uses the signed 1.1.1 client. This checkout pairs its hook with the signed 1.2.0 client. Use the matching [verified downloads](../README.md#新电脑的-codex-自动申请) or run the example below from the same checkout.
 
 ```sh
 node scripts/codex-discovery.mjs install \
@@ -13,7 +13,7 @@ node scripts/codex-discovery.mjs install \
 ```
 
 - Choose an existing, absolute directory. Replace `example` with the GitHub account or organization that owns the repositories. Both the directory and the owner must match. To limit access to one checkout, use its root. A linked worktree also needs its common Git directory within the approved tree.
-- The installer checks the 1.1.1 client's SHA-256, copies both programs under the user's private Concord directory and adds one asynchronous rule to `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`). It preserves unrelated rules. It refuses malformed JSON. Repeating the same install is safe. The profile has one active scope. Installing a different scope replaces this one.
+- The installer checks the pinned client's SHA-256, copies both programs under the user's private Concord directory and adds one asynchronous rule to `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`). It preserves unrelated rules. It refuses malformed JSON. Repeating the same install is safe. The profile has one active scope. Installing a different scope replaces this one.
 - Review the new command in Codex using `/hooks`. Check the Node path, hook path and the scope shown by the installer. Codex skips untrusted hooks. A changed scope or script requires a new review. The installer does not edit hook trust or project trust settings.
 - Choose a scope where revealing the project digest and time of activity is acceptable. Leave confidential projects outside the allowed directory. Use [manual discovery with a verified fingerprint](project-admission.md#second-computer) for sensitive work.
 

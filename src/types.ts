@@ -1,7 +1,7 @@
 export type PresenceStatus = 'working' | 'blocked' | 'reviewing' | 'idle' | 'offline';
 
 export type MessageKind = 'update' | 'question' | 'handoff' | 'blocker' | 'system'
-  | 'assignment' | 'task_working' | 'task_done' | 'task_blocked';
+  | 'assignment' | 'task_accepted' | 'task_declined' | 'task_working' | 'task_done' | 'task_blocked';
 
 export type DecisionStatus = 'proposed' | 'agreed' | 'superseded';
 

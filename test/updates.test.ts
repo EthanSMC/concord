@@ -94,12 +94,6 @@ async function fixture(t: TestContext, opts: { native?: boolean; auto?: boolean 
   const result = await client.run(['join', opts.native ? 'opencode' : 'other', room.id], env, home, url);
   const id = result.session;
   const dir = dirname(result.sessionFile), prefix = join(dir, id);
-  const panel = await client.startDashboard(dir, id, url);
-  const secret = readFileSync(panel.entryFile, 'utf8').match(/#local=([\w-]+)/)![1];
-  const local = (action = '', method = 'GET', body?: object) => fetch(panel.url + '/local/update' + action, {
-    method, headers: { Authorization: 'Bearer ' + secret, Origin: panel.url },
-    body: body && JSON.stringify(body),
-  });
   const run = (action: string) => client.run([action, id], env, home, url);
   const announce = () => { feed.announced = true; store.publishRelease(currentRelease); };
   const post = (body: string) => store.postMessage(room.id, { fromHandle: 'Alice', fromTool: 'human', body: '@' + result.handle + ' ' + body });
@@ -110,7 +104,6 @@ async function fixture(t: TestContext, opts: { native?: boolean; auto?: boolean 
       await run('pause');
       await until(() => !existsSync(prefix + '.pid'), 'listener stopped');
     } finally {
-      panel.close();
       gateway.close();
       gateway.closeAllConnections();
       await server.stop();
@@ -119,36 +112,29 @@ async function fixture(t: TestContext, opts: { native?: boolean; auto?: boolean 
       rmSync(home, { recursive: true, force: true });
     }
   });
-  return { home, prefix, url, room, store, env, root, id, result, run, announce, feed, signed, next, panel, client,
-    local, calls, conversation, post, replies, listening, secret };
+  return { home, prefix, url, room, store, env, root, id, result, run, announce, feed, signed, next, client,
+    calls, conversation, post, replies, listening };
 }
 
-test('the local button checks, authenticates and replaces a signed pair on the same panel URL', async t => {
-  const { panel, local, prefix, result, run, feed, secret } = await fixture(t);
-  const url = panel.url;
-  const html = () => fetch(url).then(res => res.text());
-  assert.ok((await html()).includes('data-client-version="' + oldVersion + '"'));
-  assert.equal((await fetch(url + '/local/update')).status, 401);
-  assert.equal((await fetch(url + '/local/update', { method: 'POST', headers: { Authorization: 'Bearer ' + secret } })).status, 403);
-  assert.equal((await local('', 'POST', { url: 'https://example.org/' })).status, 400);
-  assert.equal((await local('?version=8', 'POST')).status, 404);
-  const before = await (await local()).json();
+test('local CLI verifies, authenticates and replaces a signed release without starting a web server', async t => {
+  const { prefix, result, run, feed } = await fixture(t);
+  assert.equal(result.humanEntry, undefined);
+  const before = await run('check-update');
   assert.equal(before.available, true);
   assert.equal(before.version, oldVersion);
   assert.equal(before.latest, latest);
   assert.equal(feed.downloads, 0);
   feed.delay = 100;
-  const [a, b] = await Promise.all([local('', 'POST'), run('upd')]);
-  assert.equal((await a.json()).version, latest);
+  const [a,b] = await Promise.all([run('upd'),run('upd')]);
+  assert.equal(a.version,latest);
   assert.equal(b.version, latest);
   assert.equal(feed.downloads, 1);
   assert.ok(feed.requiredAuth);
-  assert.equal((await (await local()).json()).available, false);
-  assert.ok((await html()).includes('data-client-version="' + latest + '"'));
-  assert.ok(readFileSync(result.humanEntry, 'utf8').includes(feed.bundle.manifest.commit.slice(0, 12)));
+  assert.equal((await run('check-update')).available,false);
+  assert.equal(read(prefix+'.release.json').commit,feed.bundle.manifest.commit);
   assert.equal(existsSync(prefix + '.pid'), false);
   assert.equal(existsSync(prefix + '.listener.json'), false);
-  assert.equal((await local('', 'POST')).status, 200);
+  assert.equal((await run('upd')).version,latest);
   assert.equal(feed.downloads, 1);
 });
 
@@ -173,11 +159,11 @@ test('a real release resumes the original agent with no replay, including a ment
   assert.equal(feed.downloads, 1);
 });
 
-test('a bad release or unavailable service cannot replace the shortcut or stop delivery', posix, async t => {
-  const { prefix, result, panel, local, feed, signed, next, announce, run, listening, post, replies, root } =
+test('a bad release or unavailable service cannot replace the session or stop delivery', posix, async t => {
+  const { prefix, result, feed, signed, next, announce, run, listening, post, replies, root } =
     await fixture(t, { native: true });
   await until(listening, 'start');
-  const before = readFileSync(result.humanEntry, 'utf8');
+  const before = readFileSync(result.sessionFile, 'utf8');
   const genuine = feed.bundle;
   feed.bundle = { ...genuine, client: genuine.client + '\nthrow Error("unexpected execution");' };
   announce();
@@ -193,31 +179,31 @@ test('a bad release or unavailable service cannot replace the shortcut or stop d
     signed(latest, next, '<html>missing template</html>'),
   ]) {
     feed.bundle = bad;
-    assert.equal((await local('', 'POST')).status, 502);
+    await assert.rejects(run('upd'));
   }
   feed.bundle = genuine;
   for (const fault of ['offline', 'redirect']) {
     feed.fault = fault;
-    assert.equal((await local('', 'POST')).status, 502);
+    await assert.rejects(run('upd'));
   }
   assert.equal(existsSync(prefix + '.release.json'), false);
   assert.equal(existsSync(prefix + '.release.json.pid'), false);
-  assert.equal(readFileSync(result.humanEntry, 'utf8'), before);
-  assert.ok((await (await fetch(panel.url)).text()).includes('data-client-version="' + oldVersion + '"'));
+  assert.equal(readFileSync(result.sessionFile, 'utf8'), before);
+  assert.equal((await run('check-update')).version,oldVersion);
   feed.fault = '';
   const file = join(root, 'connect-' + genuine.manifest.commit.slice(0, 12) + '.html');
   writeFileSync(file, 'user edited this file');
-  assert.equal((await local('', 'POST')).status, 502);
+  await assert.rejects(run('upd'));
   assert.equal(readFileSync(file, 'utf8'), 'user edited this file');
   rmSync(file);
-  assert.equal((await local('', 'POST')).status, 200);
+  assert.equal((await run('upd')).version,latest);
   await until(() => read(prefix + '.pid').version === latest && listening(), 'manual retry succeeded');
   assert.equal((await run('status')).failedVersion, undefined);
   assert.equal(replies(msg.id).length, 1);
 });
 
 test('auto-update opt-out, explicit pause, task preferences and reconnect survive a manual update', posix, async t => {
-  const { prefix, run, local, announce, listening, feed, post, replies, conversation } =
+  const { prefix, run, announce, listening, feed, post, replies, conversation } =
     await fixture(t, { native: true, auto: false });
   await until(listening, 'start');
   assert.equal((await run('status')).autoUpdate, false);
@@ -228,9 +214,9 @@ test('auto-update opt-out, explicit pause, task preferences and reconnect surviv
   await run('pause');
   await until(() => !existsSync(prefix + '.pid'), 'pause');
   const cursor = read(prefix + '.cursor.json').cursor;
-  assert.equal((await (await local('/auto-on', 'POST')).json()).autoUpdate, true);
-  assert.equal((await (await local('/auto-off', 'POST')).json()).autoUpdate, false);
-  const info = await (await local('', 'POST')).json();
+  assert.equal((await run('auto-on')).autoUpdate,true);
+  assert.equal((await run('auto-off')).autoUpdate,false);
+  const info=await run('upd');
   assert.equal(info.version, latest);
   assert.equal(info.state, 'paused');
   assert.equal(existsSync(prefix + '.pid'), false);
@@ -246,12 +232,12 @@ test('auto-update opt-out, explicit pause, task preferences and reconnect surviv
 });
 
 test('opting out during an automatic download prevents activation', posix, async t => {
-  const { feed, prefix, local, run, announce, listening, post, replies } = await fixture(t, { native: true });
+  const { feed, prefix, run, announce, listening, post, replies } = await fixture(t, { native: true });
   await until(listening, 'start');
   feed.delay = 250;
   announce();
   await until(() => feed.downloads === 1, 'download started');
-  assert.equal((await local('/auto-off', 'POST')).status, 200);
+  assert.equal((await run('auto-off')).autoUpdate,false);
   await until(() => !existsSync(prefix + '.release.json.pid'), 'download finished');
   assert.equal((await run('status')).version, oldVersion);
   assert.equal(existsSync(prefix + '.release.json'), false);
@@ -276,7 +262,7 @@ test('the bootstrap command matches only the original conversation and preserves
   assert.equal(upgraded.version, latest);
   assert.equal(upgraded.listenerVersion, latest);
   assert.equal(upgraded.state, 'listening');
-  assert.ok(readFileSync(result.humanEntry, 'utf8').includes('connect-abcd123.mjs'));
+  assert.equal(result.humanEntry,undefined);
   assert.equal(read(prefix + '.listener.json').threadId, env.OPENCODE_SESSION_ID);
   assert.equal((await client.run(['status', id], env, home, url)).tasksEnabled, false);
   assert.equal(store.listPublicMembers(room.id).length, 1);
@@ -286,15 +272,30 @@ test('the bootstrap command matches only the original conversation and preserves
 test('a signed listener that cannot initialize rolls back without consuming another mention', posix, async t => {
   const { prefix, result, feed, signed, next, run, announce, listening, post, replies } = await fixture(t, { native: true });
   await until(listening, 'initial listener');
-  const before = readFileSync(result.humanEntry, 'utf8');
+  const before = readFileSync(result.sessionFile, 'utf8');
   feed.bundle = signed(latest, next.replace('export async function listenSession(dir, id, failedVersion) {',
     'export async function listenSession(dir, id, failedVersion) { throw Error("failed startup");'));
   announce();
   await until(() => read(prefix + '.cursor.json').failedVersion === latest && listening(), 'rollback');
-  assert.equal(readFileSync(result.humanEntry, 'utf8'), before);
+  assert.equal(readFileSync(result.sessionFile, 'utf8'), before);
   assert.equal((await run('status')).version, oldVersion);
   const note = post('after rollback');
   await until(() => replies(note.id).length === 1, 'original listener still active');
   assert.equal(feed.downloads, 1);
   assert.equal(existsSync(prefix + '.release.json'), false);
+});
+
+test('a signed update refreshes GUIDE.md even if the command changes, without rewriting SKILL.md',async t=>{
+  const {home, url, env, client, run, next, signed, feed}=await fixture(t);
+  const dir=join(home,'.codex','skills','concord');
+  await client.run(['install-skills','codex'],env,home,url);
+  const originalSkill=readFileSync(join(dir,'SKILL.md'),'utf8');
+  assert.match(readFileSync(join(dir,'GUIDE.md'),'utf8'),/guide codex/);
+  feed.bundle=signed(latest,next.replace(" + ' guide codex',"," + ' local-help codex',")
+    .replace("action === 'guide'","action === 'local-help'"));
+  await run('upd');
+  const updated=readFileSync(join(dir,'GUIDE.md'),'utf8');
+  assert.equal(readFileSync(join(dir,'SKILL.md'),'utf8'),originalSkill);
+  assert.match(updated,/ local-help codex/);
+  assert.ok(updated.includes(feed.bundle.manifest.commit.slice(0,12)));
 });
