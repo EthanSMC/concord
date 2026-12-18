@@ -14,7 +14,7 @@ import { isDeepStrictEqual, parseArgs } from 'node:util';
 
 const service = 'https://concord.siduslab.tech';
 const source = fileURLToPath(import.meta.url);
-const clientFile = 'connect-6f4275adde0c.mjs';
+const clientFile = 'connect-9814c243a699.mjs';
 const clientHash = 'df5e1af21546f6fad1a01fe3d8e42207281ee4da72078a8cf434d56da2599a33';
 // Pre-release scopes omitted the pin. Only reconstruct their old command
 // for removal, never accept those bytes for a new installation.
@@ -286,7 +286,7 @@ function context(result) {
 async function main() {
   const [action, ...argv] = process.argv.slice(2);
   if (action === '--help' || action === '-h') {
-    console.log('install --root <absolute-directory> --owner <GitHub-owner> [--client <verified-1.2.0-client>]\nuninstall');
+    console.log('install --root <absolute-directory> --owner <GitHub-owner> [--client <verified-1.3.0-client>]\nuninstall');
     return;
   }
   if (action === 'start') {
