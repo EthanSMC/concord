@@ -7,6 +7,7 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, open
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { performance } from 'node:perf_hooks';
+import { pairingBytes, type PairChallenge, type PairProof } from './pairing.js';
 import {
   checkWindow, checkRelease, claimLifetime, DelegationError, encoded, exact, fingerprint, grantPattern,
   matches, memberPattern, ownerHash, personPattern, positive, purpose, repository, requestLifetime, requireValid,
@@ -152,6 +153,28 @@ export class SigningDevice {
     const result = await this.call<GrantView>({ action: 'request', packet });
     requireValid(result.id === id, 'unconfirmed');
     return { ...r, fingerprint: fingerprint('request', r) };
+  }
+
+  // A requester can attest only a locally originated, still-pending request.
+  // The previous requester key proves continuity. Neither old approvals nor
+  // either receiver's authority or release key participate in signing.
+  provePairing(previous: SigningDevice, previousId: string, id: string,
+    challenge: PairChallenge, targets: Candidate[]): PairProof {
+    const ownRequest = (device: SigningDevice, ref: string, prior: boolean) => {
+      const row = device.db.prepare('SELECT * FROM local_grants WHERE id=?').get(ref);
+      requireValid(row && !!row.approval === prior, 'unknown_request');
+      const packet: Signed<Request> = JSON.parse(String(row.request));
+      const r = validateRequest(packet);
+      device.sameRoom(r);
+      requireValid(r.id === ref && r.sender === device.identity.member &&
+        r.requestKey === publicPart(device.key('requester')), 'wrong_identity');
+      if (prior) validateGrant({ request: packet, approval: JSON.parse(String(row.approval)) });
+      return packet;
+    };
+    const bytes = pairingBytes({ previous: ownRequest(previous, previousId, true),
+      current: ownRequest(this, id, false), challenge, destinationKey: this.releaseKey, targets });
+    return { identitySignature: sign(null, bytes, previous.key('requester')).toString('base64url'),
+      requestSignature: sign(null, bytes, this.key('requester')).toString('base64url') };
   }
 
   // Only called from the receiver's trusted local confirmation surface.
