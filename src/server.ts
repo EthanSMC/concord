@@ -9,6 +9,7 @@ import { inviteGuide, inviteHtml, inviteText } from './invite.js';
 import { publicRepoUrl } from './repository.js';
 import { assignTask, assignedTask, updateTask } from './assignments.js';
 import { currentRelease } from './release.js';
+import type { IssuePublisher } from './proposals.js';
 import { createConcordMcpServer, type McpAuthContext } from './mcp.js';
 import { AdmissionError } from './admission-proof.js';
 import { humanSessionSeconds } from './humans.js';
@@ -198,6 +199,7 @@ function deriveBaseUrl(req: IncomingMessage, defaultPublicUrl: string): string {
 
 export interface ChannelServerOptions {
   store: ChannelStore;
+  issuePublisher?: IssuePublisher;
   host?: string;
   port?: number;
   publicUrl?: string;
@@ -289,7 +291,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
       return;
     }
 
-    const mcpServer = createConcordMcpServer(store, mcpAuth);
+    const mcpServer = createConcordMcpServer(store, mcpAuth, options.issuePublisher);
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
@@ -603,7 +605,16 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         if (auth.human && pathname.startsWith('/api/agent/')) {
           return sendJson(res, 403, { error: 'Agent session required.' });
         }
-        const ownerName = () => store.humans.publicProfiles(auth.room.id).owner?.name;
+        // Management rights do not include speaking or assigning as an agent.
+        const writer = auth.role === 'member' && !auth.human && auth.member.agentTool !== 'human'
+          ? auth.member : null;
+        if (req.method === 'POST' && pathname === '/api/agent/proposals') {
+          if (auth.role !== 'member' || auth.member.agentTool === 'human') {
+            return sendJson(res, 403, { error: 'A full agent session is required.' });
+          }
+          const result = await store.submitProposal(auth.member, await readJsonBody(req), options.issuePublisher);
+          return sendJson(res, 'reused' in result && !result.reused ? 201 : 200, result);
+        }
         if (req.method === 'POST' && pathname === '/api/room/owner-login') {
           const body = await readJsonBody(req) as { roomId?: unknown } | undefined;
           if (auth.role !== 'admin' || auth.browserSession || body?.roomId !== auth.room.id ||
@@ -674,16 +685,11 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           return;
         }
 
-        // The dashboard and agent clients share validation and delivery. Only
-        // a verified agent recipient may read or update the execution record.
+        // Only a verified agent recipient may read or update the execution record.
         if (req.method === 'POST' && (pathname === '/api/tasks' || pathname === '/api/agent/assign')) {
-          const body = (await readJsonBody(req) ?? {}) as Parameters<typeof assignTask>[2] & { fromHandle?: unknown };
-          const label = typeof body.fromHandle === 'string'
-            ? body.fromHandle.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 60) : '';
-          const sender = auth.role === 'member' ? auth.member : {
-            id: null, roomId: auth.room.id, agentTool: 'human' as const, handle: ownerName() || label || 'Host',
-          };
-          sendJson(res, 201, assignTask(store, sender, body));
+          if (!writer) return sendJson(res, 403, { error: 'A full agent session is required.' });
+          const body = (await readJsonBody(req) ?? {}) as Parameters<typeof assignTask>[2];
+          sendJson(res, 201, assignTask(store, writer, body));
           return;
         }
 
@@ -780,7 +786,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             store.checkin(auth.member, {
               task: body.handoffNote?.trim() || auth.member.task || 'session completed',
               branch: body.commitOrBranch ?? auth.member.branch ?? undefined,
-              status: 'offline',
+              status: 'offline', finished: true,
             });
           }
           sendJson(res, 200, result);
@@ -889,6 +895,12 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
 
         // GET /api/board
         if (req.method === 'GET' && pathname === '/api/board') {
+          const view = reqUrl.searchParams.get('view');
+          const agent = reqUrl.searchParams.get('agent') ?? undefined;
+          if (view === 'agents' || agent !== undefined) {
+            sendJson(res, 200, store.agentOverview(auth.room.id, agent));
+            return;
+          }
           const snap = store.joinSnapshot(auth.room.id);
 
           sendJson(res, 200, {
@@ -897,6 +909,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             listenerNotice: auth.role === 'member' ? store.listenerNotice(auth.member) : undefined,
             defaultPublicUrl,
             ...snap,
+            ...(view === 'dashboard' && { overview: store.agentOverview(auth.room.id, undefined, snap) }),
             room: {
               ...snap.room,
               ...(auth.role === 'admin' ? { joinToken: auth.room.joinToken } : {}),
@@ -1059,13 +1072,13 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
 
         // POST /api/messages
         if (req.method === 'POST' && pathname === '/api/messages') {
+          if (!writer) return sendJson(res, 403, { error: 'A full agent session is required.' });
           const body = (await readJsonBody(req)) as
             | {
                 body?: string;
                 kind?: MessageKind;
                 toHandle?: string;
                 replyTo?: string;
-                fromHandle?: string;
                 relatedScopes?: string[];
               }
             | undefined;
@@ -1078,10 +1091,9 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           const kind: MessageKind = body.kind && allowedKinds.includes(body.kind) ? body.kind : 'update';
 
           const msg = store.postMessage(auth.room.id, {
-            fromMemberId: auth.role === 'member' ? auth.member.id : null,
-            fromHandle:
-              auth.role === 'member' ? auth.member.handle : ownerName() || body.fromHandle?.trim() || 'human',
-            fromTool: auth.role === 'member' ? auth.member.agentTool : 'human',
+            fromMemberId: writer.id,
+            fromHandle: writer.handle,
+            fromTool: writer.agentTool,
             toHandle: body.toHandle ?? 'all',
             replyTo: store.replyTarget(auth.room.id, body.replyTo),
             kind,
@@ -1094,13 +1106,13 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
 
         // POST /api/decisions
         if (req.method === 'POST' && pathname === '/api/decisions') {
+          if (!writer) return sendJson(res, 403, { error: 'A full agent session is required.' });
           const body = (await readJsonBody(req)) as
             | {
                 title?: string;
                 decision?: string;
                 scopes?: string[];
                 status?: DecisionStatus;
-                authorHandle?: string;
                 supersedesId?: string;
               }
             | undefined;
@@ -1113,9 +1125,8 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             decision: body.decision,
             scopes: body.scopes ?? [],
             status: body.status === 'proposed' ? 'proposed' : 'agreed',
-            authorHandle:
-              auth.role === 'member' ? auth.member.handle : ownerName() || body.authorHandle?.trim() || 'human',
-            authorMemberId: auth.role === 'member' ? auth.member.id : null,
+            authorHandle: writer.handle,
+            authorMemberId: writer.id,
             supersedesId: body.supersedesId,
           });
           sendJson(res, 201, { decision: dec });

@@ -108,9 +108,9 @@ test('one profile spans owned and joined rooms while grants stay local and revoc
     assert.ok(!JSON.stringify(board).includes(r.adminToken));
   }
   assert.equal((await a.call('human', { bio: a.humanKey }, 'PATCH')).status, 400);
-  assert.equal((await request('messages', a.room(one.id), { body: a.humanKey }, a.cookie)).status, 400);
-  const message = await request('messages', a.room(one.id), { fromHandle: 'fake', body: 'hi' }, a.cookie);
-  assert.equal((await message.json()).message.fromHandle, profile.name);
+  for (const r of [one, third]) for (const action of ['messages','tasks','decisions','agent/assign','agent/proposals']) {
+    assert.equal((await request(action, a.room(r.id), {fromHandle:'fake',body:'hi'},a.cookie)).status,403);
+  }
   assert.equal((await request('room/owner-login', a.room(one.id), { roomId: one.id }, a.cookie)).status, 403);
   assert.equal((await request('room/rotate-join-key', a.room(third.id), {}, a.cookie)).status, 403);
   assert.equal((await request('agent/checkin', a.room(third.id), { task: 'agent' }, a.cookie)).status, 403);

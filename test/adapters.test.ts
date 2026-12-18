@@ -206,7 +206,7 @@ test('an unbound member can recover, ignores unsafe output and stops an in-fligh
   assert.equal(replies(last.id).length, 0);
 });
 
-test('human assignments reach a native client, test in a real worktree and publish only a local commit', posix, async t => {
+test('agent assignments reach a native client, test in a real worktree and publish only a local commit', posix, async t => {
   const { connect, home, work, store, room, url, post, repoUrl, calls, replies } = await setup(t, true);
   const git = (...args: string[]) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args],
     { cwd: work, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -218,11 +218,11 @@ test('human assignments reach a native client, test in a real worktree and publi
   git('-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-m', 'Initial');
   const head = git('rev-parse', 'HEAD');
   const c = await connect('dsh', { DSH_SESSION_ID: clients[1][3] });
-  const person = store.createMember(room.id, { owner: 'Alice', agentTool: 'human' });
+  const sender = store.createMember(room.id, { owner: 'Alice', agentTool: 'codex' });
   const member = store.getMemberById(c.session)!;
   const assign = async (task: string, auto = false) => {
     const response = await fetch(url + '/api/tasks', {
-      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + person.token },
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + sender.token },
       body: JSON.stringify({ to: c.handle, recipientId: c.session, task, files: auto ? undefined : ['sum.mjs'], repoUrl }),
     });
     assert.equal(response.status, 201);

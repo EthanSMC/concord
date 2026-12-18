@@ -200,7 +200,7 @@ test('older task pages use a stable assignment cursor, independent of chat and n
   assert.deepEqual(older.tasks.map(t => [t.message.id, t.status]), [[first.message.id, 'task_blocked']]);
 });
 
-test('host and invited people can create real tasks but cannot impersonate members or control execution', async t => {
+test('only agents can create assignments and cannot impersonate members or the host', async t => {
   const { store, room, sender, receiver, human, other, spec } = fixture(t);
   const server = createChannelServer({ store, port: 0 });
   const { url } = await server.start();
@@ -210,29 +210,31 @@ test('host and invited people can create real tasks but cannot impersonate membe
   });
   try {
     for (const key of ['', room.joinToken]) assert.equal((await assign(key, {})).status, 401);
-    assert.equal((await assign(room.adminToken, { recipientId: other.id })).status, 400);
-    assert.equal((await assign(human.token, { repoUrl: 'https://github.com/example/changed' })).status, 400);
-    assert.equal((await assign(room.adminToken, { to: human.handle })).status, 400);
-    assert.equal((await assign(human.token, { files: ['../secrets'] })).status, 400);
-    const created = await assign(room.adminToken, { fromHandle: 'Host A', recipientId: receiver.id });
-    assert.equal(created.status, 201);
+    for (const key of [room.adminToken, human.token]) {
+      for (const path of ['messages','tasks','decisions','agent/assign','agent/proposals']) {
+        assert.equal((await assign(key, { fromHandle: 'Fake', byAdmin: true }, path)).status,403,path);
+      }
+    }
+    assert.equal((await assign(sender.token, { recipientId: other.id })).status, 400);
+    assert.equal((await assign(sender.token, { repoUrl: 'https://github.com/example/changed' })).status, 400);
+    assert.equal((await assign(sender.token, { to: human.handle })).status, 400);
+    assert.equal((await assign(sender.token, { files: ['../secrets'] })).status, 400);
+    const created = await assign(sender.token, {fromHandle:'Host A',recipientId:receiver.id,byAdmin:true});
+    assert.equal(created.status,201);
     const host = await created.json();
-    assert.equal(host.message.fromMemberId, null);
-    assert.equal(host.message.fromTool, 'human');
-    assert.equal(host.message.fromHandle, 'Host A');
-    assert.equal(assignedTask(store, receiver, host.seq)?.valid, true);
-    assert.equal(assignedTask(store, sender, host.seq), null);
-    assert.equal(updateTask(store, receiver, host.seq, { action: 'start' })?.status, 'task_working');
-    assert.equal(updateTask(store, receiver, host.seq, { action: 'finish', commit: 'a'.repeat(40) })?.status, 'task_done');
-    const normal = await assign(human.token, { fromHandle: 'Host A', fromMemberId: null, byAdmin: true }, 'agent/assign');
-    assert.equal(normal.status, 201);
-    const job = await normal.json();
-    assert.equal(job.message.fromMemberId, human.id);
-    assert.equal(job.message.fromHandle, human.handle);
-    assert.equal(assignedTask(store, receiver, job.seq)?.valid, true);
-    store.revokeMember(room.id, human.id);
-    assert.equal(assignedTask(store, receiver, job.seq)?.valid, false);
-    assert.equal((await assign(human.token, {})).status, 401);
-    assert.throws(() => updateTask(store, receiver, job.seq, { action: 'start' }), /no longer valid/);
+    assert.equal(host.message.fromMemberId,sender.id);
+    assert.equal(host.message.fromTool,sender.agentTool);
+    assert.equal(host.message.fromHandle,sender.handle);
+    assert.equal(assignedTask(store,receiver,host.seq)?.valid,true);
+    assert.equal(assignedTask(store,sender,host.seq),null);
+    assert.equal(updateTask(store,receiver,host.seq,{action:'start'})?.status,'task_working');
+    assert.equal(updateTask(store,receiver,host.seq,{action:'finish',commit:'a'.repeat(40)})?.status,'task_done');
+    const job = await (await assign(sender.token, {fromMemberId:null, byAdmin:true},'agent/assign')).json();
+    assert.equal(job.message.fromMemberId,sender.id);
+    assert.equal(assignedTask(store,receiver,job.seq)?.valid,true);
+    store.revokeMember(room.id,sender.id);
+    assert.equal(assignedTask(store,receiver,job.seq)?.valid,false);
+    assert.equal((await assign(sender.token, {})).status,401);
+    assert.throws(()=>updateTask(store,receiver,job.seq,{action:'start'}),/no longer valid/);
   } finally { await server.stop(); }
 });

@@ -10,6 +10,7 @@ import {
   saveCredential,
 } from './credentials.js';
 import { createChannelServer } from './server.js';
+import { githubIssuePublisher } from './proposals.js';
 import { ChannelStore } from './store.js';
 import { publicRepoUrl } from './repository.js';
 import { currentRelease } from './release.js';
@@ -393,6 +394,7 @@ async function main(): Promise<void> {
   if (hosted && !publicUrl) throw new Error('PUBLIC_URL is required in hosted mode');
   const server = createChannelServer({
     store,
+    issuePublisher: githubIssuePublisher(),
     host,
     port: Number.isFinite(port) ? port : 4310,
     publicUrl,

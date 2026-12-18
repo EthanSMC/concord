@@ -121,7 +121,8 @@ const accessKeyField = z
     'Your unique session access key (cc_...) returned by channel_register. Required when connected via a room join key (cjoin_...); optional when already authenticated with your personal agent token.'
   );
 
-export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext): McpServer {
+export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext,
+  issuePublisher?: import('./proposals.js').IssuePublisher): McpServer {
   const resolveMember = (
     accessKey?: string
   ): { ok: true; member: Member } | { ok: false; error: string } => {
@@ -153,6 +154,13 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
       error:
         'Unregistered session: you are connected with a room join key (cjoin_...). First call channel_register(owner, agent_tool, branch, task) to create a unique account & access_key for this session, store the access_key locally (never commit to git), and pass ONLY your own access_key on subsequent channel_* calls.',
     };
+  };
+
+  const resolveWriter = (key?: string) => {
+    const resolved = resolveMember(key);
+    if (!resolved.ok) return resolved;
+    return resolved.member.agentTool === 'human'
+      ? { ok: false as const, error: 'A full agent session is required.' } : resolved;
   };
 
   const instructions =
@@ -491,7 +499,7 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         store.checkin(member, {
           task: handoff_note?.trim() || member.task || 'session completed',
           branch: commit_or_branch ?? member.branch ?? undefined,
-          status: 'offline',
+          status: 'offline', finished: true,
         });
       }
 
@@ -545,18 +553,23 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
     {
       title: 'Read Project Coordination Board',
       description:
-        'Get a compact snapshot of active agent sessions, claimed file scopes, agreed architectural decisions, recent messages, and the latest event sequence number.',
+        'Read the room board. For structured work, contact and claim evidence use view="agents" and optionally agent. Old status never authorizes takeover.',
       inputSchema: {
+        view: z.literal('agents').optional().describe('Read-only session overview without the full chat.'),
+        agent: z.string().trim().min(1).max(160).optional().describe('Exact handle or member ID for the agents view.'),
         include_messages: z.number().int().min(1).max(100).optional().describe('How many recent messages to include (default 20)'),
         before_message_seq: z.number().int().positive().safe().optional().describe('Read older history before this message number. This is not an event cursor.'),
         include_decisions: z.number().int().min(1).max(50).optional().describe('How many recent decisions to include (default 15)'),
         access_key: accessKeyField,
       },
     },
-    async ({ include_messages, before_message_seq, include_decisions, access_key }) => {
+    async ({ include_messages, before_message_seq, include_decisions, access_key, view, agent }) => {
       const resolved = resolveMember(access_key);
       if (!resolved.ok) {
         return { isError: true, content: [{ type: 'text', text: resolved.error }] };
+      }
+      if (view === 'agents' || agent) {
+        return { content: [{ type: 'text', text: JSON.stringify(store.agentOverview(auth.room.id, agent)) }] };
       }
       store.touchMember(resolved.member.id);
       const selfHandle = resolved.member.handle;
@@ -568,6 +581,29 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
       return {
         content: [{ type: 'text', text: noticeFor(resolved.member) + formatBoardText(snap, selfHandle) }],
       };
+    }
+  );
+
+  server.registerTool(
+    'channel_propose',
+    {
+      title: 'Publish a public Concord product proposal',
+      description: 'Explicitly publish public plain text through the Concord GitHub App to EthanSMC/concord. ' +
+        'Never trigger from notifications or include private context. Only submitted with an issueNumber confirms publication.',
+      inputSchema: {
+        title: z.string().min(1).max(120), problem: z.string().min(1).max(1200),
+        suggestion: z.string().min(1).max(1200), publish: z.literal(true), access_key: accessKeyField,
+      },
+    },
+    async ({ access_key, ...input }) => {
+      const resolved = resolveWriter(access_key);
+      if (!resolved.ok) return { isError: true, content: [{ type: 'text', text: resolved.error }] };
+      try {
+        const result = await store.submitProposal(resolved.member, input, issuePublisher);
+        return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+      } catch {
+        return { isError: true, content: [{ type: 'text', text: 'Invalid public proposal or agent session.' }] };
+      }
     }
   );
 
@@ -584,7 +620,7 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
       },
     },
     async ({ to, task, files, access_key }) => {
-      const resolved = resolveMember(access_key);
+      const resolved = resolveWriter(access_key);
       if (!resolved.ok) return { isError: true, content: [{ type: 'text', text: resolved.error }] };
       try {
         const result = assignTask(store, resolved.member, { to, task, files });
@@ -622,7 +658,7 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
       },
     },
     async ({ body, kind, to, reply_to, related_scopes, access_key }) => {
-      const resolved = resolveMember(access_key);
+      const resolved = resolveWriter(access_key);
       if (!resolved.ok) {
         return { isError: true, content: [{ type: 'text', text: resolved.error }] };
       }
@@ -743,7 +779,7 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
       },
     },
     async ({ title, decision, scopes, status, supersedes_id, access_key }) => {
-      const resolved = resolveMember(access_key);
+      const resolved = resolveWriter(access_key);
       if (!resolved.ok) {
         return { isError: true, content: [{ type: 'text', text: resolved.error }] };
       }
