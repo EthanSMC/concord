@@ -31,6 +31,14 @@ test('skills stay short and command-free, preserve user files and never accept a
     const guide=readFileSync(path(name,'GUIDE.md'),'utf8');
     assert.ok(!guide.includes(env.CODEX_THREAD_ID));
     if (name === 'concord') assert.match(guide, /actions\.handled/);
+    if (name !== 'concord-mention') {
+      assert.match(guide, /every new problem or blocker/);
+      assert.match(guide, /one-off delays/);
+      assert.match(guide, /Do not wait for a reproduction/);
+      assert.match(guide, /report privately/);
+      assert.match(guide, /issueNumber and issueUrl/);
+      assert.match(guide, /Do not backfill history/);
+    } else assert.doesNotMatch(guide, /actions\.propose/);
     if (name === 'concord-mention') assert.match(guide, /handled REF/);
     assert.doesNotMatch(guide,/cadm_|cc_[\w-]{15,}|cjoin_|chuman_/);
     assert.match(guide,name==='concord'?/guide codex/:name==='concord-mention'?/inbox REF/:/task-read REF/);
@@ -77,6 +85,7 @@ test('guidance is local only and cannot borrow a full identity, including in ano
     assert.equal(data.state,'bound');
     assert.equal(data.session,a.id);
     assert.ok(data.actions.propose.includes('--public'));
+    assert.match(data.issueGuidance,/every new problem or blocker/);
     assert.ok(data.actions.progress.includes('--agents'));
     assert.doesNotMatch(JSON.stringify(data),/cadm_|chuman_|cc_|cjoin_/);
     assert.ok(!JSON.stringify(data).includes(old.env.CODEX_THREAD_ID));

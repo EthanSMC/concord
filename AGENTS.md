@@ -28,6 +28,13 @@ gate **before accepting the design or starting implementation**.
 5. Recheck changed features and workflows throughout iteration. Passing this
    gate does not replace requested user alignment, safety checks or tests.
 
+## Agent feedback
+
+When collaborating, each Agent reports new problems and blockers it encounters.
+Use the [feedback guide](docs/agent-guide.md#report-every-new-problem-and-blocker)
+to record pending feedback, submit only authorized public summaries through the
+dedicated app, and return the confirmed Issue number. Keep sensitive reports private.
+
 ## Find the code
 
 | Change | Start here |
@@ -35,7 +42,7 @@ gate **before accepting the design or starting implementation**.
 | Hosted signup, REST, authorization, event streams | `src/server.ts`, `src/hosted.ts` |
 | MCP tools and session identity | `src/mcp.ts` |
 | SQLite, room membership, claims and handoffs | `src/store.ts`, `src/scope.ts` |
-| Browser dashboard | `src/ui/index.html` |
+| Browser dashboard | `src/ui/index.html`, `src/ui/network-home.js`, `src/ui/room-workspace.js` |
 | Server CLI and local credentials | `src/cli.ts`, `src/credentials.ts` |
 | GitHub quick start | `scripts/connect.mjs`, [README](README.md#connect-an-agent) |
 

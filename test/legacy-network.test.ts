@@ -519,3 +519,196 @@ test('batch expiration is enforced by the server and leaves intake and room gran
   await assert.rejects(run(['network-recover', first.m.id], {}, mini), /without arguments/);
   assert(!existsSync(first.lock));
 });
+
+const webMode = (f: Awaited<ReturnType<typeof fixture>>, member: Member, who = f.person) => {
+  const subject = { roomId: member.roomId, memberId: member.id };
+  const token = f.store.humans.start(who);
+  const headers = { cookie: 'concord-human=' + token, origin: f.url };
+  const call = (action: string, body = {}, override = {}) =>
+    f.post(who, 'human/network/task-mode/' + action, { ...subject, ...body }, { ...headers, ...override });
+  const readMode = async () => {
+    const res = await call('read');
+    assert.equal(res.status, 200);
+    return res.json();
+  };
+  return { call, readMode, subject, headers, token };
+};
+
+test('web controls require a live account session, exact ownership, origin and a room grant', async t => {
+  const f = await fixture(t);
+  const { store, mbp, a, b, person, other, old, entries, post, humanKey, url } = f;
+  const linked = old(mbp, a),
+    lookalike = old(mbp, b);
+  const external = store.createMember(a.id, { owner: 'same', agentTool: 'codex' });
+  store.checkin(external, { task: 'public report from this room' });
+  store.postMessage(a.id, {
+    fromMemberId: external.id,
+    fromTool: external.agentTool,
+    fromHandle: external.handle,
+    body: 'unrelated chat is not a public task',
+  });
+  const stop = linked.runListener();
+  try {
+    await until(() => entries().length === 1);
+    const { readMode, call, subject, headers, token } = webMode(f, linked.m);
+    const path = 'human/network/task-mode/read';
+    for (const credential of [humanKey, a.adminToken, a.joinToken, linked.m.token, person + ':' + a.id]) {
+      assert.notEqual((await post(credential, path, subject, headers)).status, 200);
+    }
+    assert.equal((await call('read', {}, { origin: 'https://other.invalid' })).status, 403);
+    assert.equal((await call('read', {}, { origin: '' })).status, 403);
+    assert.equal((await call('read', { memberId: external.id })).status, 403);
+    assert.equal((await call('read', { roomId: b.id })).status, 403);
+    assert.equal((await webMode(f, lookalike.m).call('read')).status, 403);
+    assert.equal((await readMode()).mode, 'chat_only');
+    const me = await fetch(url + '/api/board', {
+      headers: { ...headers, Authorization: 'Bearer ' + person + ':' + a.id },
+    });
+    assert.deepEqual((await me.json()).myTaskModes, [{ memberId: linked.m.id, pendingMode: null }]);
+    const admin = await fetch(url + '/api/board', { headers: { Authorization: 'Bearer ' + a.adminToken } });
+    assert.equal((await admin.json()).myTaskModes, undefined);
+    const snap = store.network.snapshot(person, true);
+    assert.equal(snap.agents.length, 1);
+    assert.equal(snap.peers?.find(p => p.memberId === external.id)?.handle, external.handle);
+    assert.equal(snap.peers?.find(p => p.memberId === external.id)?.report?.text, 'public report from this room');
+    assert(!JSON.stringify(snap).includes('unrelated chat'));
+    assert(!JSON.stringify(snap).includes(linked.binding.threadId));
+    const sameName = store.createMember(a.id, { owner: 'Peer', agentTool: 'human' });
+    store.humans.link(other.id, a.id, sameName.id);
+    assert.equal((await webMode(f, linked.m, other.id).call('read')).status, 403);
+    store.humans.logout(token);
+    assert.equal((await call('read')).status, 401);
+    store.revokeMember(a.id, external.id);
+    assert(!store.network.snapshot(person, true).peers?.some(m => m.memberId === external.id));
+    store.revokeMember(a.id, linked.m.id);
+    assert.equal((await webMode(f, linked.m).call('read')).status, 403);
+  } finally {
+    await stop();
+  }
+});
+
+test('same session in two rooms stays one Agent but policy is per room and confirmed by the original listener', async t => {
+  const f = await fixture(t);
+  const { a, b, mbp, old, entries, store, snapshot } = f;
+  const first = old(mbp, a),
+    second = old(mbp, b, first.binding.threadId);
+  const sender = store.createMember(a.id, { owner: 'sender', agentTool: 'codex' });
+  const left = webMode(f, first.m),
+    right = webMode(f, second.m);
+  const stops = [first.runListener(), second.runListener()];
+  try {
+    await until(() => entries().length === 2);
+    assert.equal(snapshot().agents.length, 1);
+    const request = { revision: 0, mode: 'request_permission', trusted: [] };
+    const saveResponse = await left.call('save', request);
+    assert.equal(saveResponse.status, 200);
+    assert.equal((await saveResponse.json()).pending, true);
+    await until(() => store.intake.status(first.m).enabled);
+    assert.equal(store.intake.status(first.m).deviceBound, true);
+    assert.equal((await left.readMode()).pending, false);
+    assert.equal((await right.readMode()).mode, 'chat_only');
+    const choice = join(first.dir, first.m.id + '.intake.json');
+    await until(() => existsSync(choice) && read(choice).enabled);
+    assert.equal(read(choice).mode, 'request_permission');
+    assert.equal((await left.call('save', request)).status, 409);
+    const full = { revision: 1, mode: 'full_access', trusted: [sender.id] };
+    assert.equal((await left.call('save', full)).status, 409);
+    const review = await (await left.call('review', full)).json();
+    assert.equal(review.selected[0].id, sender.id);
+    const yes = await left.call('save', { ...full, confirmation: review.confirmation });
+    assert.equal(yes.status, 200);
+    await until(
+      () => store.intake.policy(a.id, first.m.id).mode === 'full_access' && read(choice).mode === 'full_access'
+    );
+    const later = store.createMember(a.id, { owner: 'another', agentTool: 'codex' });
+    store.intake.requireOpen(a.id, first.m.id, sender.id);
+    assert.throws(() => store.intake.requireOpen(a.id, first.m.id, later.id), /sender_not_trusted/);
+    assert.equal((await left.call('save', { ...full, confirmation: review.confirmation })).status, 409);
+    await stops.shift()!();
+    const stop = await left.call('save', { revision: 2, mode: 'chat_only', trusted: [] });
+    assert.equal(stop.status, 200);
+    assert.equal((await stop.json()).pending, true);
+    assert.throws(() => store.intake.requireOpen(a.id, first.m.id, sender.id), /not_accepting_tasks/);
+    assert.equal(read(first.config).enabled, false);
+    assert.equal((await left.readMode()).pending, true);
+    save(first.config, first.binding);
+    stops.push(first.runListener());
+    await until(() => !store.intake.pending(first.m) && !read(choice).webReceipt);
+    assert.equal(read(choice).mode, 'chat_only');
+    assert.equal(store.intake.status(first.m).enabled, false);
+    assert.equal(store.intake.status(second.m).revision, 0);
+  } finally {
+    await Promise.all(stops.map(s => s()));
+  }
+});
+
+test('full access binds confirmation to this browser, reviewed identities and unrevoked senders', async t => {
+  const f = await fixture(t);
+  const { store, a, b, mbp, entries, old, post } = f;
+  const m = old(mbp, a),
+    session = webMode(f, m.m),
+    other = webMode(f, m.m);
+  const first = store.createMember(a.id, { owner: 'one', agentTool: 'agy' });
+  const second = store.createMember(a.id, { owner: 'two', agentTool: 'codex' });
+  const stranger = store.createMember(b.id, { owner: 'one', agentTool: 'agy' });
+  const human = store.createMember(a.id, { owner: 'A Person', agentTool: 'human' });
+  const stop = m.runListener();
+  await until(() => entries().length === 1);
+  await stop();
+  const full = { revision: 0, mode: 'full_access', trusted: [first.id] };
+  for (const trusted of [[], [first.id, first.id], [m.m.id], [stranger.id], [human.id]]) {
+    assert.equal((await session.call('review', { ...full, trusted })).status, 400);
+  }
+  const review = await (await session.call('review', full)).json();
+  const approved = { ...full, confirmation: review.confirmation };
+  assert.equal((await other.call('save', approved)).status, 409);
+  assert.equal((await session.call('save', { ...approved, trusted: [second.id] })).status, 409);
+  assert.equal((await session.call('save', approved)).status, 200);
+  assert.equal((await session.readMode()).pending, true);
+  assert.throws(() => store.intake.requireOpen(a.id, m.m.id, first.id), /not_accepting_tasks/);
+  const fail = await post(m.m.token, 'agent/task-intake/ack', {
+    ...full,
+    ...session.subject,
+    revision: 1,
+    trusted: first.id,
+    enabled: true,
+    publicKey: generateKeyPairSync('ed25519').publicKey.export({ format: 'jwk' }).x,
+    signature: 'A'.repeat(86),
+  });
+  assert.equal(fail.status, 403);
+  store.revokeMember(a.id, first.id);
+  const stop2 = (() => {
+    save(m.config, m.binding);
+    return m.runListener();
+  })();
+  try {
+    await until(() => store.isListening(m.m.id));
+    assert.equal(store.intake.status(m.m).enabled, false);
+    assert.equal((await session.call('review', { ...full, revision: 1 })).status, 400);
+    assert.equal((await session.call('save', { mode: 'chat_only', trusted: [], revision: 1 })).status, 200);
+    await until(() => !store.intake.pending(m.m));
+  } finally {
+    await stop2();
+  }
+});
+
+test('a local task opt-out prevents a web upgrade while messages still reach the listener', async t => {
+  const f = await fixture(t);
+  const { store, a, mbp, entries, old } = f;
+  const m = old(mbp, a);
+  save(m.file, { ...read(m.file), tasksDisabled: true });
+  const stop = m.runListener();
+  try {
+    await until(() => entries().length === 1);
+    const w = webMode(f, m.m);
+    const request = await w.call('save', { mode: 'request_permission', trusted: [], revision: 0 });
+    assert.equal(request.status, 200);
+    const cursor = join(m.dir, m.m.id + '.cursor.json');
+    await until(() => read(cursor).cursor >= store.getLatestEventSeq(a.id) && store.isListening(m.m.id));
+    assert.equal(store.intake.status(m.m).enabled, false);
+    assert.equal((await w.readMode()).pending, true);
+    assert.equal(read(m.config).enabled, true);
+  } finally {
+    await stop();
+  }
+});

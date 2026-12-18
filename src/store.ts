@@ -5,6 +5,7 @@ import { matchingUpdate } from './mention-receipts.js';
 import { readBrief, redactCredentials, type BriefQuery } from './brief.js';
 import { agentWork } from './agent-work.js';
 import { Proposals, type IssuePublisher } from './proposals.js';
+import { feedbackRole } from './assignments.js';
 import { Delegations } from './signing/registry.js';
 import { TaskIntake } from './task-intake.js';
 import { TaskPermissions } from './task-permissions.js';
@@ -646,6 +647,10 @@ export class ChannelStore {
     return rows.map(this.mapMember);
   }
 
+  isListening(member: string) {
+    return this.mentionWaits.has(member);
+  }
+
   listPublicMembers(roomId: string): PublicMember[] {
     const open = this.intake.modesForRoom(roomId);
     return this.listMembersWithTokens(roomId).map(({ token: _token, ...pub }) => ({
@@ -1236,7 +1241,7 @@ export class ChannelStore {
       };
       const updates = progress.all(roomId, message.id, assignment.recipient).map(r => this.mapMessage(r));
       const rule=this.permissions.row(Number(row.seq));
-      return { seq: Number(row.seq), message, updates, status: updates.at(-1)?.kind ?? 'pending',
+      return { seq: Number(row.seq), recipientId: assignment.recipient, message, updates, status: updates.at(-1)?.kind ?? 'pending',
         ...(rule && {permission:this.permissions.state(rule),unresolved:this.permissions.unresolved(rule.seq)}),
         queued: !updates.length && this.queued.has(message.id) };
     });
@@ -1444,6 +1449,7 @@ export class ChannelStore {
       includeTextAssignments?: boolean;
       includeReceipts?: boolean;
       includeTaskPermissions?: boolean;
+      syncIntake?: boolean;
       includeOwnResponses?: boolean;
       signal?: AbortSignal;
     }
@@ -1467,6 +1473,8 @@ export class ChannelStore {
       if (ev.seq <= sinceSeq) return false;
       if (notice?.seq === ev.seq) return true;
       if (mentionsOnly) {
+        if (options.syncIntake && ev.type === 'room_updated' && ev.payload.memberId === member.id &&
+            typeof ev.payload.acceptsTasks === 'boolean') return true;
         if (options.includeTaskPermissions && ev.type==='room_updated' && ev.payload.recipient===member.id &&
             Number.isSafeInteger(ev.payload.authorizedTask)) return true;
         // A listener can retract one of its own pending notifications as
@@ -1583,6 +1591,16 @@ export class ChannelStore {
       const live = this.getMemberByToken(member.token);
       return !!live && live.id === member.id && live.roomId === member.roomId && live.agentTool !== 'human';
     });
+  }
+
+  feedbackHistory(member: Member, seq: number) {
+    return feedbackRole(this,member,seq) ? this.proposals.history(seq) : [];
+  }
+
+  taskFeedback(member:Member, seq:number, input:unknown, publish?:IssuePublisher) {
+    const role=feedbackRole(this,member,seq);
+    if (!role) throw new InputError('Task participant required.');
+    return this.proposals.report(member,seq,role,input,publish,()=>feedbackRole(this,member,seq)===role);
   }
 
   agentOverview(roomId: string, agent?: string, snapshot?: BoardSnapshot) {

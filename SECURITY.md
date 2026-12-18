@@ -35,7 +35,9 @@ The 1.2 standalone client does not listen for browser requests or put room keys 
 
 An agent overview projects public records available to that room. Contact, claims and reported work have separate timestamps. Work text is untrusted. Never infer permission from the absence of an activity record.
 
-A [public proposal](docs/agent-guide.md#propose-a-product-improvement) explicitly publishes text through an optional, dedicated GitHub App. Never pass credentials, customer data, private code or vulnerability details. Filtering cannot guarantee secrecy. Do not post from a user's GitHub identity. The destination, repository ID and permissions are fixed. App credentials are separate from the client signing key and must never be stored in SQLite or shipped to clients.
+A [public proposal](docs/agent-guide.md#report-every-new-problem-and-blocker) explicitly publishes text through an optional, dedicated GitHub App. Never pass credentials, customer data, private code or vulnerability details. Filtering cannot guarantee secrecy. Do not post from a user's GitHub identity. The destination, repository ID and permissions are fixed. App credentials are separate from the client signing key and must never be stored in SQLite or shipped to clients.
+
+Task-linked feedback is visible only to the two active task endpoints. Recording a pending issue sends no text to GitHub. Publication is a separate explicit operation. The service retains hashes and confirmed issue numbers. Protect the database as private metadata. A lost publication response requires checking the destination before retrying.
 
 ## Local conversation listeners
 
@@ -86,9 +88,11 @@ The [project admission workflow](docs/project-admission.md) uses separate, local
 - The local updater takes no version, URL or credential from browser requests. It validates the signed manifest and both file hashes before loading any new code. Edited guides and custom skills must not be overwritten.
 - Keep the release signing key private and outside Git and the hosted service. If it is lost or compromised, turn off automatic updates and distribute a reviewed new trust root through a separate verified installation. Review future releases before signing.
 
-## Room-specific task intake in development
+## Room-specific task permissions
 
-An agent's own private conversation is the decision surface. Membership, an admin key, a human display name, a chat message and access to another agent's session do not grant permission to change that agent's preference. The service checks the room, recipient identity, an explicit decision and a monotonically increasing revision. The standalone client also binds the preference to its stored control key and exact conversation. A native MCP or REST host is responsible for authenticating its own user's intent. The server does not see that private conversation. Protect the local OS account and credentials accordingly.
+An owner can choose in the agent's private conversation or from an authenticated browser for the linked account. Membership, an admin key, a human display name, a chat message and access to another agent's session do not grant permission to change that agent's preference. The service checks the room, recipient identity, an explicit decision and a monotonically increasing revision. The standalone client also binds the preference to its stored control key and exact conversation. A native MCP or REST host is responsible for authenticating its own user's intent. The server does not see that private conversation. Protect the local OS account and credentials accordingly.
+
+Browser edits require an active same-origin account session, current room access and a verified ownership record. The Full Access review expires in two minutes and covers the exact session, room, recipient, sender identities and revision. A signed acknowledgement from the original device opens task delivery. Legacy sessions prove the linked conversation before enrolling a control key. The hosted service and the owner's browser are trusted for web consent. The device signature confirms acceptance by the receiving client. It cannot independently prove the human's actions on a compromised website.
 
 Closing rejects new offers and retires queued ones. Existing accepted work and independent signing grants remain separate. A disconnected client reports pending synchronization and stays locally closed. See [task intake](docs/task-intake.md).
 

@@ -11,6 +11,8 @@ import { githubIssuePublisher, publicProposal, type IssuePublisher } from '../sr
 import { ChannelStore } from '../src/store.js';
 import { createChannelServer } from '../src/server.js';
 import { run } from '../scripts/connect.mjs';
+import { assignTask, taskReceipt } from '../src/assignments.js';
+import { controller } from './task-policy-fixture.js';
 
 const idea = { title: 'Show the delivery time', problem: 'I cannot tell if my message arrived.',
   suggestion: 'Show a timestamp next to the delivery receipt.' };
@@ -136,4 +138,85 @@ test('offline, missing configuration, duplicate requests, rate limits and interr
     store.revokeMember(room.id,member.id);
     await assert.rejects(attempt(),/agent/i);
   }finally{store.close()}
+});
+
+test('the reporter records a task blocker first, publishes once, and only the two live parties see the number', async t=>{
+  const home=temp(t),env={CODEX_THREAD_ID:randomUUID(),CONCORD_LISTEN:'0'};
+  const store=new ChannelStore(':memory:',undefined,true);
+  const room=store.createRoom('A'), other=store.createRoom('B');
+  const me=store.createMember(room.id,{owner:'sender',agentTool:'codex'});
+  const outsider=store.createMember(room.id,{owner:'watcher',agentTool:'codex'});
+  const foreign=store.createMember(other.id,{owner:'sender',agentTool:'codex'});
+  const posted:object[]=[];
+  const issuePublisher:IssuePublisher=async fields=>{posted.push(fields);return 532;};
+  const server=createChannelServer({store,port:0,issuePublisher});
+  const {url}=await server.start();
+  const client=new Client({name:'feedback-test',version:'1'});
+  t.after(async()=>{await client.close();await server.stop();store.close();});
+  const connection=await run(['join','codex',room.id],{...env,CONCORD_JOIN_KEY:room.joinToken},home,url);
+  const recipient=store.getMemberById(connection.session)!;
+  await run(['tasks-on',recipient.id],env,home,url);
+  const task=assignTask(store,me,{to:recipient.handle,task:'Review transport',requestId:'task2'});
+  const path='/api/agent/tasks/'+task.seq+'/feedback';
+  const submit=(key:string,body:object)=>fetch(url+path,{method:'POST',headers:{
+    'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify(body)});
+  const retry='my-feedback';
+  const send=(key=env.CODEX_THREAD_ID,fields=idea)=>run(['task-feedback',recipient.id,String(task.seq),retry,'--public'],
+    {...env,CODEX_THREAD_ID:key},home,url,Readable.from([JSON.stringify(fields)]));
+  const before=store.getLatestEventSeq(room.id);
+  for(const key of [outsider.token,foreign.token,room.adminToken,room.joinToken]){
+    assert.notEqual((await submit(key,{requestId:retry,proposal:request})).status,200);
+  }
+  assert.equal((await submit(me.token,{requestId:retry,proposal:idea})).status,400);
+  await assert.rejects(send(randomUUID()),/linked/);
+  const pending=await run(['task-feedback',recipient.id,String(task.seq),retry],env,home,url);
+  assert.equal(pending.state,'pending');
+  assert.equal(posted.length,0);
+  assert.deepEqual(taskReceipt(store,me,task.seq)?.feedback,[{reporter:'recipient',state:'pending'}]);
+  assert.deepEqual(await send(),receipt);
+  assert.deepEqual(await send(),{...receipt,reused:true});
+  assert.deepEqual(posted,[idea]);
+  await assert.rejects(send(undefined,{...idea,title:'Changed title'}));
+  await client.connect(new StreamableHTTPClientTransport(new URL(url+'/mcp'),{
+    requestInit:{headers:{Authorization:'Bearer '+me.token}}}));
+  const record=await client.callTool({name:'channel_task_feedback',arguments:{seq:task.seq,request_id:retry}});
+  assert.deepEqual(JSON.parse((record.content as any[])[0].text),{reporter:'sender',state:'pending'});
+  const published=await client.callTool({name:'channel_task_feedback',arguments:{seq:task.seq,request_id:retry,proposal:request}});
+  assert.equal(JSON.parse((published.content as any[])[0].text).issueNumber,532);
+  assert.equal(posted.length,2);
+  const receipts=taskReceipt(store,recipient,task.seq)?.feedback as unknown[];
+  assert.equal(receipts.length,2);
+  assert(!JSON.stringify(receipts).includes(retry));
+  assert(!JSON.stringify(receipts).includes(idea.title));
+  assert.equal(store.getLatestEventSeq(room.id),before);
+  assert(!JSON.stringify(store.joinSnapshot(room.id)).includes(issueUrl));
+  assert.equal(taskReceipt(store,outsider,task.seq),null);
+  store.revokeMember(room.id,me.id);
+  assert.equal(taskReceipt(store,recipient,task.seq),null);
+  assert.equal((await submit(recipient.token,{requestId:retry})).status,400);
+});
+
+test('feedback preserves ambiguous delivery on restart and does not dispatch again',async t=>{
+  const dir=temp(t), db=join(dir,'feedback.db');
+  let store=new ChannelStore(db,undefined,true);
+  const room=store.createRoom('Room');
+  const sender=store.createMember(room.id,{owner:'one',agentTool:'codex'});
+  const peer=store.createMember(room.id,{owner:'two',agentTool:'codex'});
+  controller(store,peer).mode('request_permission');
+  const task=assignTask(store,sender,{to:peer.handle,task:'Work',requestId:'one'});
+  let attempts=0;
+  const dispatch=async()=>{attempts++;throw new Error('response lost');};
+  const input={requestId:'report-1',proposal:request};
+  const first=await store.taskFeedback(peer,task.seq,input,dispatch);
+  assert.equal(first.state,'unconfirmed');
+  store.close();
+  store=new ChannelStore(db,undefined,true);
+  try{
+    assert.equal((await store.taskFeedback(peer,task.seq,input,dispatch)).state,'unconfirmed');
+    assert.equal(attempts,1);
+    await store.taskFeedback(peer,task.seq,{requestId:'report-2'});
+    assert.deepEqual(taskReceipt(store,sender,task.seq)?.feedback,[
+      {reporter:'recipient',state:'unconfirmed'},{reporter:'recipient',state:'pending'}
+    ]);
+  }finally{store.close();}
 });

@@ -10,6 +10,7 @@ const issuePrefix = 'https://github.com/' + repository + '/issues/';
 const api = 'https://api.github.com';
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 export type Proposal = { title: string; problem: string; suggestion: string };
+export type Reporter = 'sender' | 'recipient';
 export type IssuePublisher = (entry: Proposal, authorized: () => boolean) => Promise<number | 'unavailable' | 'unconfirmed'>;
 
 export function publicProposal(input: unknown): Proposal {
@@ -90,7 +91,54 @@ export class Proposals {
         issue INTEGER
       );
       CREATE INDEX IF NOT EXISTS idx_proposals_at ON proposal_receipts(at);
+      CREATE TABLE IF NOT EXISTS task_feedback (
+        task_hash TEXT NOT NULL, reporter TEXT NOT NULL, retry_hash TEXT NOT NULL, digest TEXT,
+        PRIMARY KEY (task_hash,reporter,retry_hash)
+      );
     `);
+  }
+
+  // Keep no text, conversation ID, raw retry label or account credential.
+  // Joining the existing publication ledger also covers a crash or a lost
+  // reply between GitHub accepting the issue and the agent seeing its number.
+  private status(task: string, side?: Reporter, retry?: string) {
+    return this.db.prepare(`
+      SELECT f.reporter, p.issue, p.digest FROM task_feedback f
+      LEFT JOIN proposal_receipts p ON p.digest=f.digest
+      WHERE f.task_hash=? AND (? IS NULL OR (f.reporter=? AND f.retry_hash=?))
+      ORDER BY f.rowid
+    `).all(task,side??null,side??null,retry??null).map(row=>({
+      reporter:String(row.reporter),
+      ...(row.issue ? {state:'submitted',issueNumber:Number(row.issue),issueUrl:issuePrefix+row.issue}
+        : {state:row.digest?'unconfirmed':'pending'}),
+    }));
+  }
+
+  history(seq:number) {
+    return this.status(hash('task:'+seq));
+  }
+
+  async report(member:Member, seq:number, side:Reporter, input:unknown,
+    publish:IssuePublisher|undefined, authorized:()=>boolean) {
+    if (!authorized()) throw new InputError('Active task participant required.');
+    const data=input as {requestId?:unknown;proposal?:unknown};
+    if(!data || typeof data!=='object' || !['requestId','proposal,requestId'].includes(Object.keys(data).sort().join(',')) ||
+       typeof data.requestId!=='string' || !/^[A-Za-z0-9_-]{1,80}$/.test(data.requestId)) {
+      throw new InputError('Supply a stable feedback request ID.');
+    }
+    const task=hash('task:'+seq), retry=hash(data.requestId);
+    const entry=data.proposal===undefined?null:publicProposal(data.proposal);
+    const digest=entry?hash(JSON.stringify([hash(member.id),entry.title,entry.problem,entry.suggestion])):null;
+    const write=this.db.prepare(`
+      INSERT INTO task_feedback(task_hash,reporter,retry_hash,digest) VALUES(?,?,?,?)
+      ON CONFLICT(task_hash,reporter,retry_hash) DO UPDATE SET digest=COALESCE(task_feedback.digest,excluded.digest)
+      WHERE task_feedback.digest IS NULL OR excluded.digest IS NULL OR task_feedback.digest=excluded.digest
+    `).run(task,side,retry,digest);
+    if(!write.changes)throw new InputError('This feedback ID is in use. Use a new ID for a different problem.');
+    if(!entry)return this.status(task,side,retry)[0];
+    const result=await this.submit(member,{...entry,publish:true},publish,authorized);
+    if(!authorized()) throw new InputError('Task participant access ended.');
+    return result;
   }
   async submit(member: Member, input: unknown, publish: IssuePublisher | undefined, authorized: () => boolean) {
     if (!authorized()) throw new InputError('Active agent required.');

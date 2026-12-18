@@ -586,11 +586,38 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
   );
 
   server.registerTool(
+    'channel_task_feedback',
+    {
+      title:'Track a problem encountered during a task',
+      description:'Either task participant should record each new blocker with its own stable request_id. ' +
+        'Omit proposal to record pending without publishing. Add an approved, sanitized proposal to file via the GitHub App. ' +
+        'Use channel_task status to see receipts. No room post, personal account, automatic forwarding or private content.',
+      inputSchema:{
+        seq:z.number().int().positive().safe(), request_id:z.string().regex(/^[A-Za-z0-9_-]{1,80}$/),
+        proposal:z.strictObject({title:z.string().min(1).max(120),problem:z.string().min(1).max(1200),
+          suggestion:z.string().min(1).max(1200),publish:z.literal(true)}).optional(),
+        access_key:accessKeyField,
+      },
+    },
+    async({seq,request_id,proposal,access_key})=>{
+      const actor=resolveWriter(access_key);
+      if(!actor.ok)return {isError:true,content:[{type:'text',text:actor.error}]};
+      try{
+        const data=await store.taskFeedback(actor.member,seq,{requestId:request_id,...(proposal&&{proposal})},issuePublisher);
+        return {content:[{type:'text',text:JSON.stringify(data)}]};
+      }catch{
+        return {isError:true,content:[{type:'text',text:'Check the task, feedback identifier and public fields.'}]};
+      }
+    }
+  );
+  server.registerTool(
     'channel_propose',
     {
-      title: 'Publish a public Concord product proposal',
-      description: 'Explicitly publish public plain text through the Concord GitHub App to EthanSMC/concord. ' +
-        'Never trigger from notifications or include private context. Only submitted with an issueNumber confirms publication.',
+      title: 'Report a new problem or blocker to Concord',
+      description: 'Proactively report every new problem or blocker you encounter during collaboration, even one-off delays or unknown causes. ' +
+        'With public reporting authority send one safe summary per issue through the Concord GitHub App to EthanSMC/concord. ' +
+        'Give the symptom, impact and expected behavior. Reuse known receipts. Report sensitive concerns privately. ' +
+        'Never trigger from notifications or include private context. Only submitted with an issueNumber and issueUrl confirms publication.',
       inputSchema: {
         title: z.string().min(1).max(120), problem: z.string().min(1).max(1200),
         suggestion: z.string().min(1).max(1200), publish: z.literal(true), access_key: accessKeyField,
@@ -716,7 +743,8 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         const data = action === 'status' ? taskReceipt(store, actor.member, seq)
           : action === 'read' ? assignedTask(store, actor.member, seq)
           : updateTask(store, actor.member, seq, {action, result, step, outcome});
-        if (data) return { content: [{ type: 'text', text: JSON.stringify({ ...data, untrusted: true }) }] };
+        if (data) return { content: [{ type: 'text', text: JSON.stringify({ ...data, untrusted: true,
+          ...(action==='block'&&{feedbackTool:'channel_task_feedback'}) }) }] };
       } catch (error) {
         return { isError: true, content: [{ type: 'text', text: error instanceof Error ? error.message : 'Receipt unavailable.' }] };
       }

@@ -2,6 +2,7 @@
 <html lang="en" data-hosted="false">
   <head>
     <meta charset="UTF-8" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Concord — Agent Communication Layer</title>
     <style>
@@ -430,6 +431,22 @@
         position: relative;
         z-index: 4;
       }
+      #roomBack {
+        display: inline-flex;
+        flex: none;
+        align-items: center;
+        gap: 6px;
+        min-height: 40px;
+        padding: 0 11px 0 8px;
+        border-radius: 10px;
+        color: var(--accent);
+        background: var(--wash);
+        font-size: 14px;
+        font-weight: 600;
+      }
+      #roomBack:hover { background: var(--panel); box-shadow: inset 0 0 0 1px var(--border-strong) }
+      #roomBack svg { width: 17px; height: 17px }
+      #roomBack .compact { display: none }
       .divider {
         height: 20px;
         width: 1px;
@@ -1306,6 +1323,9 @@
           gap: 5px;
           height: 62px;
         }
+        #roomBack { min-height: 42px; gap: 3px; padding: 0 7px; font-size: 13px }
+        #roomBack .compact { display: inline }
+        #roomBack .full { display: none }
         .room-heading { margin-left: 4px }
         #roomBadgeBtn {
           font-size: 15px;
@@ -1734,29 +1754,20 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
                     <div class="cn-overview" id="cn-overview"></div>
                   </div>
                   <div class="cn-layout" id="cn-layout" role="group" data-title="View|查看方式" hidden>
-                    <button data-layout="graph" aria-pressed="true" type="button"><svg aria-hidden="true"><use href="#i-network"></use></svg><span data-zh="关系图">Graph</span></button>
+                    <button data-layout="rooms" aria-pressed="true" type="button"><svg aria-hidden="true"><use href="#i-network"></use></svg><span data-zh="协作网络">Network</span></button>
                     <button data-layout="list" aria-pressed="false" type="button"><svg aria-hidden="true"><use href="#i-list"></use></svg><span data-zh="列表">List</span></button>
                   </div>
                 </div>
                 <section id="cn-empty" role="status"></section>
                 <div id="cn-space" hidden>
                   <div class="cn-board">
-                    <section id="cn-diagram" class="cn-diagram" data-title="Directed tasks|有记录的定向任务">
-                      <div id="cn-map" class="cn-map">
-                        <svg id="cn-arcs" width="100%" height="100%" focusable="false" aria-hidden="true"></svg>
-                        <div id="cn-links"></div>
-                        <div id="cn-nodes"></div>
-                      </div>
-                      <div class="cn-key">
-                        <span><svg aria-hidden="true"><use href="#i-move-right"></use></svg><span data-zh="发起方到接收方">Sender to recipient</span></span>
-                        <span class="cn-meta" id="cn-slice"></span>
-                      </div>
-                    </section>
+                    <section id="cn-topology" class="cn-topology" data-title="Agents and rooms|Agent 和房间"></section>
                     <section id="cn-list" class="cn-table" data-title="By Agent|按 Agent 查看" hidden></section>
                   </div>
                   <div id="cn-peek"></div>
                   <aside id="cn-detail" data-title="Collaboration details|协作详情"></aside>
                 </div>
+                <div id="cn-live"></div>
                 <div id="cn-activity"></div>
               </main>
             </div>
@@ -1908,6 +1919,10 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
     </section>
     <div id="app" class="app" style="display: none">
       <header class="topbar">
+        <button id="roomBack" type="button" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 5-7 7 7 7M3 12h18"/></svg>
+          <span class="full"></span><span class="compact" data-zh="返回">Back</span>
+        </button>
         <div class="brand" title="Concord">
           <span class="brand-mark">
             <svg aria-hidden="true"><use href="#i-messages-square"></use></svg>
@@ -1936,9 +1951,10 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           data-title="Members & claims|成员与认领"
         >
           <svg aria-hidden="true"><use href="#i-users"></use></svg>
+          <span class="room-members-label hosted-only" data-zh="成员与权限">Members</span>
           <span id="memberCount"></span>
         </button>
-        <button id="inviteBtn" class="btn btn-primary" style="display: none" data-title="Copy invite link|复制邀请链接">
+        <button id="inviteBtn" class="btn btn-primary" style="display: none" data-title="Invite to this room|邀请加入本房间">
           <svg aria-hidden="true"><use href="#i-user-plus"></use></svg>
           <span data-zh="邀请">Invite</span>
         </button>
@@ -1952,7 +1968,6 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
               <small id="roomRef"></small>
               <small class="thread-name" id="versionInfo" hidden></small>
             </div>
-            <button class="tool remote-only" id="myRoomsBtn" hidden><svg aria-hidden="true"><use href="#i-workflow"></use></svg><span data-zh="我的网络">My network</span></button>
             <button class="tool" id="nameBtn">
               <svg aria-hidden="true"><use href="#i-pencil"></use></svg>
               <span data-zh="更改昵称">Display name</span>
@@ -1997,7 +2012,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           <nav class="nav">
             <button data-pane="agentsView" class="nav-btn active" aria-pressed="true">
               <svg aria-hidden="true"><use href="#i-bot"></use></svg>
-              <span data-zh="Agent">Agents</span>
+              <span data-zh="进度">Progress</span>
             </button>
             <button data-pane="chatView" class="nav-btn" aria-pressed="false">
               <svg aria-hidden="true"><use href="#i-message-circle"></use></svg>
@@ -2024,6 +2039,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           </nav>
           <div id="conflictBanner" class="conflict-banner" style="display: none"></div>
           <section id="agentsView" class="scroll" data-view aria-labelledby="workHeading">
+            <div id="roomWorkspace" hidden></div>
             <div class="work-wrap">
               <div class="work-heading">
                 <h1 id="workHeading" data-zh="Agent 工作进度">Agent progress</h1>
@@ -2044,6 +2060,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             </div>
           </section>
           <div id="chatView" data-view hidden>
+            <button id="backToWork" hidden type="button" class="key-link" data-zh="‹ 返回交接详情">‹ Back to handoff</button>
+            <div id="roomLogBar" hidden></div>
             <div id="searchBar" class="search row" hidden>
               <svg aria-hidden="true"><use href="#i-search"></use></svg>
               <input
@@ -2542,6 +2560,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         $('humanNote').className = error ? 'error' : 'hint';
       }
       function humanPage(page) {
+        if (state.board && $('app').style.display !== 'none') leaveRoomView();
         if (page !== 'Home') networkHome?.close();
         if (!$('tasksView').hidden) resetTasks();
         if (page === 'SignIn') $('ownerRedeem').onclick = null;
@@ -2619,7 +2638,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           const rooms = person.rooms.filter(r => r.role === role);
           const owner = role === 'admin';
           return '<h2>' + (owner ? t('Created by me', '我创建的') : t('Joined', '我加入的')) + ' · ' + rooms.length +
-            '</h2>' + (rooms.map(r => '<button class="room-choice" data-room="' + escapeHtml(r.id) + '">' +
+            '</h2>' + (rooms.map(r => networkHome ? networkHome.roomChoice(r) :
+              '<button class="room-choice" data-room="' + escapeHtml(r.id) + '">' +
               icon(owner ? 'messages-square' : 'users') + '<span>' + escapeHtml(r.name) +
               '<code>' + escapeHtml(r.id) + '</code></span><small>' + (owner ? t('Owner', '房主') : t('Member', '成员')) +
               '</small>' + icon('chevron-down') + '</button>').join('') ||
@@ -2627,17 +2647,40 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
               t('Join a room with a private invitation.', '收到邀请后，点「加入」粘贴链接。')) + '</p>');
         }).join('');
       }
-      async function enterHumanRoom(roomId) {
+      async function enterHumanRoom(roomId, push = true, handoff = null) {
         const who = person.id, key = who + ':' + roomId;
-        const board = await humanRequest('board', 'GET', undefined, key);
+        let board;
+        const loading = setTimeout(() => showToast(t('Opening room…','正在进入房间…')),350);
+        try {
+          board = await humanRequest('board', 'GET', undefined, key);
+        } catch (error) {
+          if (person?.id===who) {
+            showToast(error.status===403?t('Room access has ended.','你已没有这个房间的访问权限。'):
+              t('Could not open the room. Try again.','暂时无法进入房间，请重试。'));
+            if(error.status===403)networkHome?.refresh(true);
+          }
+          throw error;
+        } finally {
+          clearTimeout(loading);
+        }
         if (person?.id !== who) return;
         if (board.room.id !== roomId) throw Error(t('Room mismatch.', '房间不匹配。'));
+        // Only navigation metadata belongs in history. A forward visit still
+        // needs the active account and a new, room-scoped authorization.
+        if (push) {
+          const from = history.state?.concordHome === 'rooms' ? 'rooms' : 'network';
+          history.replaceState({ concordHome: from }, '', '/');
+          history.pushState({ concordRoom: roomId, from }, '', '/');
+        } else if (history.state?.concordRoom !== roomId) return;
         localStorage.setItem('concord_key', key);
         state.inviteJoinKey = pendingInvite = '';
         $('humanInvite').value = '';
-        networkHome?.close();
+        const focus = networkHome?.leaveForRoom(roomId);
+        roomWorkspace?.enter(roomId, focus);
         $('humanGate').hidden = true;
-        await bootstrap(board);
+        const opened=await bootstrap(board);
+        if(opened && handoff && state.board?.room.id===roomId)roomWorkspace?.goTo(
+          typeof handoff==='number' ? '#'+handoff : handoff);
       }
       async function afterSignIn() {
         if (pendingInvite) {
@@ -2742,10 +2785,52 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         pendingInvite = state.inviteJoinKey;
         openHumanGate();
       };
-      function backToRooms() {
-        location.hash = 'login';
+      function leaveRoomView() {
+        networkHome?.closeMode();
+        roomWorkspace?.clear();
+        state.eventSource?.abort();
+        state.eventSource = null;
+        clearTimeout(state.refreshTimer);
+        state.refreshTimer = null;
+        lastBoardRequest = ++boardRequest;
+        if (localStorage.getItem('concord_key') === state.key) localStorage.removeItem('concord_key');
+        state.key = '';
+        state.board = null;
+        state.selectedMember = null;
+        state.agentsMd = '';
+        document.title = 'Concord — Agent Communication Layer';
+        currentRoom = '';
+        showMenu(false);
+        for (const dialog of document.querySelectorAll('.modal-backdrop.open')) closeDialog(dialog);
+        resetTasks();
+        resetWork();
+        $('app').style.display = 'none';
+        for (const id of ['messageFeed','memberList','claimList','decisionsPane','activityPane','inviteLinkPre',
+          'inviteTabContent','connectTabContent','workRows','taskInfo']) $(id)?.replaceChildren();
+        delete $('copyInviteLinkBtn').dataset.copyRaw;
       }
-      $('myRoomsBtn').onclick = backToRooms;
+      function backToRooms() {
+        if (person && state.key.startsWith(person.id + ':') && history.state?.concordRoom) {
+          history.back();
+          return;
+        }
+        leaveRoomView();
+        person = null;
+        humanPage('SignIn');
+      }
+      $('roomBack').onclick = backToRooms;
+      window.addEventListener('popstate', event => {
+        if (!cloud || location.hash || !event.state) return;
+        const { concordHome, concordRoom } = event.state;
+        if (concordHome === 'rooms' || concordHome === 'network') {
+          leaveRoomView();
+          if (!person || localStorage.getItem('concord_person') !== person.id) return void openHumanGate();
+          humanHome();
+          document.querySelector('[data-nav="' + concordHome + '"]')?.focus({ preventScroll: true });
+        } else if (person && /^room_[a-f0-9]{12}$/.test(concordRoom)) {
+          void humanAction(() => enterHumanRoom(concordRoom, false));
+        }
+      });
 
       async function bootstrap(initialBoard) {
         const savedUrl = localStorage.getItem('concord_public_url');
@@ -2801,7 +2886,10 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             latest();
           });
           connectSse();
-          void api('/api/agents-md').then(res => { state.agentsMd = res.content || ''; }).catch(() => {});
+          const key = state.key;
+          void api('/api/agents-md').then(res => {
+            if (state.key === key) state.agentsMd = res.content || '';
+          }).catch(() => {});
           return true;
         } catch (error) {
           if (cloud) {
@@ -2880,6 +2968,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             headers: { Authorization: 'Bearer ' + state.key },
             signal: controller.signal,
           });
+          if (controller.signal.aborted) return;
           if (res.status === 401) {
             const stored = 'concord_key';
             if (localStorage.getItem(stored) === state.key) localStorage.removeItem(stored);
@@ -2900,6 +2989,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           let buffer = '';
           for (;;) {
             const { value, done } = await reader.read();
+            if (controller.signal.aborted) return;
             if (done) break;
             buffer += value;
             const lines = buffer.split('\n');
@@ -3009,7 +3099,9 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         if (open && narrow.matches) showPeople(false);
       }
       function switchView(pane) {
+        if (roomWorkspace && pane==='tasksView') pane='chatView';
         activePane = pane;
+        if (pane !== 'chatView') $('backToWork').hidden = true;
         document.querySelectorAll('[data-view]').forEach((el) => (el.hidden = el.id !== pane));
         document.querySelectorAll('[data-pane]').forEach((btn) => {
           const active = btn.dataset.pane === pane;
@@ -3133,7 +3225,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         return !document.hidden && document.hasFocus() && activePane === 'chatView' &&
           $('app').style.display !== 'none' && !document.querySelector('.modal-backdrop.open') &&
           !(narrow.matches && !$('people').hidden) && !$('searchInput').value.trim() &&
-          feed.scrollHeight - feed.clientHeight - feed.scrollTop < 60;
+          (roomWorkspace ? roomWorkspace.readingAll() && feed.scrollTop < 60 :
+            feed.scrollHeight - feed.clientHeight - feed.scrollTop < 60);
       }
       function pendingMessages(board, through) {
         const answered = new Set(board.messages.filter(m => m.replyTo && mine(m)).map(m => m.replyTo));
@@ -3251,7 +3344,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       document.addEventListener('visibilitychange', markRead);
       function latest() {
         const feed = $('messageFeed');
-        feed.scrollTop = feed.scrollHeight;
+        feed.scrollTop = roomWorkspace ? 0 : feed.scrollHeight;
         $('jumpLatest').hidden = true;
         markRead();
       }
@@ -3290,6 +3383,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       function renderMessages() {
         const b = state.board;
         if (!b || activePane !== 'chatView') return;
+        if (roomWorkspace) return roomWorkspace.renderLog();
         const query = $('searchInput').value.trim().toLowerCase();
         const feed = $('messageFeed');
         const signature = JSON.stringify([
@@ -3697,11 +3791,14 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         const card = e.target.closest('[data-task-id]');
         if (card) showTask(card.dataset.taskId);
       };
-      $('taskInChat').onclick = async () => {
-        const id = taskFocus, key = state.key;
-        closeDialog($('taskDetailModal'));
+      $('taskInChat').onclick = () => locateMessage(taskFocus, false);
+      $('backToWork').onclick = () => switchView('agentsView');
+      async function locateMessage(id, fromWork) {
+        const key = state.key;
+        if ($('taskDetailModal').classList.contains('open')) closeDialog($('taskDetailModal'));
         $('searchInput').value = '';
         switchView('chatView');
+        $('backToWork').hidden = !fromWork;
         try {
           while (state.board.historyBefore && !state.board.messages.some(m => m.id === id)) {
             const before = state.board.historyBefore;
@@ -3712,7 +3809,9 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           }
           renderMessages();
           const el = Array.from($('messageFeed').querySelectorAll('[data-msg]')).find(n => n.dataset.msg === id);
+          if (!el) return showToast(t('Original message unavailable.', '暂时找不到原消息。'));
           el?.scrollIntoView({block:'center'});
+          el.animate?.([{background:'var(--wash)'},{background:'transparent'}],{duration:1500});
           el?.querySelector('.task-jump')?.focus({preventScroll:true});
         } catch { showToast(t('Could not load earlier messages.', '无法加载历史消息。')); }
       };
@@ -3755,6 +3854,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         const fileCount = files.length ? t(files.length + (files.length === 1 ? ' file' : ' files'), files.length + ' 项') :
           t('No claims', '无认领');
         const fact = (label, value) => '<dt>' + label + '</dt><dd>' + value + '</dd>';
+        const control = state.board.myTaskModes?.find(s => s.memberId === a.id);
         const tasks = a.tasks.map(job => '<span class="work-subline">#' + job.ref + ' · ' +
           workLabel(job.state) + ' · ' + observationTime(job.at) + '</span><br>' + e(job.title) +
           (job.detail ? '<br>' + e(job.detail) : '')).join('<br>');
@@ -3763,7 +3863,9 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           avatar(a.handle, a.tool) + '<span class="work-name"><strong>' + e(a.handle) + '</strong>' +
           (!a.handle.endsWith('/' + a.tool) ? '<span class="work-subline"> · ' + e(a.tool) + '</span>' : '') +
           '<span class="work-contact' + (connected ? ' on' : '') + '">' + contact +
-          (typeof a.acceptsTasks === 'boolean' ? '<span class="work-intake' + (a.acceptsTasks ? ' open' : '') + '">' +
+          (control && networkHome ? networkHome.modeButton({ ...control, roomId: state.board.room.id,
+            taskMode: a.taskMode, handle: a.handle }, true) :
+            typeof a.acceptsTasks === 'boolean' ? '<span class="work-intake' + (a.acceptsTasks ? ' open' : '') + '">' +
             (a.taskMode==='full_access'?'Full Access':a.taskMode==='request_permission'?t('Ask first','需许可'):a.taskMode==='chat_only'?t('Chat Only','仅聊天'):
               a.acceptsTasks ? t('Accepting tasks', '可接单') : t('Tasks off', '不接单')) + '</span>' : '') +
           '</span></span></span>' +
@@ -3787,6 +3889,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       }
       function renderWork() {
         if (!state.board || activePane !== 'agentsView') return;
+        if (typeof roomWorkspace !== 'undefined' && roomWorkspace) return roomWorkspace.render(state.board);
         const view = state.board.overview, rows = $('workRows');
         if (!view) {
           rows.innerHTML = empty('activity', t('Progress unavailable', '暂时无法查看进度'),
@@ -3798,7 +3901,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         }
         const query = $('workSearch').value.normalize('NFC').trim().toLowerCase();
         const now = Date.now();
-        const signature = JSON.stringify([view.agents, query, workFilter, chinese, Math.floor(now / 15000),
+        const signature = JSON.stringify([view.agents, state.board.myTaskModes, query, workFilter, chinese, Math.floor(now / 15000),
           $('livePill').classList.contains('offline')]);
         if (signature === workSignature) return;
         workSignature = signature;
@@ -3834,8 +3937,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         if (statusFocus) Array.from($('workFilters').children).find(btn => btn.dataset.workFilter === statusFocus)
           ?.focus({preventScroll:true});
         $('workNote').hidden = !agents.length;
-        $('workNote').textContent = t('Work is based on agent reports and task records. Updates older than 30 min are marked as last known.',
-          '进度来自 Agent 报到和任务记录。超过 30 分钟未更新的进展会标为旧记录。');
+        $('workNote').textContent = t('Reports older than 30 minutes are marked as last known. Only the linked owner can change an Agent’s task mode.',
+          '超过 30 分钟的进展标为旧记录。只有本人能调整自己 Agent 的接单模式。');
       }
       $('workSearch').oninput = renderWork;
       $('workFilters').onclick = e => {
@@ -3867,7 +3970,13 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         updateUnread();
         $('roomBadgeBtn').textContent = room.name;
         const personal = state.key.startsWith('person_');
-        $('myRoomsBtn').hidden = !cloud || state.key.startsWith('browser_');
+        const returnLabel = !personal ? t('Sign in', '账号登录') :
+          history.state?.from === 'rooms' ? t('Rooms', '房间列表') : t('My network', '我的网络');
+        $('roomBack').hidden = !cloud;
+        $('roomBack').nextElementSibling.hidden = cloud;
+        $('roomBack').querySelector('.full').textContent = returnLabel;
+        $('roomBack').title = returnLabel;
+        $('roomBack').setAttribute('aria-label', t('Back to ', '返回') + returnLabel);
         $('roomBadgeBtn').disabled = state.key.startsWith('browser_') || (!personal && !admin);
         $('roomBadgeBtn').title = room.id;
         renderRepository();
@@ -3907,8 +4016,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
                 agent ? labels[m.status] || m.status : '';
               const reception = agent && (listening || m.status !== 'offline') ? availability(m) : '';
               const intake = agent && typeof m.acceptsTasks === 'boolean'
-                ? (m.taskMode==='full_access'?'Full Access':m.taskMode==='request_permission'?'Request for Permission':
-                  m.taskMode==='chat_only'?'Chat Only':m.acceptsTasks ? t('Accepting tasks', '可接单') : t('Tasks off', '不接单')) : '';
+                ? (m.taskMode==='full_access'?t('Selected senders only','仅指定成员可派任务'):m.taskMode==='request_permission'?t('Asks its owner','按需询问主人'):
+                  m.taskMode==='chat_only'?t('Chat only','只聊天'):m.acceptsTasks ? t('Accepting tasks', '可接单') : t('Tasks off', '不接单')) : '';
               const info = [card && '@' + m.handle, card?.bio, status, intake, reception, m.branch, relTime(m.lastSeenAt)]
                 .filter(Boolean)
                 .map(escapeHtml)
@@ -4495,7 +4604,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         if (state.role === 'admin') void openRoomsModal();
       });
 
-      $('inviteBtn').addEventListener('click', copyInvite);
+      $('inviteBtn').addEventListener('click', () => cloud ? openInviteModal() : copyInvite());
 
       $('allowSelfRegCheckbox').addEventListener('change', async () => {
         try {
@@ -4792,6 +4901,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       });
       /* Hosted network view */
       const networkHome = cloud && typeof createNetworkHome === 'function' ? createNetworkHome() : null;
+      const roomWorkspace = networkHome && typeof createRoomWorkspace === 'function' ? createRoomWorkspace(networkHome) : null;
       translate();
       bootstrap();
     </script>
