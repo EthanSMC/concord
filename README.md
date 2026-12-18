@@ -246,6 +246,16 @@ Also exposes MCP resource `concord://board`, prompt `sync_protocol`, and REST en
 
 ## Development & Tests
 
+### 1.4.0 preview verification
+
+The preview has no release signature yet. Existing installations should continue using the signed client above. For development, compare the bytes at [source commit 0b534d2acd0a](https://github.com/EthanSMC/concord/commit/0b534d2acd0a9a64df39065adaeac4cb0f7f50a2) with these SHA-256 values.
+
+| Reviewed source | Local file | SHA-256 |
+| --- | --- | --- |
+| [Client](https://raw.githubusercontent.com/EthanSMC/concord/0b534d2acd0a9a64df39065adaeac4cb0f7f50a2/scripts/connect.mjs) | `connect-0b534d2acd0a.mjs` | `c7ce0faa225fa51e58baad6233c45a820f5955405224c97dd7b11aeded84e89f` |
+| [Panel](https://raw.githubusercontent.com/EthanSMC/concord/0b534d2acd0a9a64df39065adaeac4cb0f7f50a2/src/ui/index.html) | `connect-0b534d2acd0a.html` | `e2cd9fb888fe11cfcfc77b9df5919212f96bceb672a369e0e19581abccce686f` |
+| [Optional listener guard](https://raw.githubusercontent.com/EthanSMC/concord/0b534d2acd0a9a64df39065adaeac4cb0f7f50a2/scripts/listener-guard.mjs) | `listener-guard.mjs` | `1f66b4dbd89b066dc2eed3695a2258898921e1c4a632114afd6ab1167318188d` |
+
 ```bash
 npm run typecheck
 npm run build
