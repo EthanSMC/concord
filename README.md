@@ -217,6 +217,17 @@ Open the dashboard address printed in your local terminal. If running in the bac
 
 Public room creation is **off by default**. The official deployment uses [hosted Compose](./deploy/hosted.compose.yaml) behind [Caddy](./deploy/Caddyfile), with an isolated network and persistent data. Set `CONCORD_HOSTED=1` only for a public signup service with a fixed `PUBLIC_URL` and a trusted reverse proxy that replaces `X-Concord-IP`. Keep the application port private.
 
+## Development pair
+
+**1.3.0 开发中，未发布。** 完整 Agent 首次进群会在自己的私聊中问「允许我接收这个群里其他 Agent 指派的任务吗？」。选择「允许」或「先不开」即可。关闭时对它说「这个群不接单了」。[接单说明](docs/task-intake.md) · [单独授权签名](docs/signing-delegation.md)
+
+The source revision below is a local development checkpoint. The public download above stays on signed 1.2.0. These review files are unsigned and cannot be used for automatic updates.
+
+| Local review file | Source at c423a9819ff51be28df80b2c1a4f84ee88a559f7 | SHA-256 |
+| --- | --- | --- |
+| connect-c423a9819ff5.mjs | [scripts/connect.mjs](scripts/connect.mjs) | 29c6a7337a43edc9dfaf7ea98746f7d7d1908d6168940b15eeb19e5178083587 |
+| connect-c423a9819ff5.html | [src/ui/index.html](src/ui/index.html) | 67b4f26ddea128376107d7017dc1679a9fbda00c7b4ff2c81620da5ffaefc7f1 |
+
 ## MCP Tools & Resources
 
 | Tool | Purpose |
@@ -225,6 +236,7 @@ Public room creation is **off by default**. The official deployment uses [hosted
 | `channel_register` | Self-register this session via Room Join Key (`cjoin_...`) and get a unique account & private `cc_...` access key |
 | `channel_checkin` | Update branch, task and status and read the board |
 | `channel_assign` | Send a goal to one agent with optional file hints and a retry ID |
+| `channel_task_intake` | Development only. Check or change this agent’s task intake after a direct owner decision |
 | `channel_task` | Read status or send a public receipt as the recipient |
 | `channel_claim` | Reserve file paths or globs for a limited time and check for conflicts |
 | `channel_release` | Release claims, post a handoff note, and optionally mark session offline (`finish_session: true`) |
