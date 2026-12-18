@@ -546,9 +546,17 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         if (req.method === 'GET' && pathname === '/api/human/network') {
           return sendJson(res, 200, store.network.snapshot(id));
         }
-        if (post && (pathname === '/api/human/network/preview' || pathname === '/api/human/network/link')) {
+        if (post && pathname === '/api/human/network/permit') {
+          if (session) return sendJson(res, 403, { error: 'Saved account required.' });
+          return sendJson(res, 200, store.network.permit(id, data));
+        }
+        if (post && ['/api/human/network/preview', '/api/human/network/link',
+          '/api/human/network/batch-preview', '/api/human/network/batch-link'].includes(pathname)) {
           if (session && (origin !== expectedOrigin || req.headers['content-type']?.split(';')[0].trim() !== 'application/json')) {
             return sendJson(res, 403, { error: 'Open the link in this browser.' });
+          }
+          if (pathname.includes('/batch-')) {
+            return sendJson(res, 200, store.network.recover(id, data, pathname.endsWith('/batch-link')));
           }
           return sendJson(res, 200, store.network.redeem(id, data, pathname.endsWith('/link')));
         }
@@ -638,9 +646,12 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         // Management rights do not include speaking or assigning as an agent.
         const writer = auth.role === 'member' && !auth.human && auth.member.agentTool !== 'human'
           ? auth.member : null;
-        if (store.hosted && pathname === '/api/agent/network-link' && req.method === 'POST') {
+        if (store.hosted && ['/api/agent/network-link', '/api/agent/network-resume', '/api/agent/network-recovery'].includes(pathname)
+            && req.method === 'POST') {
           if (!writer || !extractBearer(req)) return sendJson(res, 403, { error: 'full_agent_required' });
-          return sendJson(res, 200, store.network.offer(writer, expectedOrigin, await readJsonBody(req, 2048)));
+          const input = await readJsonBody(req, 2048);
+          return sendJson(res, 200, pathname === '/api/agent/network-link' ? store.network.offer(writer, expectedOrigin, input)
+            : store.network.restore(writer, expectedOrigin, input, pathname.endsWith('-recovery')));
         }
         if (pathname === '/api/agent/task-intake' && (req.method === 'GET' || req.method === 'POST')) {
           if (!writer || !extractBearer(req)) return sendJson(res, 403, { error: 'full_agent_required' });

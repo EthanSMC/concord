@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
-import { checkSignature, requireAccess } from './admission-proof.js';
+import { AdmissionError, checkSignature, requireAccess } from './admission-proof.js';
 import { intakeKey } from './task-intake.js';
 import type { ChannelStore } from './store.js';
 import type { Member } from './types.js';
@@ -21,11 +21,25 @@ const proof = z.strictObject({
 });
 const preview = z.strictObject({ ticket: z.string().regex(/^cnet_[a-zA-Z0-9_-]{43}$/) });
 const confirm = preview.extend({ roomId: proof.shape.roomId, memberId: proof.shape.memberId });
+const subject = proof.pick({ roomId: true, memberId: true, publicKey: true });
+const resume = proof.omit({ target: true, ticketHash: true }).extend({
+  permit: z.union([z.literal(''), preview.shape.ticket]),
+});
+const recover = resume.extend({ ticketHash: proof.shape.ticketHash });
+const selection = preview.extend({
+  members: z
+    .array(confirm.omit({ ticket: true }))
+    .min(1)
+    .max(200),
+});
+type Permit = z.infer<typeof subject> & { person: string; expires: number };
+const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const lifetime = 5 * 60_000;
 
 // A link attests to control of a room member. It grants no room access, task
 // intake, signing authority or login. These tables never feed a room snapshot.
 export class AgentNetwork {
+  private readonly permits = new Map<string, Permit>();
   constructor(
     private readonly db: DatabaseSync,
     private readonly store: ChannelStore,
@@ -47,6 +61,16 @@ export class AgentNetwork {
       );
       CREATE INDEX IF NOT EXISTS network_expiry ON network_tickets(expires_at);
       CREATE INDEX IF NOT EXISTS network_setup_owner ON admission_setups(person_id);
+      CREATE TABLE IF NOT EXISTS network_batches (
+        digest TEXT PRIMARY KEY, issued_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, consumed INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS network_batch_expiry ON network_batches(expires_at);
+      CREATE TABLE IF NOT EXISTS network_candidates (
+        member_id TEXT PRIMARY KEY REFERENCES members(id), batch TEXT NOT NULL REFERENCES network_batches(digest) ON DELETE CASCADE,
+        public_key TEXT NOT NULL, device_key TEXT, target TEXT
+      );
+      CREATE INDEX IF NOT EXISTS network_candidates_batch ON network_candidates(batch);
+      CREATE TABLE IF NOT EXISTS network_deferred (member_id TEXT PRIMARY KEY REFERENCES members(id));
     `);
   }
 
@@ -66,7 +90,149 @@ export class AgentNetwork {
       'link_conflict',
       409
     );
-    return { person: identity?.human_id ?? setup?.person_id, agentId: identity?.id, linked: !!link };
+    return {
+      person: (identity?.human_id ?? setup?.person_id) as string | undefined,
+      agentId: identity?.id as string | undefined,
+      linked: !!link,
+      created: !!setup,
+    };
+  }
+
+  private liveProof(agentId: string, person: string) {
+    const sources = this.db
+      .prepare(
+        `SELECT DISTINCT m.room_id FROM network_members n
+      JOIN members m ON m.id=n.member_id
+      WHERE n.agent_id=? AND m.revoked_at IS NULL AND m.agent_tool!='human'
+        AND NOT EXISTS(SELECT 1 FROM admission_requests a WHERE a.member_id=m.id)`
+      )
+      .all(agentId);
+    return sources.some(s => this.store.humans.access(person, String(s.room_id)));
+  }
+
+  private attach(person: string, roomId: string, memberId: string, key: string) {
+    const existing = this.owner(memberId, key);
+    requireAccess(!existing.person || existing.person === person, 'link_conflict', 409);
+    if (!existing.linked) {
+      const id = existing.agentId ?? 'agent_' + randomBytes(12).toString('hex');
+      if (!existing.agentId) this.db.prepare('INSERT INTO network_identities VALUES(?,?,?)').run(id, key, person);
+      this.db.prepare('INSERT INTO network_members VALUES(?,?)').run(memberId, id);
+    }
+    this.db.prepare('DELETE FROM network_tickets WHERE member_id=?').run(memberId);
+    this.db.prepare('DELETE FROM network_deferred WHERE member_id=?').run(memberId);
+    return { state: 'linked', roomId, memberId };
+  }
+
+  // The listener can prove account access for exactly one identity without
+  // retrieving the profile, room directory, or a reusable browser credential.
+  permit(person: string, body: unknown) {
+    const input = subject.safeParse(body);
+    requireAccess(input.success, 'invalid_network_proof', 400);
+    const { roomId, memberId } = input.data;
+    const member = this.store.getMemberById(memberId);
+    requireAccess(
+      this.store.humans.access(person, roomId) &&
+        member &&
+        !member.revokedAt &&
+        member.roomId === roomId &&
+        member.agentTool !== 'human' &&
+        !this.store.admission.directOnly(memberId)
+    );
+    const now = Date.now();
+    for (const [id, item] of this.permits) {
+      if (item.expires > now) break;
+      this.permits.delete(id);
+    }
+    requireAccess(this.permits.size < 6000, 'retry_later', 429);
+    const permit = 'cnet_' + randomBytes(32).toString('base64url');
+    this.permits.set(digest(permit), { ...input.data, person, expires: now + 60000 });
+    return { permit };
+  }
+
+  // Reusing a private conversation key is safe only with a live grant in
+  // this room. A capability for signing, an admin key or another agent in
+  // the same room cannot establish who controls a member.
+  restore(member: Member, service: string, body: unknown, batch: boolean) {
+    const parsed = (batch ? recover : resume).safeParse(body);
+    requireAccess(parsed.success, 'invalid_network_proof', 400);
+    const { signature, deviceSignature, ...fields } = parsed.data;
+    const { roomId, memberId, publicKey, issuedAt, permit } = fields;
+    const now = Date.now();
+    requireAccess(
+      fields.service === service && member.roomId === roomId && member.id === memberId && member.agentTool !== 'human'
+    );
+    requireAccess(Math.abs(now - issuedAt) <= 60000, 'stale_network_proof', 410);
+    const purpose = batch ? 'network-recovery' : 'network-resume';
+    checkSignature(purpose, fields, publicKey, signature);
+    return this.store.intake.atomic(() => {
+      requireAccess(this.store.getMemberByToken(member.token)?.id === memberId);
+      const device = this.device(memberId);
+      if (device) {
+        requireAccess(deviceSignature, 'use_linked_conversation');
+        checkSignature(purpose + '-device', fields, device, deviceSignature);
+      }
+      const existing = this.owner(memberId, publicKey);
+      let person = existing.person;
+      if (permit) {
+        const id = digest(permit);
+        const auth = this.permits.get(id);
+        requireAccess(
+          auth &&
+            auth.expires > now &&
+            auth.memberId === memberId &&
+            auth.roomId === roomId &&
+            auth.publicKey === publicKey,
+          'invalid_permit'
+        );
+        this.permits.delete(id);
+        requireAccess(!person || person === auth.person, 'link_conflict', 409);
+        person = auth.person;
+      }
+      if (person) requireAccess(this.store.humans.access(person, roomId), 'link_unavailable');
+      if (existing.linked) return { state: 'linked', memberId, roomId };
+      this.db.prepare('DELETE FROM network_batches WHERE expires_at<=?').run(now);
+      if (batch && 'ticketHash' in fields && typeof fields.ticketHash === 'string') {
+        const hash = fields.ticketHash;
+        const expiresAt = Math.min(now, issuedAt) + lifetime;
+        this.db
+          .prepare('INSERT OR IGNORE INTO network_batches(digest,issued_at,expires_at) VALUES(?,?,?)')
+          .run(hash, issuedAt, expiresAt);
+        const group = this.db.prepare('SELECT * FROM network_batches WHERE digest=?').get(hash);
+        requireAccess(group && !group.consumed && group.issued_at === issuedAt, 'link_unavailable', 410);
+        const prior = this.db
+          .prepare(
+            `SELECT b.issued_at FROM network_candidates c
+          JOIN network_batches b ON c.batch=b.digest WHERE c.member_id=?`
+          )
+          .get(memberId);
+        requireAccess(!prior || Number(prior.issued_at) < issuedAt, 'stale_network_proof', 409);
+        this.db
+          .prepare(
+            `INSERT INTO network_candidates(member_id,batch,public_key,device_key,target)
+          VALUES(?,?,?,?,?) ON CONFLICT(member_id) DO UPDATE SET batch=excluded.batch,
+          public_key=excluded.public_key,device_key=excluded.device_key,target=excluded.target`
+          )
+          .run(memberId, hash, publicKey, device, person ?? null);
+        return { state: 'pending', roomId, memberId, expiresAt: group.expires_at };
+      }
+      // An explicit selection takes priority over a concurrent listener.
+      const pending = this.db
+        .prepare(
+          `SELECT 1 FROM network_candidates c JOIN network_batches b ON b.digest=c.batch
+        WHERE c.member_id=? AND b.consumed=0 UNION ALL SELECT 1 FROM network_deferred WHERE member_id=?`
+        )
+        .get(memberId, memberId);
+      // Retain the identity conflict guard after revocation, but do not use
+      // a revoked source membership as proof for a previously unseen room.
+      if (
+        !person ||
+        pending ||
+        (!permit && !existing.created && (!existing.agentId || !this.liveProof(existing.agentId, person)))
+      ) {
+        return { state: 'unlinked', roomId, memberId };
+      }
+      return this.attach(person, roomId, memberId, publicKey);
+    });
   }
 
   offer(member: Member, service: string, body: unknown) {
@@ -114,7 +280,7 @@ export class AgentNetwork {
   redeem(person: string, body: unknown, commit: boolean) {
     const input = (commit ? confirm : preview).safeParse(body);
     requireAccess(input.success, 'invalid_network_link', 400);
-    const hash = createHash('sha256').update(input.data.ticket).digest('hex');
+    const hash = digest(input.data.ticket);
     return this.store.intake.atomic(() => {
       const row = this.db
         .prepare(
@@ -148,11 +314,69 @@ export class AgentNetwork {
         };
       const approval = input.data as z.infer<typeof confirm>;
       requireAccess(approval.roomId === roomId && approval.memberId === memberId, 'wrong_session');
-      const id = existing.agentId ?? 'agent_' + randomBytes(12).toString('hex');
-      if (!existing.agentId) this.db.prepare('INSERT INTO network_identities VALUES(?,?,?)').run(id, key, person);
-      this.db.prepare('INSERT INTO network_members VALUES(?,?)').run(memberId, id);
-      this.db.prepare('DELETE FROM network_tickets WHERE digest=?').run(hash);
-      return { state: 'linked', roomId, memberId };
+      return this.attach(person, roomId, memberId, key);
+    });
+  }
+
+  // Preview and confirmation use the same access checks. Do not expose
+  // counts, labels or IDs for other people's rooms, even to the link holder.
+  recover(person: string, body: unknown, commit: boolean) {
+    const input = (commit ? selection : preview).safeParse(body);
+    requireAccess(input.success, 'invalid_network_link', 400);
+    const hash = digest(input.data.ticket);
+    const selected = new Map(
+      commit ? (input.data as z.infer<typeof selection>).members.map(m => [m.memberId, m.roomId] as const) : []
+    );
+    return this.store.intake.atomic(() => {
+      const batch = this.db
+        .prepare('SELECT expires_at FROM network_batches WHERE digest=? AND consumed=0 AND expires_at>?')
+        .get(hash, Date.now());
+      requireAccess(batch, 'link_unavailable', 410);
+      const rows = this.db
+        .prepare(
+          `SELECT c.member_id, c.target, c.public_key, c.device_key,
+          m.room_id,m.handle,m.agent_tool,r.name FROM network_candidates c
+        JOIN members m ON m.id=c.member_id JOIN rooms r ON r.id=m.room_id
+        WHERE c.batch=? AND m.revoked_at IS NULL AND m.agent_tool!='human'
+          AND NOT EXISTS(SELECT 1 FROM admission_requests a WHERE a.member_id=m.id)
+        ORDER BY r.name,m.handle,m.id`
+        )
+        .all(hash);
+      const visible = [];
+      let linked = 0;
+      for (const row of rows) {
+        const memberId = String(row.member_id),
+          roomId = String(row.room_id),
+          key = String(row.public_key);
+        if (
+          (row.target && row.target !== person) ||
+          !this.store.humans.access(person, roomId) ||
+          row.device_key !== this.device(memberId)
+        )
+          continue;
+        try {
+          const owner = this.owner(memberId, key);
+          if (owner.linked || (owner.person && owner.person !== person)) continue;
+        } catch (error) {
+          if (error instanceof AdmissionError && error.code === 'link_conflict') continue;
+          throw error;
+        }
+        visible.push({ memberId, roomId, room: row.name, handle: row.handle, tool: row.agent_tool });
+        if (!commit) continue;
+        if (selected.get(memberId) === roomId) {
+          this.attach(person, roomId, memberId, key);
+          linked++;
+        } else {
+          // In particular, leaving a sibling room unchecked must not be
+          // undone by the next automatic retry with the same conversation key.
+          this.db.prepare('INSERT OR IGNORE INTO network_deferred(member_id) VALUES(?)').run(memberId);
+        }
+      }
+      requireAccess(visible.length > 0, 'link_unavailable', 410);
+      if (!commit) return { state: 'pending', members: visible, expiresAt: batch.expires_at };
+      requireAccess(linked > 0, 'link_unavailable', 410);
+      this.db.prepare('UPDATE network_batches SET consumed=1 WHERE digest=?').run(hash);
+      return { state: 'linked', linked };
     });
   }
 

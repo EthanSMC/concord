@@ -2752,8 +2752,9 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         $('publicUrlInput').value = savedUrl || window.location.origin;
         $('tunnelCmd').textContent = `cloudflared tunnel --url ${window.location.origin}`;
 
-        if (cloud && location.hash.startsWith('#network=')) {
-          pendingNetwork = location.hash.slice(9);
+        if (cloud && /^#network(?:-batch)?=/.test(location.hash)) {
+          pendingNetwork = { ticket: location.hash.slice(location.hash.indexOf('=') + 1),
+            batch: location.hash.startsWith('#network-batch=') };
           history.replaceState({}, '', '/');
           return openHumanGate();
         }
@@ -4781,7 +4782,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       });
 
       window.addEventListener('hashchange', () => {
-        if (location.hash.startsWith('#owner=') || location.hash.startsWith('#network=') || location.hash === '#login') location.reload();
+        if (location.hash.startsWith('#owner=') || /^#network(?:-batch)?=/.test(location.hash) || location.hash === '#login') location.reload();
       });
       /* Hosted network view */
       const networkHome = cloud && typeof createNetworkHome === 'function' ? createNetworkHome() : null;

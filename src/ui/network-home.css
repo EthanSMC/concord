@@ -555,6 +555,38 @@
 #cn-confirm { padding: 18px; background: var(--canvas); border: 1px solid var(--edge); border-radius: 12px; margin-bottom: 22px; }
 #concord-net-home #cn-confirm p { font-size: 13px; margin: 10px 0; }
 #cn-confirm small { color: var(--sub); }
+#cn-confirm .cn-selections {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  margin: 12px 0 8px;
+  padding: 0;
+  background: var(--paper);
+  min-width: 0;
+  max-height: min(36vh, 330px);
+  overflow: auto;
+}
+#humanGate #cn-confirm .cn-selections label {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 14px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 400;
+}
+#cn-confirm .cn-selections label + label { border-top: 1px solid var(--line); }
+#cn-confirm .cn-selections input { width: 17px; height: 17px; flex: none; accent-color: var(--violet); }
+#cn-confirm .cn-selections label:hover { background: var(--mist); }
+#cn-confirm .cn-selections label > span { flex: 1; display: flex; gap: 3px 16px; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+#cn-confirm .cn-selections small { display: inline-flex; align-items: center; gap: 3px; font-size: 12px; color: var(--sub); }
+#cn-confirm .cn-ids { color: var(--sub); font-size: 12px; }
+#cn-confirm .cn-ids[open] { width: 100%; padding: 0 0 10px; }
+#cn-confirm .cn-ids summary { color: var(--violet); }
+#cn-confirm .cn-ids div { padding: 6px 0; }
+#cn-confirm .cn-ids small { display: block; font: 11px var(--mono); }
+#cn-confirm > .cn-split { margin-bottom: 6px; }
+#cn-confirm .cn-ids[open] summary { margin-bottom: 4px; }
+#cn-confirm .cn-primary:disabled { opacity: .45; }
 #cn-confirm button + button { margin-left: 10px; }
 #concord-net-home .cn-activity-row:focus-visible { outline-offset: -3px; }
 #concord-net-home .cn-node:focus-visible,

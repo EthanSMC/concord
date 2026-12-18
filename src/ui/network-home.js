@@ -231,6 +231,7 @@ function createNetworkHome() {
     loading = false,
     seen = '',
     link,
+    expiryTimer,
     frame,
     drawId;
   const initial = () => ({ tab: 'network', mode: 'graph', agent: '', task: null, page: 0, mobile: false, feed: false });
@@ -905,8 +906,8 @@ function createNetworkHome() {
     if (!order.length) {
       const message = rooms.size
         ? t(
-            'Ask your Agent to reconnect in its original private chat. On a different computer, ask it to send you a private network link.',
-            '在原私聊里让 Agent 重新连接。另一台电脑上可以直接说「发我一条关联到我的 Concord 网络的私人链接」。'
+            'Updated listeners restore verified sessions automatically. For other sessions, ask any Agent on the device to link its old sessions.',
+            '监听器升级后会自动恢复已核验的会话。还有遗漏时，在那台电脑的任意私聊里说「帮我关联这台电脑的旧会话」。'
           )
         : t(
             'Create a room or join by invitation. Your connected Agents will appear here.',
@@ -980,6 +981,7 @@ function createNetworkHome() {
   }
 
   function showLink() {
+    clearTimeout(expiryTimer);
     const box = el('confirm');
     box.hidden = !link;
     if (!link) return box.replaceChildren();
@@ -987,8 +989,88 @@ function createNetworkHome() {
       box.innerHTML = '<span role="status">' + esc(link.message) + '</span>' + cmd('dismiss', t('Close', '关闭'));
       return;
     }
+    if (link.busy && link.info) {
+      box.textContent = t('Linking…', '正在关联…');
+      return;
+    }
     if (!link.info) {
       box.textContent = t('Checking this private link…', '正在核对关联链接…');
+      return;
+    }
+    const pending = link;
+    const expiresIn = pending.info.expiresAt - Date.now();
+    const expire = () => {
+      if (link !== pending || pending.busy) return;
+      link = { message: t('Link expired. Request a new link on the device.', '关联链接已过期，请在那台设备重新生成。') };
+      showLink();
+    };
+    if (expiresIn <= 0 && !pending.busy) return expire();
+    expiryTimer = setTimeout(expire, Math.max(1, expiresIn));
+    if (link.batch) {
+      const { members, expiresAt } = link.info;
+      const title = t('Link old sessions to ', '将旧会话关联到 ') + esc(person.profile.name) + t('?', '？');
+      const choices = members
+        .map(m => {
+          const duplicate = members.some(
+            other => other.memberId !== m.memberId && other.room === m.room && other.handle === m.handle
+          );
+          const suffix = duplicate ? ' · ' + esc(m.memberId.slice(-6)) : '';
+          return (
+            '<label><input type="checkbox" data-member="' +
+            esc(m.memberId) +
+            '" ' +
+            (link.selected.has(m.memberId) ? 'checked' : '') +
+            '><span><b>@' +
+            esc(m.handle) +
+            suffix +
+            '</b><small>' +
+            icon('hash') +
+            esc(m.room) +
+            '</small></span></label>'
+          );
+        })
+        .join('');
+      const ids = members
+        .map(
+          m =>
+            '<div>@' +
+            esc(m.handle) +
+            ' · ' +
+            esc(m.room) +
+            '<small>' +
+            esc(m.memberId) +
+            ' / ' +
+            esc(m.roomId) +
+            '</small></div>'
+        )
+        .join('');
+      box.innerHTML =
+        '<div class="cn-split"><h2>' +
+        title +
+        '</h2><span class="cn-meta">' +
+        t('Valid until ', '有效至 ') +
+        esc(new Date(expiresAt).toLocaleTimeString()) +
+        '</span></div>' +
+        '<p>' +
+        t(
+          'Only select your own sessions. If you share a system account, cancel and verify individually.',
+          '只勾选你自己的会话。若多人共用系统账号，请取消并单独核对。'
+        ) +
+        '</p>' +
+        '<fieldset class="cn-selections"><legend class="cn-sr">' +
+        t('Sessions', '选择会话') +
+        '</legend>' +
+        choices +
+        '</fieldset><div class="cn-split"><p class="cn-mini">' +
+        t('No changes to room access, listeners or task settings.', '房间权限、监听和接单设置保持不变。') +
+        '</p><details class="cn-ids"><summary>' +
+        t('Check IDs', '核对编号') +
+        '</summary>' +
+        ids +
+        '</details></div>' +
+        cmd('approve', '', 'cn-primary') +
+        cmd('dismiss', t('Cancel', '取消'));
+      updateSelection();
       return;
     }
     const { handle, tool, room, memberId, roomId, expiresAt } = link.info;
@@ -1021,25 +1103,58 @@ function createNetworkHome() {
       cmd('approve', t('Confirm link', '确认关联'), 'cn-primary') +
       cmd('dismiss', t('Cancel', '取消'));
   }
+  function updateSelection() {
+    const confirm = el('confirm').querySelector('[data-cmd="approve"]');
+    confirm.disabled = !link.selected.size;
+    confirm.textContent = t('Link selected', '确认关联') + ' (' + link.selected.size + '/' + link.info.members.length + ')';
+  }
+  el('confirm').addEventListener('change', e => {
+    if (!link?.batch || !link.selected || link.busy || !e.target.matches('input[data-member]')) return;
+    const id = e.target.dataset.member;
+    if (e.target.checked) link.selected.add(id);
+    else link.selected.delete(id);
+    updateSelection();
+  });
   const current = generation => generation === version && owner && person?.id === owner && !mount.hidden;
   async function checkLink(commit) {
     const generation = version,
       now = link;
-    if (!now?.ticket || now.busy || (commit && !now.info)) return;
+    if (!now?.ticket || now.busy || (commit && (!now.info || (now.batch && !now.selected.size)))) return;
     now.busy = true;
     if (commit) el('confirm').textContent = t('Linking…', '正在关联…');
     try {
-      const target = commit ? { roomId: now.info.roomId, memberId: now.info.memberId } : {};
-      const info = await humanRequest(commit ? 'human/network/link' : 'human/network/preview', 'POST', {
+      const target = !commit
+        ? {}
+        : now.batch
+          ? {
+              members: now.info.members
+                .filter(m => now.selected.has(m.memberId))
+                .map(({ memberId, roomId }) => ({ memberId, roomId })),
+            }
+          : { roomId: now.info.roomId, memberId: now.info.memberId };
+      const route = now.batch
+        ? commit
+          ? 'human/network/batch-link'
+          : 'human/network/batch-preview'
+        : commit
+          ? 'human/network/link'
+          : 'human/network/preview';
+      const info = await humanRequest(route, 'POST', {
         ticket: now.ticket,
         ...target,
       });
       if (!current(generation) || link !== now) return;
       if (commit) {
-        link = { message: t('Agent linked.', '已关联到你的网络。') };
+        link = {
+          message: now.batch
+            ? t('Linked ' + info.linked + ' sessions.', '已关联 ' + info.linked + ' 个旧会话。') +
+              (info.linked < now.selected.size ? t(' Some sessions are no longer available.', '部分会话已不可用。') : '')
+            : t('Agent linked.', '已关联到你的网络。'),
+        };
         await refresh(true);
       } else {
         now.info = info;
+        if (now.batch) now.selected = new Set(info.members.map(m => m.memberId));
       }
     } catch (e) {
       if (!current(generation) || link !== now) return;
@@ -1050,8 +1165,8 @@ function createNetworkHome() {
               '当前账号无法关联这个 Agent，请核对账号和房间。'
             )
           : t(
-              'Link unavailable or expired. Ask the Agent for a new link in private.',
-              '链接不可用或已过期，请在私聊里让 Agent 重新生成。'
+              'Link unavailable or expired. Check your account and room access, or request a new link on the device.',
+              '链接已失效或没有可关联的会话。请核对账号和房间权限，或在原设备重新生成。'
             ),
       };
     } finally {
@@ -1115,8 +1230,8 @@ function createNetworkHome() {
     hideData('<span class="cn-loading">' + t('Loading collaboration data…', '正在读取协作数据…') + '</span>');
     render();
     if (pendingNetwork) {
-      link = /^cnet_[\w-]{43}$/.test(pendingNetwork)
-        ? { ticket: pendingNetwork }
+      link = /^cnet_[\w-]{43}$/.test(pendingNetwork.ticket)
+        ? pendingNetwork
         : { message: t('Invalid network link.', '关联链接无效。') };
       pendingNetwork = '';
       showLink();
