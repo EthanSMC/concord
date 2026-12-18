@@ -768,11 +768,13 @@ test('formal tasks deliver once without changing a checkout, reserving files or 
   const member = store.getMemberById(receiver.session)!;
   const lock = join(dirname(receiver.sessionFile), receiver.session + '.pid');
   const call = (action: string, seq: number, vars = env) => run([action, String(seq)], vars, home, url);
-  const localTasks = (state: string) => run(['tasks-' + state,receiver.session],env,home,url);
+  const localTasks = (state: string) => run(state==='on'?['task-mode',receiver.session,'full_access',sender.session]:['tasks-off',receiver.session],env,home,url);
   try {
     await until(() => store.listPublicMembers(room.id).some(m => m.listeningForMentions), 'receiver ready');
     assert.equal(receiver.fileCenter.checkout, 'matches');
-    assert.equal(receiver.listener.tasksEnabled, true);
+    assert.equal(receiver.listener.tasksEnabled, false);
+    assert.ok(receiver.taskConsent.choices.includes('Full Access'));
+    assert.equal((await localTasks('on')).tasksEnabled, true);
     assert.ok(existsSync(join(home, '.codex/skills/concord-task/SKILL.md')));
     // Reconnect the same member after an upgrade from a mention-only client.
     // Old listeners could answer @s but had no local task identity or checkout.
@@ -847,7 +849,8 @@ test('formal tasks deliver once without changing a checkout, reserving files or 
     assert.ok(!existsSync(join(home,'.concord','worktrees')));
     assert.equal((await localTasks('off')).tasksEnabled,false);
     const disabled=await assign('Review disabled delivery');
-    await until(()=>store.assignmentStatus(member,disabled.message.id)==='task_blocked','disabled receipt');
+    assert.equal(disabled.sent, false);
+    assert.equal(disabled.state, 'not_accepting_tasks');
     assert.equal(deliveries().length,1);
     assert.equal((await localTasks('on')).tasksEnabled,true);
     await run(['pause', receiver.session],env,home,url);

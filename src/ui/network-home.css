@@ -1,0 +1,624 @@
+/* Authenticated account home. Leave the invitation and sign-in pages alone. */
+#humanGate[data-page='home'] { padding: clamp(12px, 3vw, 36px) clamp(14px, 4vw, 60px); background: var(--panel); }
+#humanGate[data-page='home'] > header { display: none; }
+#humanGate[data-page='home'] .human-main { width: min(100%, 1200px); margin: 0 auto; }
+#humanRoomPanel {
+  max-width: 800px;
+  margin: 24px auto;
+  background: var(--bg);
+  padding: clamp(14px, 3vw, 30px);
+  border-radius: 18px;
+  border: 1px solid var(--border);
+}
+#humanRoomPanel .room-head h1 { font-size: 25px; }
+
+#concord-net-home {
+  --paper: light-dark(#ffffff, #181922);
+  --canvas: light-dark(#f9fafe, #14151d);
+  --mist: light-dark(#f3f5fa, #232530);
+  --line: light-dark(#e5e8f0, #343744);
+  --edge: light-dark(#d6dce8, #464b5b);
+  --ink: light-dark(#1d2135, #eff1fd);
+  --sub: light-dark(#5b657d, #b0b8cf);
+  --fine: light-dark(#657089, #a3adc6);
+  --violet: light-dark(#5546cf, #b5acff);
+  --white-accent: light-dark(#fff, #211942);
+  --lavender: light-dark(#efeefe, #302c53);
+  --purple-line: light-dark(#8d85dd, #918ad3);
+  --orange: light-dark(#ad4d0b, #ffb773);
+  --amberbg: light-dark(#fff2e2, #3b2b1f);
+  --amberline: light-dark(#e18836, #ffa960);
+  --green: light-dark(#11775b, #78deba);
+  --mint: light-dark(#e8f7f0, #183b31);
+  --tealline: light-dark(#58ab97, #5bb29c);
+  --blue: light-dark(#285eac, #97c2ff);
+  --ice: light-dark(#e9f1ff, #203756);
+  --blue-line: light-dark(#83a6d8, #7598d2);
+  --pink: light-dark(#974d7c, #f6a4d2);
+  --blush: light-dark(#faeaf4, #45283f);
+  --grid: light-dark(#dee2ed, #303341);
+  --shadow: 0 3px 9px light-dark(#2e3b6810, #03030940);
+  --stage: clamp(420px, 51vh, 540px);
+  --spacing: 22px;
+  --r: 14px;
+  color: var(--ink);
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  display: block;
+  text-align: left;
+  container-type: inline-size;
+  min-width: 0;
+}
+#concord-net-home * { box-sizing: border-box; }
+#concord-net-home [hidden] { display: none !important; }
+#concord-net-home :is(h1, h2, h3, p, ul, ol) { padding: 0; margin: 0; list-style: none; }
+#concord-net-home button {
+  border: 0;
+  color: inherit;
+  font: inherit;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  line-height: 1.45;
+  touch-action: manipulation;
+  text-align: inherit;
+}
+#concord-net-home svg:not(#cn-arcs) { width: 16px; height: 16px; stroke-width: 1.85; flex: none; vertical-align: middle; }
+#concord-net-home .cn-app { background: var(--paper); border: 1px solid var(--edge); border-radius: 18px; overflow: hidden; }
+#concord-net-home
+  :is(
+    .cn-header,
+    .cn-brand,
+    .cn-account,
+    .cn-nav,
+    .cn-layout,
+    .cn-layout button,
+    .cn-overview,
+    .cn-alert,
+    .cn-key,
+    .cn-key > span,
+    .cn-split,
+    .cn-state,
+    .cn-roomlink,
+    .cn-people,
+    .cn-blockhead,
+    .cn-back,
+    .cn-identity,
+    .cn-last,
+    .cn-cellname
+ ) { display: flex; align-items: center; }
+#concord-net-home .cn-header { gap: 32px; padding: 0 var(--spacing); min-height: 60px; border-bottom: 1px solid var(--line); }
+#concord-net-home .cn-brand { gap: 9px; font-size: 18px; font-weight: 680; letter-spacing: -0.5px; }
+#concord-net-home .cn-logo {
+  display: grid;
+  place-items: center;
+  height: 30px;
+  width: 30px;
+  border-radius: 9px;
+  background: var(--violet);
+  color: var(--white-accent);
+}
+#concord-net-home .cn-logo svg { width: 19px !important; height: 19px !important; stroke-width: 2 !important; }
+#concord-net-home nav { display: flex; gap: 24px; align-self: stretch; }
+#concord-net-home .cn-nav {
+  font-size: 13px;
+  font-weight: 540;
+  gap: 7px;
+  min-height: 46px;
+  color: var(--sub);
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+}
+#concord-net-home .cn-nav[aria-pressed='true'] { color: var(--violet); border-bottom-color: currentColor; font-weight: 650; }
+#concord-net-home :is(.cn-nav, .cn-back, .cn-roomlink):hover { color: var(--violet); }
+#concord-net-home .cn-account { margin-left: auto; gap: 12px; }
+#concord-net-home .cn-avatar {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  font-weight: 650;
+  color: var(--violet);
+  background: var(--lavender);
+}
+#concord-net-home .cn-main { padding: var(--spacing); }
+#concord-net-home .cn-headline {
+  display: flex;
+  gap: 13px 18px;
+  align-items: center;
+  justify-content: space-between;
+  margin: 1px 0 20px;
+  flex-wrap: wrap;
+}
+#concord-net-home h1 { font-size: clamp(22px, 2.7cqw, 27px); letter-spacing: -0.6px; line-height: 1.3; font-weight: 660; }
+#concord-net-home h2 { font-size: 16px; font-weight: 650; letter-spacing: -0.25px; line-height: 1.5; }
+#concord-net-home h3 { font-size: 13px; font-weight: 600; line-height: 1.4; }
+#concord-net-home .cn-overview { font-size: 13px; color: var(--sub); gap: 8px 12px; margin-top: 6px; flex-wrap: wrap; }
+#concord-net-home .cn-counts { white-space: nowrap; }
+#concord-net-home .cn-alert { color: var(--orange); font-size: 13px; font-weight: 580; gap: 5px; min-height: 25px; }
+#concord-net-home .cn-alert svg { width: 14px !important; height: 14px !important; }
+#concord-net-home .cn-layout { background: var(--mist); padding: 4px; gap: 2px; border-radius: 10px; }
+#concord-net-home .cn-layout button { gap: 6px; padding: 7px 11px; font-size: 12px; border-radius: 7px; color: var(--sub); font-weight: 550; }
+#concord-net-home .cn-layout button[aria-pressed='true'] {
+  color: var(--ink);
+  background: var(--paper);
+  box-shadow: 0 1px 4px light-dark(#27336016, #0005);
+}
+#concord-net-home #cn-space {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(268px, 30%, 310px);
+  border: 1px solid var(--edge);
+  border-radius: var(--r);
+  overflow: hidden;
+}
+#concord-net-home .cn-board { background: var(--canvas); min-width: 0; min-height: 0; container-type: inline-size; }
+#concord-net-home .cn-diagram { height: 100%; display: flex; flex-direction: column; justify-content: center; }
+#concord-net-home .cn-map {
+  position: relative;
+  min-height: var(--stage);
+  flex: 1;
+  background-image: radial-gradient(circle, var(--grid) 0.85px, transparent 1px);
+  background-size: 17px 17px;
+  background-position: center;
+}
+#concord-net-home #cn-arcs { display: block; position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+#concord-net-home .cn-node {
+  position: absolute;
+  z-index: 2;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  width: clamp(124px, 24cqw, 157px);
+  min-height: 74px;
+  padding: 12px;
+  background: var(--paper);
+  border: 1px solid var(--edge);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  transform: translate(-50%, -50%);
+  transition:
+    box-shadow 0.18s,
+    border-color 0.18s,
+    opacity 0.18s;
+}
+#concord-net-home .cn-node[data-center='true'] { min-height: 80px; }
+#concord-net-home .cn-node:hover,
+#concord-net-home .cn-node[aria-pressed='true'] { border-color: var(--violet); box-shadow: 0 0 0 3px var(--lavender), var(--shadow); }
+#concord-net-home .cn-node.cn-related { border-color: var(--tone-link); }
+#concord-net-home .cn-node.cn-quiet { background: var(--canvas); box-shadow: none; }
+#concord-net-home .cn-node.cn-quiet:hover { background: var(--paper); }
+#concord-net-home .cn-inside { display: block; min-width: 0; }
+#concord-net-home .cn-node strong { display: block; font-size: 14px; font-weight: 650; letter-spacing: -0.15px; }
+#concord-net-home .cn-node small { display: block; font-size: 12px; color: var(--sub); margin-top: 3px; white-space: nowrap; }
+#concord-net-home .cn-unit {
+  display: inline-grid;
+  align-items: center;
+  justify-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  position: relative;
+  background: var(--badgebg);
+  color: var(--badgeink);
+}
+#concord-net-home .cn-unit svg { width: 20px !important; height: 20px !important; stroke-width: 1.8 !important; }
+#concord-net-home .cn-unit.cn-xs { width: 23px; height: 23px; border-radius: 7px; }
+#concord-net-home .cn-unit.cn-xs svg { width: 14px !important; height: 14px !important; }
+#concord-net-home .cn-unit.cn-xl { width: 44px; height: 44px; border-radius: 13px; }
+#concord-net-home .cn-unit.cn-xl svg { width: 26px !important; height: 26px !important; }
+#concord-net-home .cn-dot {
+  position: absolute;
+  bottom: -3px;
+  right: -3px;
+  width: 11px;
+  height: 11px;
+  border: 2px solid var(--paper);
+  border-radius: 50%;
+  background: var(--green);
+}
+#concord-net-home .cn-dot.away { background: var(--edge); }
+#concord-net-home .cn-dot.warn { background: var(--amberline); }
+#concord-net-home .cn-edge {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 3;
+  white-space: nowrap;
+}
+#concord-net-home .cn-edge span {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  background: var(--paper);
+  padding: 5px 8px;
+  border-radius: 8px;
+  color: var(--tone);
+  border: 1px solid color-mix(in srgb, var(--tone-link) 55%, var(--paper));
+  font-size: 12px;
+  font-weight: 580;
+  box-shadow: 0 1px 3px light-dark(#28385c0b, #0002);
+}
+#concord-net-home .cn-edge span svg { width: 14px !important; height: 14px !important; stroke-width: 2.1 !important; }
+#concord-net-home .cn-edge[aria-pressed='true'] span,
+#concord-net-home .cn-edge:hover span {
+  background: var(--tint);
+  border-color: var(--tone-link);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--tone-link) 14%, transparent);
+}
+#concord-net-home .cn-edge.cn-quiet span { color: var(--sub); border-color: var(--edge); }
+#concord-net-home .cn-edge.cn-quiet:hover span { color: var(--tone); border-color: var(--tone-link); }
+#concord-net-home .cn-key {
+  gap: 9px;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  min-height: 40px;
+  border-top: 1px solid var(--line);
+  background: var(--paper);
+  padding: 8px 15px;
+  color: var(--sub);
+  font-size: 12px;
+}
+#concord-net-home .cn-key span { gap: 6px; }
+#concord-net-home .cn-key svg { color: var(--violet); width: 18px !important; }
+#concord-net-home :is(.cn-running, .cn-violet) {
+  --tone: var(--violet);
+  --tint: var(--lavender);
+  --tone-link: var(--purple-line);
+  --badgebg: var(--lavender);
+  --badgeink: var(--violet);
+}
+#concord-net-home :is(.cn-blocked, .cn-orange) {
+  --tone: var(--orange);
+  --tint: var(--amberbg);
+  --tone-link: var(--amberline);
+  --badgebg: var(--amberbg);
+  --badgeink: var(--orange);
+}
+#concord-net-home :is(.cn-verified, .cn-green) {
+  --tone: var(--green);
+  --tint: var(--mint);
+  --tone-link: var(--tealline);
+  --badgebg: var(--mint);
+  --badgeink: var(--green);
+}
+#concord-net-home :is(.cn-reported, .cn-blue) {
+  --tone: var(--blue);
+  --tint: var(--ice);
+  --tone-link: var(--blue-line);
+  --badgebg: var(--ice);
+  --badgeink: var(--blue);
+}
+#concord-net-home .cn-pink { --badgebg: var(--blush); --badgeink: var(--pink); }
+#concord-net-home #cn-detail { border-left: 1px solid var(--line); min-width: 0; padding: 20px; background: var(--paper); }
+#concord-net-home .cn-split { gap: 8px; justify-content: space-between; flex-wrap: wrap; }
+#concord-net-home .cn-state {
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 560;
+  color: var(--tone);
+  background: var(--tint);
+  padding: 4px 8px;
+  border-radius: 7px;
+}
+#concord-net-home .cn-state svg { width: 14px !important; height: 14px !important; }
+#concord-net-home .cn-meta { font-size: 12px; color: var(--sub); }
+#concord-net-home .cn-title { font-size: 19px; letter-spacing: -0.36px; line-height: 1.4; font-weight: 650; margin: 14px 0 8px; }
+#concord-net-home .cn-people { gap: 7px; font-size: 13px; font-weight: 580; flex-wrap: wrap; }
+#concord-net-home .cn-people > svg { color: var(--sub); }
+#concord-net-home .cn-roomlink { color: var(--violet); font-size: 12px; gap: 5px; min-height: 30px; }
+#concord-net-home .cn-roomlink:hover { text-decoration: underline; text-underline-offset: 3px; }
+#concord-net-home .cn-description { color: var(--sub); font-size: 13px; line-height: 1.65; margin: 10px 0 12px; }
+#concord-net-home .cn-next { border-radius: 10px; background: var(--tint); padding: 11px 13px; line-height: 1.5; }
+#concord-net-home .cn-next b { display: block; font-size: 12px; color: var(--tone); font-weight: 600; }
+#concord-net-home .cn-next p { margin: 3px 0 0; font-size: 13px; }
+#concord-net-home .cn-section { border-top: 1px solid var(--line); margin-top: 15px; padding-top: 14px; }
+#concord-net-home .cn-section h3 { margin-bottom: 8px; }
+#concord-net-home .cn-timeline li {
+  display: grid;
+  grid-template-columns: 35px 10px minmax(0, 1fr);
+  gap: 9px;
+  font-size: 12px;
+  line-height: 1.55;
+  position: relative;
+  padding: 5px 0;
+}
+#concord-net-home .cn-timeline li:before { content: ''; position: absolute; inset: 0 auto 0 48px; width: 1px; background: var(--line); }
+#concord-net-home .cn-timeline li:first-child:before { top: 15px; }
+#concord-net-home .cn-timeline li:last-child:before { bottom: calc(100% - 15px); }
+#concord-net-home .cn-timeline em {
+  width: 8px;
+  height: 8px;
+  display: block;
+  background: var(--line);
+  border: 2px solid var(--paper);
+  box-sizing: content-box;
+  position: relative;
+  margin: 3px 0 0 -1px;
+  border-radius: 50%;
+}
+#concord-net-home .cn-timeline li:last-child em { background: var(--tone); }
+#concord-net-home .cn-timeline time { color: var(--fine); }
+#concord-net-home .cn-timeline b { font-weight: 600; }
+#concord-net-home .cn-identity { gap: 11px; }
+#concord-net-home .cn-identity .cn-title { margin: 0 0 2px; }
+#concord-net-home .cn-mini { font-size: 12px; color: var(--sub); line-height: 1.55; }
+#concord-net-home .cn-blockhead { justify-content: space-between; gap: 7px; flex-wrap: wrap; }
+#concord-net-home .cn-actionlist { display: grid; gap: 3px; }
+#concord-net-home .cn-smallrow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 14px;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 54px;
+  border-radius: 8px;
+  padding: 7px 5px;
+}
+#concord-net-home .cn-smallrow b { color: var(--ink); font-size: 13px; font-weight: 550; }
+#concord-net-home .cn-smallrow > svg { color: var(--sub); }
+#concord-net-home .cn-smallrow:hover,
+#concord-net-home .cn-listrow:hover,
+#concord-net-home .cn-activity-row:hover { background: var(--mist); }
+#concord-net-home .cn-smallrow small { display: block; font-size: 12px; color: var(--sub); margin-top: 2px; }
+#concord-net-home .cn-micro { font-size: 11px; color: var(--fine); }
+#concord-net-home .cn-table { padding: 5px 13px; background: var(--paper); }
+#concord-net-home .cn-listrow {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: 35px minmax(96px, 0.8fr) minmax(90px, 1.5fr) 17px;
+  align-items: center;
+  padding: 14px 10px;
+  width: 100%;
+  min-height: 78px;
+  font-size: 13px;
+}
+#concord-net-home .cn-listrow[aria-pressed='true'] { background: var(--lavender); border-radius: 9px; }
+#concord-net-home .cn-listrow + .cn-listrow { border-top: 1px solid var(--line); }
+#concord-net-home .cn-listrow small,
+#concord-net-home .cn-activity-row small { display: block; font-size: 12px; color: var(--sub); margin-top: 3px; overflow-wrap: anywhere; }
+#concord-net-home .cn-listrow b { font-weight: 610; }
+#concord-net-home .cn-listrow > svg,
+#concord-net-home .cn-activity-row > svg { color: var(--sub); }
+#concord-net-home .cn-last {
+  width: 100%;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 42px;
+  padding: 8px 2px 0;
+  margin-top: 7px;
+  font-size: 13px;
+  font-weight: 600;
+}
+#concord-net-home .cn-last span { display: flex; align-items: center; gap: 6px; }
+#concord-net-home .cn-last .cn-meta { font-weight: 400; min-width: 0; text-align: right; }
+#concord-net-home .cn-last:hover { color: var(--violet); }
+#concord-net-home .cn-last[aria-expanded='true'] svg { transform: rotate(180deg); }
+#concord-net-home #cn-peek,
+#concord-net-home #cn-detail .cn-detail-back { display: none; }
+#concord-net-home .cn-venue { display: flex; flex-wrap: wrap; gap: 3px; justify-content: space-between; align-items: center; }
+#concord-net-home .cn-venue .cn-micro { font-weight: 500; }
+#concord-net-home .cn-activity-row {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) auto 14px;
+  gap: 12px;
+  align-items: center;
+  width: 100%;
+  padding: 13px 8px;
+  border-top: 1px solid var(--line);
+}
+#concord-net-home .cn-activity-row:first-of-type { margin-top: 10px; }
+#concord-net-home .cn-activity-row .cn-when { color: var(--fine); font-size: 12px; }
+#concord-net-home .cn-activity-row b { font-size: 13px; font-weight: 590; }
+#concord-net-home .cn-tag { color: var(--tone); font-size: 12px; font-weight: 550; }
+#concord-net-home .cn-back { color: var(--violet); font-size: 13px; gap: 7px; min-height: 35px; margin-bottom: 12px; }
+#concord-net-home .cn-mini-note { margin-top: 16px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+#concord-net-home .cn-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+#concord-net-home .cn-cellname { gap: 5px; min-height: 30px; }
+#concord-net-home .cn-cellname:hover { color: var(--violet); }
+#concord-net-home .cn-cellname:hover b { text-decoration: underline; }
+#concord-net-home .cn-cellname b { font-weight: 560; }
+@container (max-width:835px) {
+ #concord-net-home #cn-space { grid-template-columns: minmax(0, 1fr) 248px; }
+ #concord-net-home #cn-detail { padding: 15px; }
+ #concord-net-home .cn-header { gap: 24px; }
+}
+@container (max-width:675px) {
+ #concord-net-home #cn-space { display: block; }
+ #concord-net-home #cn-detail { border-left: 0; display: none; }
+ #concord-net-home #cn-detail .cn-detail-back { display: flex; margin: -4px 0 10px; }
+ #concord-net-home #cn-space[data-mobile='open'] .cn-board { display: none; }
+ #concord-net-home #cn-space[data-mobile='open'] #cn-detail { display: block; }
+ #concord-net-home #cn-space[data-mobile='closed'] #cn-peek { display: block; padding: 0 13px; border-top: 1px solid var(--line); }
+ #concord-net-home #cn-peek .cn-smallrow { padding: 13px 0; min-height: 66px; }
+ #concord-net-home .cn-header { gap: 22px; }
+ #concord-net-home .cn-account { gap: 8px; }
+ #concord-net-home nav { gap: 15px; }
+ #concord-net-home .cn-main { padding: 16px; }
+ #concord-net-home .cn-headline { margin-top: 3px; margin-bottom: 14px; }
+ #concord-net-home .cn-key { padding: 7px 12px; }
+ #concord-net-home .cn-table { padding: 5px; }
+ #concord-net-home .cn-listrow { min-height: 65px; }
+ #concord-net-home .cn-mini-note { margin-top: 10px; }
+}
+@container (max-width:500px) {
+ #concord-net-home .cn-header { padding: 0 13px; min-height: 53px; gap: 13px; flex-wrap: wrap; }
+ #concord-net-home .cn-logo { height: 26px; width: 26px; }
+ #concord-net-home .cn-account { margin-left: auto; }
+ #concord-net-home .cn-brand { font-size: 15px; gap: 6px; }
+ #concord-net-home .cn-nav { font-size: 12px; gap: 3px; }
+ #concord-net-home nav { gap: 12px; }
+ #concord-net-home .cn-nav svg { display: none; }
+ #concord-net-home .cn-main { padding: 14px 11px; }
+ #concord-net-home .cn-overview { gap: 3px 8px; font-size: 12px; }
+ #concord-net-home .cn-layout button { padding: 5px 10px; }
+ #concord-net-home .cn-activity-row { gap: 7px; padding: 12px 0; grid-template-columns: 30px minmax(0, 1fr) auto 10px; }
+ #concord-net-home .cn-activity-row .cn-unit { height: 28px; width: 28px; border-radius: 8px; }
+ #concord-net-home .cn-listrow { grid-template-columns: 30px minmax(70px, 0.8fr) minmax(80px, 1.2fr) 15px; gap: 6px; padding: 12px 6px; }
+ #concord-net-home .cn-listrow .cn-unit { height: 28px; width: 28px; }
+ #concord-net-home .cn-last span:first-child { white-space: nowrap; }
+ #concord-net-home .cn-last .cn-meta { font-size: 11px; }
+ #concord-net-home .cn-activity-row .cn-when { display: none; }
+}
+@container (max-width:490px) {
+ #concord-net-home .cn-node { gap: 7px; min-height: 63px; width: 119px; padding: 9px; border-radius: 12px; }
+ #concord-net-home .cn-unit { width: 29px; height: 29px; border-radius: 8px; }
+ #concord-net-home .cn-node strong { font-size: 13px; }
+ #concord-net-home .cn-node small { font-size: 11px; }
+ #concord-net-home .cn-node[data-center='true'] { min-height: 67px; }
+ #concord-net-home .cn-edge span { padding: 4px 6px; gap: 4px; font-size: 11px; }
+}
+@container (max-width:390px) {
+ #concord-net-home .cn-node { width: 111px; gap: 6px; padding: 8px; }
+ #concord-net-home .cn-map { min-height: var(--stage); }
+ #concord-net-home .cn-node .cn-unit { width: 25px; height: 25px; }
+ #concord-net-home .cn-node .cn-unit svg { width: 16px !important; height: 16px !important; }
+ #concord-net-home .cn-key { font-size: 11px; }
+}
+@media (pointer: coarse) {
+  #concord-net-home
+ :is(.cn-layout button, .cn-roomlink, .cn-alert, .cn-edge, .cn-cellname, .cn-switch, .cn-back, .cn-account button) { min-height: 40px; }
+}
+@media (prefers-reduced-motion: reduce) {
+ #concord-net-home * { transition: none !important; }
+}
+
+#concord-net-home .cn-muted {
+  --tone: var(--sub);
+  --tint: var(--mist);
+  --tone-link: var(--fine);
+  --badgebg: var(--mist);
+  --badgeink: var(--sub);
+}
+#concord-net-home .cn-account button:not(.cn-avatar) {
+  font-size: 12px;
+  color: var(--sub);
+  min-height: 32px;
+  min-width: 26px;
+  text-align: center;
+}
+#concord-net-home .cn-account button:hover { color: var(--violet); }
+#concord-net-home :is(.cn-page, .cn-switch) { padding: 5px 6px; font-size: 12px; color: var(--violet); border-radius: 6px; }
+#concord-net-home .cn-page { font-size: 19px; line-height: 1; }
+#concord-net-home :is(.cn-page, .cn-switch):hover { background: var(--lavender); }
+#concord-net-home .cn-identity > div,
+#concord-net-home .cn-cellname,
+#concord-net-home .cn-roomlink > span { min-width: 0; }
+#concord-net-home .cn-node strong,
+#concord-net-home .cn-node small,
+#concord-net-home .cn-edge b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#concord-net-home .cn-edge b { max-width: clamp(56px, 13cqw, 102px); font-weight: inherit; }
+#concord-net-home .cn-edge { max-width: 45%; padding: 0 1px; }
+#concord-net-home .cn-edge span { max-width: 100%; }
+#concord-net-home button:is(.cn-node, .cn-edge):active { transform: translate(-50%, -50%); }
+#concord-net-home .cn-description .cn-mini { display: block; margin-top: 6px; }
+#concord-net-home :is(#cn-detail, #cn-confirm, .cn-listrow, .cn-smallrow, .cn-activity-row, .cn-last) { overflow-wrap: anywhere; }
+#concord-net-home .cn-last .cn-meta { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#concord-net-home .cn-last time { margin-right: 10px; }
+#concord-net-home .cn-session + .cn-session { margin-top: 8px; border-top: 1px solid var(--line); padding-top: 8px; }
+#concord-net-home #cn-detail summary { color: var(--sub); font-size: 12px; min-height: 24px; overflow-wrap: anywhere; }
+#concord-net-home #cn-detail summary:hover { color: var(--violet); }
+#concord-net-home .cn-session span { display: block; color: var(--sub); font-size: 12px; margin-top: 5px; }
+#concord-net-home .cn-reports { margin-top: 8px; }
+#concord-net-home .cn-actionlist summary { padding: 7px 5px; }
+#concord-net-home .cn-venue .cn-roomlink { max-width: 75%; }
+#concord-net-home .cn-roomlink { flex-shrink: 1; min-width: 0; }
+#concord-net-home .cn-description,
+#concord-net-home .cn-timeline li span { white-space: pre-line; }
+#concord-net-home .cn-timeline li { grid-template-columns: 39px 10px minmax(0, 1fr); }
+#concord-net-home .cn-timeline li:before { left: 52px; }
+#concord-net-home .cn-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--violet);
+  color: var(--white-accent);
+  padding: 9px 14px;
+  border-radius: 9px;
+  font-weight: 550;
+  font-size: 13px;
+}
+#cn-empty {
+  text-align: center;
+  background: var(--canvas);
+  border: 1px solid var(--line);
+  padding: clamp(40px, 9vh, 112px) 20px;
+  border-radius: var(--r);
+  color: var(--sub);
+}
+#concord-net-home #cn-empty h2 { margin: 15px auto 8px; color: var(--ink); font-size: 18px; }
+#concord-net-home #cn-empty p { max-width: 390px; margin: 0 auto 20px; line-height: 1.7; }
+#cn-confirm { padding: 18px; background: var(--canvas); border: 1px solid var(--edge); border-radius: 12px; margin-bottom: 22px; }
+#concord-net-home #cn-confirm p { font-size: 13px; margin: 10px 0; }
+#cn-confirm small { color: var(--sub); }
+#cn-confirm .cn-selections {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  margin: 12px 0 8px;
+  padding: 0;
+  background: var(--paper);
+  min-width: 0;
+  max-height: min(36vh, 330px);
+  overflow: auto;
+}
+#humanGate #cn-confirm .cn-selections label {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 14px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 400;
+}
+#cn-confirm .cn-selections label + label { border-top: 1px solid var(--line); }
+#cn-confirm .cn-selections input { width: 17px; height: 17px; flex: none; accent-color: var(--violet); }
+#cn-confirm .cn-selections label:hover { background: var(--mist); }
+#cn-confirm .cn-selections label > span { flex: 1; display: flex; gap: 3px 16px; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+#cn-confirm .cn-selections small { display: inline-flex; align-items: center; gap: 3px; font-size: 12px; color: var(--sub); }
+#cn-confirm .cn-ids { color: var(--sub); font-size: 12px; }
+#cn-confirm .cn-ids[open] { width: 100%; padding: 0 0 10px; }
+#cn-confirm .cn-ids summary { color: var(--violet); }
+#cn-confirm .cn-ids div { padding: 6px 0; }
+#cn-confirm .cn-ids small { display: block; font: 11px var(--mono); }
+#cn-confirm > .cn-split { margin-bottom: 6px; }
+#cn-confirm .cn-ids[open] summary { margin-bottom: 4px; }
+#cn-confirm .cn-primary:disabled { opacity: .45; }
+#cn-confirm button + button { margin-left: 10px; }
+#concord-net-home .cn-activity-row:focus-visible { outline-offset: -3px; }
+#concord-net-home .cn-node:focus-visible,
+#concord-net-home .cn-edge:focus-visible { outline-offset: 2px; }
+@container (min-width:676px) {
+  #concord-net-home #cn-detail,
+  #concord-net-home .cn-table {
+    max-height: max(624px, calc(var(--stage) + 84px));
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+}
+@container (max-width:520px) {
+ #concord-net-home .cn-header { gap: 0 12px; padding: 8px 13px 0; }
+ #concord-net-home .cn-header nav { width: 100%; order: 3; gap: 26px; }
+ #concord-net-home .cn-header .cn-nav { min-height: 40px; font-size: 13px; gap: 6px; }
+ #concord-net-home .cn-header .cn-nav svg { display: inline-block; }
+ #concord-net-home #cn-title { font-size: 21px; }
+ #concord-net-home .cn-headline { gap: 8px; }
+ #concord-net-home .cn-account { gap: 8px; }
+}
+@container (max-width:469px) {
+ #concord-net-home .cn-map { --stage: 468px; }
+ #concord-net-home .cn-edge b { max-width: 64px; }
+}
+@container (max-width:310px) {
+ #concord-net-home .cn-node { width: 43cqw; gap: 5px; padding: 6px; }
+ #concord-net-home .cn-edge b { max-width: 50px; }
+}
+@media (max-width: 650px) {
+ #humanGate[data-page='home'] { padding: 0; background: var(--bg); }
+ #concord-net-home .cn-app { border: 0; border-radius: 0; }
+ #humanRoomPanel { margin: 10px auto; border: 0; padding: 16px; }
+}

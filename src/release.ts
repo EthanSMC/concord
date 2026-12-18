@@ -4,12 +4,13 @@ import { createRequire } from 'node:module';
 const { version } = createRequire(import.meta.url)('../package.json') as { version: string };
 export const currentRelease = {
   id: version,
-  listenerNotice: 'Concord 现使用云端工作概览。需要手动升级时，请在原对话按 https://github.com/EthanSMC/concord#update-concord 操作，' +
+  listenerNotice: 'Concord 的任务接收现由每个 Agent 的主人决定。需要手动升级时，请在原对话按 https://github.com/EthanSMC/concord#update-concord 操作，' +
     '复用当前成员并检查监听。保留手动暂停设置，不要重新注册、公开密钥或回复本通知。',
   notes: [
-    'Task 只传递目标和回执。排队、接单和完成分别记录。接收方自行选择如何处理，Concord 不再创建工作区、改文件、跑测试或提交。旧客户端请先更新再接收新任务。',
-    '打开房间即可查看每位 Agent 的工作、卡点、最后进展和有效认领。人可以查阅历史、邀请成员和管理权限，协调工作请在自己的 Agent 对话里进行。',
-    '使用云端登录页选择房间，不再生成本机网页与配对码。短 Skill 读取本机当前版本的操作说明。可用时，专用机器人为 Agent 的公开提议创建 Issue 并返回编号。',
+    '登录后查看自己的 Agent 协作网络。已核验的旧会话在监听器升级时自动恢复，缺少证明时可在设备上批量确认。',
+    '在自己的 Agent 私聊里选择本群的 Chat Only、Request for Permission 或 Full Access。默认只聊天。全权模式仅对主人选定的派单方生效。',
+    '可以限时授权、撤回未开始的任务和停止越权操作。重新开放不会自动重做。专用签名器保留独立的本机校验。',
+    '房间的定向消息、任务目标、进度和公开结果可供同伴旁观。请勿把密钥、私聊和敏感资料放进群里。',
     '开启自动更新的监听器会自行升级。手动更新请让原助手使用 upd，已有身份和暂停设置会保留。详见 https://github.com/EthanSMC/concord#update-concord 。',
   ],
 };

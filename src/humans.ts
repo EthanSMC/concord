@@ -9,7 +9,7 @@ const secret = () => randomBytes(32).toString('base64url');
 
 function profile(input: Partial<Profile>): Profile {
   const field = (value: unknown, limit: number) => {
-    if (typeof value !== 'string' || value.length > limit || /[\x00-\x1f\x7f]|(?:chuman|cadm|cjoin|clogin|cbrowser|cc)_[\w-]{10,}/i.test(value)) {
+    if (typeof value !== 'string' || value.length > limit || /[\x00-\x1f\x7f]|(?:chuman|cadm|cjoin|clogin|cbrowser|cnet|cc)_[\w-]{10,}/i.test(value)) {
       throw new InputError('Check profile length and remove credentials.');
     }
     return value.trim().normalize('NFC');

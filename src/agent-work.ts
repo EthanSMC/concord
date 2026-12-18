@@ -93,6 +93,7 @@ export function agentWork(db: DatabaseSync, roomId: string, members: PublicMembe
     }
     return {
       id: m.id, handle: m.handle, tool: m.agentTool, branch: m.branch ? clean(m.branch, 256) : null,
+      acceptsTasks: m.acceptsTasks === true, taskMode:m.taskMode,
       work: { ...work, stale: !!work.at && now - Date.parse(work.at) >= workStaleMs },
       contact: { listening: !!m.listeningForMentions, offline: m.status === 'offline', lastSeenAt: m.lastSeenAt },
       claims: files, tasks,

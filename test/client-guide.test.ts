@@ -79,7 +79,11 @@ test('guidance is local only and cannot borrow a full identity, including in ano
     assert.doesNotMatch(JSON.stringify(data),/cadm_|chuman_|cc_|cjoin_/);
     assert.ok(!JSON.stringify(data).includes(old.env.CODEX_THREAD_ID));
     assert.equal((await guide({})).state,'exact_session_required');
-    assert.equal((await guide({CODEX_THREAD_ID:randomUUID()})).state,'other_session');
+    const another=await guide({CODEX_THREAD_ID:randomUUID()});
+    assert.equal(another.state,'other_session');
+    assert.equal(another.privateRecovery.at(-1),'network-recover');
+    assert(!JSON.stringify(another.privateRecovery).includes(a.id));
+    assert.equal((await guide({...old.env,CONCORD_NETWORK_AUTO:'0'})).privateRecovery,undefined);
     assert.equal(store.getLatestEventSeq(room.id),seq);
     assert(!existsSync(join(root,'node_modules')));
   }finally{process.chdir(before)}
@@ -98,6 +102,7 @@ test('a project applicant never gets full-member commands, even after scoped app
     await discover(['--expect-project',bind.projectFingerprint]);
     const info=await guide();
     assert.equal(info.state,'restricted');
+    assert.equal(info.privateRecovery,undefined);
     assert.deepEqual(Object.keys(info.actions),['inbox']);
     assert(!readdirSync(join(fresh.home,'.concord')).some(n=>n.startsWith('human-')));
   }finally{process.chdir(prev)}

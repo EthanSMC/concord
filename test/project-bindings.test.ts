@@ -62,6 +62,7 @@ test('one explicit create-project creates an identity, a binding and a bounded s
   const { humanKey } = await account();
   const first = await owner();
   assert.equal(first.state, 'connected', first.reason || first.state);
+  assert.deepEqual(first.taskConsent.choices, ['Chat Only','Request for Permission','Full Access']);
   assert.equal(first.binding.delegation, 'created');
   assert.equal(first.binding.historyMax, 'none');
   assert.ok(first.binding.expiresInSeconds <= 86400 && first.binding.expiresInSeconds > 86300);
@@ -69,6 +70,7 @@ test('one explicit create-project creates an identity, a binding and a bounded s
   assert.equal(first.listener.reason, 'opted-out');
   const retry = await owner();
   assert.equal(retry.session, first.session);
+  assert.equal(retry.taskConsent, undefined);
   assert.equal(retry.binding.delegation, 'reused');
   assert.equal(retry.binding.expiresAt, first.binding.expiresAt);
   const room = store.getRoom(first.roomId)!;

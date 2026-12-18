@@ -1408,6 +1408,9 @@
       .work-contact { gap: 5px; margin-top: 3px; font-size: 12px; color: var(--muted); flex-wrap: wrap }
       .work-contact:before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--border-strong) }
       .work-contact.on:before { background: var(--emerald); box-shadow: 0 0 0 2px color-mix(in srgb,var(--emerald) 12%,transparent) }
+      .work-intake { display: inline-flex; white-space: nowrap; padding: 1px 6px; margin-left: 2px;
+        font-size: 11px; line-height: 1.5; border-radius: 5px; color: var(--muted); background: var(--panel-2) }
+      .work-intake.open { color: var(--accent); background: var(--wash) }
       .work-row[data-state=working], .work-row[data-state=done] { --tone: var(--emerald) }
       .work-row[data-state=blocked] { --tone: var(--rose) }
       .work-row[data-state=reviewing] { --tone: var(--accent) }
@@ -1494,6 +1497,18 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         <path d="M4 19V5a2 2 0 0 1 2-2h14v18H6a2 2 0 0 1 0-4h14M9 3v14M13 7h3" />
       </symbol>
       <symbol id="i-commit" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M2 12h6m8 0h6"/></symbol>
+      <symbol id="i-workflow" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/><path d="M7 11v3a3 3 0 0 0 3 3h3"/></symbol>
+      <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 2 10 5-10 5L2 7zM2 12l10 5 10-5M2 17l10 5 10-5"/></symbol>
+      <symbol id="i-network" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="16" y="16" width="6" height="6" rx="1"/><path d="M12 8v4m-7 4v-4h14v4"/></symbol>
+      <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 5h13M3 5h.2M8 12h13M3 12h.2M8 19h13M3 19h.2"/></symbol>
+      <symbol id="i-laptop" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="12" rx="2"/><path d="m4 16-2 3a1 1 0 0 0 1 1h18a1 1 0 0 0 1-1l-2-3"/></symbol>
+      <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3M19 9h3m-3 6h3"/></symbol>
+      <symbol id="i-terminal" viewBox="0 0 24 24"><path d="m4 5 7 7-7 7m8 0h8"/></symbol>
+      <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4m-4 0h8"/></symbol>
+      <symbol id="i-move-right" viewBox="0 0 24 24"><path d="M2 12h20m-5-5 5 5-5 5"/></symbol>
+      <symbol id="i-next" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+      <symbol id="i-pause" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="M10 9v6m4-6v6"/></symbol>
+      <symbol id="i-hash" viewBox="0 0 24 24"><path d="m10 3-4 18M18 3l-4 18M3 9h18M3 15h18"/></symbol>
       <symbol id="i-refresh" viewBox="0 0 24 24">
         <path d="M20 5v5h-5M4 19v-5h5M20 10A8.25 8.25 0 0 0 5 7M4 14a8.25 8.25 0 0 0 15 3"/>
       </symbol>
@@ -1696,22 +1711,75 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           <div class="row"><button id="copyHuman" class="btn" data-zh="复制 Key">Copy key</button><button id="savedHuman" class="btn btn-primary" data-zh="我已保存，继续">I saved it</button></div>
         </div>
         <div id="humanHome" hidden>
-          <div id="personCard" class="person-row"></div>
-          <div class="room-head">
-            <h1 data-zh="我的房间">My rooms</h1><span class="spacer"></span>
-            <button class="btn" id="joinHumanRoom" data-zh="加入">Join</button>
-            <button class="btn btn-primary" id="createHumanRoom"><svg aria-hidden="true"><use href="#i-plus"></use></svg><span data-zh="新建房间">New room</span></button>
+          <div id="concord-net-home" hidden>
+            <div class="cn-app">
+              <header class="cn-header">
+                <div class="cn-brand"><span class="cn-logo"><svg aria-hidden="true"><use href="#i-messages-square"></use></svg></span>Concord</div>
+                <nav data-title="Personal space|个人空间">
+                  <button type="button" class="cn-nav" data-nav="network" aria-pressed="true"><svg aria-hidden="true"><use href="#i-workflow"></use></svg><span data-zh="我的网络">My network</span></button>
+                  <button type="button" class="cn-nav" data-nav="rooms" aria-pressed="false"><svg aria-hidden="true"><use href="#i-layers"></use></svg><span data-zh="房间">Rooms</span></button>
+                </nav>
+                <div class="cn-account">
+                  <button type="button" class="langBtn" title="Language">中文</button>
+                  <button type="button" data-cmd="theme" data-title="Change theme|切换主题"><svg aria-hidden="true"><use href="#i-sun-moon"></use></svg></button>
+                  <button type="button" class="cn-avatar" id="cn-avatar" data-cmd="profile" data-title="Edit profile|编辑资料"></button>
+                  <button type="button" data-cmd="logout" data-title="Sign out|退出登录"><svg aria-hidden="true"><use href="#i-log-out"></use></svg></button>
+                </div>
+              </header>
+              <main class="cn-main" id="cn-main">
+                <div id="cn-confirm" hidden></div>
+                <div class="cn-headline">
+                  <div>
+                    <h1 id="cn-title" data-zh="我的 Agent 协作网络">My Agent network</h1>
+                    <div class="cn-overview" id="cn-overview"></div>
+                  </div>
+                  <div class="cn-layout" id="cn-layout" role="group" data-title="View|查看方式" hidden>
+                    <button data-layout="graph" aria-pressed="true" type="button"><svg aria-hidden="true"><use href="#i-network"></use></svg><span data-zh="关系图">Graph</span></button>
+                    <button data-layout="list" aria-pressed="false" type="button"><svg aria-hidden="true"><use href="#i-list"></use></svg><span data-zh="列表">List</span></button>
+                  </div>
+                </div>
+                <section id="cn-empty" role="status"></section>
+                <div id="cn-space" hidden>
+                  <div class="cn-board">
+                    <section id="cn-diagram" class="cn-diagram" data-title="Directed tasks|有记录的定向任务">
+                      <div id="cn-map" class="cn-map">
+                        <svg id="cn-arcs" width="100%" height="100%" focusable="false" aria-hidden="true"></svg>
+                        <div id="cn-links"></div>
+                        <div id="cn-nodes"></div>
+                      </div>
+                      <div class="cn-key">
+                        <span><svg aria-hidden="true"><use href="#i-move-right"></use></svg><span data-zh="发起方到接收方">Sender to recipient</span></span>
+                        <span class="cn-meta" id="cn-slice"></span>
+                      </div>
+                    </section>
+                    <section id="cn-list" class="cn-table" data-title="By Agent|按 Agent 查看" hidden></section>
+                  </div>
+                  <div id="cn-peek"></div>
+                  <aside id="cn-detail" data-title="Collaboration details|协作详情"></aside>
+                </div>
+                <div id="cn-activity"></div>
+              </main>
+            </div>
+            <div id="cn-announce" class="cn-sr" role="status" aria-live="polite" aria-atomic="true"></div>
           </div>
-          <form class="human-form stack" id="humanCreate" hidden>
-            <input class="input" id="humanRoomName" required maxlength="100" placeholder="Room name" data-ph="房间名称" />
-            <input class="input" id="humanRepo" maxlength="512" placeholder="GitHub owner/repo (optional)" data-ph="GitHub 用户名/仓库名（选填）" />
-            <button class="btn btn-primary" data-zh="创建并进入">Create and open</button>
-          </form>
-          <form class="human-form stack" id="humanJoin" hidden>
-            <input class="input" id="humanInvite" type="password" autocomplete="off" required placeholder="Private invitation or legacy admin key" data-ph="粘贴邀请链接或原房主密钥" />
-            <button class="btn btn-primary" data-zh="确认加入">Join room</button>
-          </form>
-          <div id="humanRooms"></div>
+          <div id="humanRoomPanel">
+            <div id="personCard" class="person-row"></div>
+            <div class="room-head">
+              <h1 data-zh="我的房间">My rooms</h1><span class="spacer"></span>
+              <button class="btn" id="joinHumanRoom" data-zh="加入">Join</button>
+              <button class="btn btn-primary" id="createHumanRoom"><svg aria-hidden="true"><use href="#i-plus"></use></svg><span data-zh="新建房间">New room</span></button>
+            </div>
+            <form class="human-form stack" id="humanCreate" hidden>
+              <input class="input" id="humanRoomName" required maxlength="100" placeholder="Room name" data-ph="房间名称" />
+              <input class="input" id="humanRepo" maxlength="512" placeholder="GitHub owner/repo (optional)" data-ph="GitHub 用户名/仓库名（选填）" />
+              <button class="btn btn-primary" data-zh="创建并进入">Create and open</button>
+            </form>
+            <form class="human-form stack" id="humanJoin" hidden>
+              <input class="input" id="humanInvite" type="password" autocomplete="off" required placeholder="Private invitation or legacy admin key" data-ph="粘贴邀请链接或原房主密钥" />
+              <button class="btn btn-primary" data-zh="确认加入">Join room</button>
+            </form>
+            <div id="humanRooms"></div>
+          </div>
         </div>
         <div role="status" id="humanNote" aria-live="polite"></div>
       </div>
@@ -1884,7 +1952,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
               <small id="roomRef"></small>
               <small class="thread-name" id="versionInfo" hidden></small>
             </div>
-            <button class="tool remote-only" id="myRoomsBtn" hidden><svg aria-hidden="true"><use href="#i-users"></use></svg><span data-zh="我的房间">My rooms</span></button>
+            <button class="tool remote-only" id="myRoomsBtn" hidden><svg aria-hidden="true"><use href="#i-workflow"></use></svg><span data-zh="我的网络">My network</span></button>
             <button class="tool" id="nameBtn">
               <svg aria-hidden="true"><use href="#i-pencil"></use></svg>
               <span data-zh="更改昵称">Display name</span>
@@ -2468,12 +2536,13 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       }
 
       const cloud = hosted;
-      let person, pendingInvite = '', humanBusy = false;
+      let person, pendingInvite = '', pendingNetwork = '', humanBusy = false;
       function humanNote(message = '', error = false) {
         $('humanNote').textContent = message;
         $('humanNote').className = error ? 'error' : 'hint';
       }
       function humanPage(page) {
+        if (page !== 'Home') networkHome?.close();
         if (!$('tasksView').hidden) resetTasks();
         if (page === 'SignIn') $('ownerRedeem').onclick = null;
         for (const id of ['app', 'authGate', 'inviteGate']) $(id).style.display = 'none';
@@ -2500,12 +2569,13 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             409: t('This room is already linked.', '该房间已绑定其他身份。'),
             429: t('Try again in one minute.', '操作频繁，请稍后重试。'),
           };
-          if (res.status === 401 && person) {
+          if (res.status === 401 && person && (key === person.id || key?.startsWith(person.id + ':'))) {
             person = null;
             localStorage.removeItem('concord_person');
             humanPage('SignIn');
+            humanNote(messages[401], true);
           }
-          throw Error(messages[res.status] || t('Cannot reach Concord.', '服务暂时不可用，请重试。'));
+          throw Object.assign(Error(messages[res.status] || t('Cannot reach Concord.', '服务暂时不可用，请重试。')), { status: res.status });
         }
         return res.json();
       }
@@ -2536,6 +2606,10 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       }
       function humanHome() {
         humanPage('Home');
+        renderHumanRooms();
+        networkHome?.open();
+      }
+      function renderHumanRooms() {
         const p = person.profile;
         $('personCard').innerHTML = avatar(p.name, 'human', null, p) + '<div><b>' + escapeHtml(p.name) +
           '</b><p class="hint">' + escapeHtml(p.bio) + '</p></div><button class="btn" id="editPerson">' +
@@ -2554,34 +2628,43 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         }).join('');
       }
       async function enterHumanRoom(roomId) {
-        const key = person.id + ':' + roomId;
+        const who = person.id, key = who + ':' + roomId;
         const board = await humanRequest('board', 'GET', undefined, key);
+        if (person?.id !== who) return;
         if (board.room.id !== roomId) throw Error(t('Room mismatch.', '房间不匹配。'));
         localStorage.setItem('concord_key', key);
         state.inviteJoinKey = pendingInvite = '';
         $('humanInvite').value = '';
+        networkHome?.close();
         $('humanGate').hidden = true;
         await bootstrap(board);
       }
       async function afterSignIn() {
-        humanHome();
         if (pendingInvite) {
-          const result = await humanRequest('human/join', 'POST', { invite: pendingInvite });
-          await enterHumanRoom(result.roomId);
-        }
+          try {
+            const result = await humanRequest('human/join', 'POST', { invite: pendingInvite });
+            await enterHumanRoom(result.roomId);
+          } catch (error) {
+            if (person) humanHome();
+            throw error;
+          }
+        } else humanHome();
       }
       async function openHumanGate(message = '') {
         humanPage('SignIn');
         if (message) return humanNote(message, true);
         const saved = localStorage.getItem('concord_person');
+        if (!saved && pendingNetwork) humanNote(t('Sign in to review a private Agent link.', '请先登录，再核对要关联的 Agent。'));
         if (saved) await humanAction(async () => {
           rememberPerson(await humanRequest('human', 'GET', undefined, saved));
           await afterSignIn();
         });
       }
       async function signOutHuman() {
-        const id = localStorage.getItem('concord_person');
+        const id = person?.id || localStorage.getItem('concord_person');
         if (id) await humanRequest('human/logout', 'POST', {}, id);
+        networkHome?.close();
+        person = null;
         localStorage.removeItem('concord_person');
         localStorage.removeItem('concord_key');
         location.replace('/');
@@ -2669,6 +2752,12 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         $('publicUrlInput').value = savedUrl || window.location.origin;
         $('tunnelCmd').textContent = `cloudflared tunnel --url ${window.location.origin}`;
 
+        if (cloud && /^#network(?:-batch)?=/.test(location.hash)) {
+          pendingNetwork = { ticket: location.hash.slice(location.hash.indexOf('=') + 1),
+            batch: location.hash.startsWith('#network-batch=') };
+          history.replaceState({}, '', '/');
+          return openHumanGate();
+        }
         if (cloud && location.hash === '#login') {
           history.replaceState({}, '', '/');
           return openHumanGate();
@@ -2695,6 +2784,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           return;
         }
 
+        if (!initialBoard && cloud && state.key.startsWith('person_')) return openHumanGate();
         if (!state.key) {
           if (cloud) return openHumanGate();
           showAuthGate();
@@ -3518,6 +3608,10 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         }
       }
       function taskHint(card) {
+        if (card.permission === 'waiting') return t('Awaiting the recipient’s owner', '等待接收方主人许可');
+        if (card.permission === 'cancelled') return t('Withdrawn by sender', '发起方已撤回');
+        if (card.permission === 'stopped') return t('Stopped · New approval needed', '已停止，继续需要重新许可');
+        if (card.unresolved) return t('Verify prior action before continuing', '上一步结果待核实');
         const m = card.message;
         const agent = state.board.members.find(a => a.handle === m.toHandle);
         if (card.status === 'pending') {
@@ -3668,7 +3762,11 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           (expanded ? ' open' : '') + '><summary class="work-grid"><span class="work-person">' +
           avatar(a.handle, a.tool) + '<span class="work-name"><strong>' + e(a.handle) + '</strong>' +
           (!a.handle.endsWith('/' + a.tool) ? '<span class="work-subline"> · ' + e(a.tool) + '</span>' : '') +
-          '<span class="work-contact' + (connected ? ' on' : '') + '">' + contact + '</span></span></span>' +
+          '<span class="work-contact' + (connected ? ' on' : '') + '">' + contact +
+          (typeof a.acceptsTasks === 'boolean' ? '<span class="work-intake' + (a.acceptsTasks ? ' open' : '') + '">' +
+            (a.taskMode==='full_access'?'Full Access':a.taskMode==='request_permission'?t('Ask first','需许可'):a.taskMode==='chat_only'?t('Chat Only','仅聊天'):
+              a.acceptsTasks ? t('Accepting tasks', '可接单') : t('Tasks off', '不接单')) + '</span>' : '') +
+          '</span></span></span>' +
           '<span class="work-body"><span class="work-title">' + focus + '<small>' + source + '</small></span>' +
           '<span class="work-line">' + e(title) + '</span>' +
           (w.reason ? '<span class="work-reason">' + e(w.reason) + '</span>' : '') + '</span>' +
@@ -3808,7 +3906,10 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
               const status = report ? (report.stale ? t('Last known', '旧记录') : workLabel(report.state)) :
                 agent ? labels[m.status] || m.status : '';
               const reception = agent && (listening || m.status !== 'offline') ? availability(m) : '';
-              const info = [card && '@' + m.handle, card?.bio, status, reception, m.branch, relTime(m.lastSeenAt)]
+              const intake = agent && typeof m.acceptsTasks === 'boolean'
+                ? (m.taskMode==='full_access'?'Full Access':m.taskMode==='request_permission'?'Request for Permission':
+                  m.taskMode==='chat_only'?'Chat Only':m.acceptsTasks ? t('Accepting tasks', '可接单') : t('Tasks off', '不接单')) : '';
+              const info = [card && '@' + m.handle, card?.bio, status, intake, reception, m.branch, relTime(m.lastSeenAt)]
                 .filter(Boolean)
                 .map(escapeHtml)
                 .join(' · ');
@@ -4687,8 +4788,10 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       });
 
       window.addEventListener('hashchange', () => {
-        if (location.hash.startsWith('#owner=') || location.hash === '#login') location.reload();
+        if (location.hash.startsWith('#owner=') || /^#network(?:-batch)?=/.test(location.hash) || location.hash === '#login') location.reload();
       });
+      /* Hosted network view */
+      const networkHome = cloud && typeof createNetworkHome === 'function' ? createNetworkHome() : null;
       translate();
       bootstrap();
     </script>

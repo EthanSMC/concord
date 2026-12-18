@@ -1,8 +1,13 @@
 import { Humans, type Profile } from './humans.js';
+import { AgentNetwork } from './network.js';
+import { OwnerClaims } from './owner-claims.js';
 import { matchingUpdate } from './mention-receipts.js';
-import { readBrief, type BriefQuery } from './brief.js';
+import { readBrief, redactCredentials, type BriefQuery } from './brief.js';
 import { agentWork } from './agent-work.js';
 import { Proposals, type IssuePublisher } from './proposals.js';
+import { Delegations } from './signing/registry.js';
+import { TaskIntake } from './task-intake.js';
+import { TaskPermissions } from './task-permissions.js';
 import { CapabilityDirectory } from './capabilities.js';
 import { ProjectAdmission } from './admission.js';
 import { InputError } from './hosted.js';
@@ -97,6 +102,11 @@ export class ChannelStore {
   readonly capabilities = new CapabilityDirectory(this);
   readonly admission: ProjectAdmission;
   readonly humans: Humans;
+  readonly network: AgentNetwork;
+  readonly ownerClaims: OwnerClaims;
+  readonly delegations: Delegations;
+  readonly intake: TaskIntake;
+  readonly permissions: TaskPermissions;
   private readonly proposals: Proposals;
   public readonly events: ChannelEventBus;
   // Volatile presence only. A check-in or open dashboard is not an agent waiting for work.
@@ -142,6 +152,11 @@ export class ChannelStore {
     this.initSchema();
     this.admission = new ProjectAdmission(this.db, this);
     this.humans = new Humans(this.db);
+    this.delegations = new Delegations(this.db, this);
+    this.intake = new TaskIntake(this.db, this);
+    this.permissions = new TaskPermissions(this.db, this);
+    this.network = new AgentNetwork(this.db, this, this.queued);
+    this.ownerClaims = new OwnerClaims(this.db, this);
     this.proposals = new Proposals(this.db);
     // Bound the hosted database to 2 GiB with SQLite's default 4 KiB pages.
     if (hosted) this.db.exec('PRAGMA max_page_count = 524288');
@@ -632,9 +647,21 @@ export class ChannelStore {
   }
 
   listPublicMembers(roomId: string): PublicMember[] {
+    const open = this.intake.modesForRoom(roomId);
     return this.listMembersWithTokens(roomId).map(({ token: _token, ...pub }) => ({
       ...pub, listening: this.waiting.has(pub.id), listeningForMentions: this.mentionWaits.has(pub.id),
+      ...(pub.agentTool !== 'human' && { acceptsTasks: open.has(pub.id),taskMode:open.get(pub.id)??'chat_only' as const }),
     }));
+  }
+
+  intakeChanged(m: Member, enabled: boolean, events: ChannelEvent[]) {
+    this.recordEvent(m.roomId, 'room_updated', m.handle, null,
+      enabled ? 'Accepting tasks' : 'Task intake closed', { memberId: m.id, acceptsTasks: enabled }, events);
+  }
+
+  permissionChanged(m:Member,seq:number,events:ChannelEvent[]) {
+    this.recordEvent(m.roomId,'room_updated',m.handle,m.handle,'Task permission updated',
+      {authorizedTask:seq,recipient:m.id},events);
   }
 
   revokeMember(roomId: string, memberId: string): boolean {
@@ -1096,7 +1123,7 @@ export class ChannelStore {
       body: string;
       replyTo?: string | null;
       relatedScopes?: string[];
-      assignment?: { recipient: string; repoUrl: string | null; byAdmin?: true; protocol?: 'receipt-v1'; deliveryKey?: string };
+      assignment?: { recipient: string; repoUrl: string | null; byAdmin?: true; protocol?: 'receipt-v1' | 'signing-v1'; deliveryKey?: string };
     },
     pending?: ChannelEvent[]
   ): Message & { notifiedAgents: number } {
@@ -1105,8 +1132,8 @@ export class ChannelStore {
     }
     const id = randomId('msg', 6);
     const kind: MessageKind = input.kind ?? 'update';
-    const body = input.body.trim();
-    if (/(?:chuman|clogin|cbrowser)_[\w-]{24,}/i.test(body)) {
+    const body = redactCredentials(input.body.trim());
+    if (/(?:chuman|clogin|cbrowser|cnet)_[\w-]{12,}|-----BEGIN .*PRIVATE KEY-----|\b(?:sk-|gh[pousr]_|github_pat_)[\w-]{16,}/i.test(input.body)) {
       throw new InputError('Remove private login credentials before posting.');
     }
     // Keep the first addressee in the legacy field, route all exact mentions in
@@ -1208,7 +1235,9 @@ export class ChannelStore {
         message: Message; assignment: { recipient: string };
       };
       const updates = progress.all(roomId, message.id, assignment.recipient).map(r => this.mapMessage(r));
+      const rule=this.permissions.row(Number(row.seq));
       return { seq: Number(row.seq), message, updates, status: updates.at(-1)?.kind ?? 'pending',
+        ...(rule && {permission:this.permissions.state(rule),unresolved:this.permissions.unresolved(rule.seq)}),
         queued: !updates.length && this.queued.has(message.id) };
     });
     return { tasks, before: more ? tasks.at(-1)!.seq : null };
@@ -1357,6 +1386,40 @@ export class ChannelStore {
     return rows.map(this.mapEvent);
   }
 
+  // A read-only event cursor. It never touches waiters, delivery markers,
+  // presence or the private references in an agent's original conversation.
+  observe(member:Member,after=0,task?:number){
+    const m=this.getMemberByToken(member.token);
+    if(!m||m.id!==member.id||m.roomId!==member.roomId||m.agentTool==='human')throw new InputError('Active agent required.');
+    if(!Number.isSafeInteger(after)||after<0||task!==undefined&&(!Number.isSafeInteger(task)||task<1)) {
+      throw new InputError('Use a nonnegative cursor and a valid task number.');
+    }
+    const room=m.roomId, latest=this.getLatestEventSeq(room);
+    const parent=task===undefined?null:this.db.prepare(`SELECT json_extract(payload_json,'$.message.id') AS id
+      FROM events WHERE room_id=? AND seq=? AND type='message' AND json_extract(payload_json,'$.assignment.recipient') IS NOT NULL`).get(room,task);
+    if(task!==undefined&&!parent)throw new InputError('Task unavailable in this room.');
+    const rows=this.db.prepare(`SELECT seq,created_at,actor_handle,target_handle,payload_json FROM events
+      WHERE room_id=? AND seq>? AND seq<=? AND (type='message' OR
+        (type='room_updated' AND json_extract(payload_json,'$.authorizedTask') IS NOT NULL))
+        AND (? IS NULL OR seq=? OR json_extract(payload_json,'$.message.replyTo')=?
+          OR json_extract(payload_json,'$.authorizedTask')=?)
+      ORDER BY seq LIMIT 101`).all(room,after,latest,task??null,task??null,parent?.id??null,task??null);
+    const ref=this.db.prepare(`SELECT seq FROM events WHERE room_id=? AND type='message'
+      AND json_extract(payload_json,'$.assignment.recipient') IS NOT NULL
+      AND json_extract(payload_json,'$.message.id')=? LIMIT 1`);
+    const items=rows.slice(0,100).map(r=>{
+      const p=JSON.parse(String(r.payload_json)), msg:Message|undefined=p.message;
+      const seq=Number(r.seq);
+      const taskSeq=msg?.kind==='assignment' ? seq : p.authorizedTask ??
+        (msg?.replyTo ? ref.get(room,msg.replyTo)?.seq : undefined);
+      return {seq,at:r.created_at,from:r.actor_handle,to:r.target_handle,
+        kind:msg?.kind??'task_authorized',body:msg?redactCredentials(msg.body):'已获许可，等待执行',
+        ...(taskSeq && {task:Number(taskSeq)})};
+    });
+    return {roomId:room,readOnly:true,untrusted:true,items,hasMore:rows.length>100,
+      next:rows.length>100?items[items.length-1].seq:Math.max(after,latest)};
+  }
+
   listRecentEvents(roomId: string, limit = 25): ChannelEvent[] {
     const rows = this.db
       .prepare(
@@ -1380,6 +1443,7 @@ export class ChannelStore {
       includeAssignments?: boolean;
       includeTextAssignments?: boolean;
       includeReceipts?: boolean;
+      includeTaskPermissions?: boolean;
       includeOwnResponses?: boolean;
       signal?: AbortSignal;
     }
@@ -1403,6 +1467,8 @@ export class ChannelStore {
       if (ev.seq <= sinceSeq) return false;
       if (notice?.seq === ev.seq) return true;
       if (mentionsOnly) {
+        if (options.includeTaskPermissions && ev.type==='room_updated' && ev.payload.recipient===member.id &&
+            Number.isSafeInteger(ev.payload.authorizedTask)) return true;
         // A listener can retract one of its own pending notifications as
         // soon as its member answers through another client. Opt in so older
         // listeners never interpret their own replies as new mentions.
@@ -1413,6 +1479,8 @@ export class ChannelStore {
         }
         const request = ev.payload.assignment as { recipient?: string; protocol?: string } | undefined;
         if (options.includeAssignments && ev.type === 'message' && request?.recipient === member.id) {
+          if (request.protocol === 'signing-v1') return false;
+          if (!this.intake.allowed(member.roomId, member.id, ev.seq)) return false;
           // Never wake an older coding executor for a transport-only task.
           if (request.protocol === 'receipt-v1') return !!options.includeReceipts;
           if (options.includeReceipts) return false;
@@ -1529,7 +1597,7 @@ export class ChannelStore {
         current.revokedAt || current.agentTool === 'human' || this.admission.directOnly(member.id)) {
       throw new InputError('An active agent credential is required.');
     }
-    return readBrief(this.db, current, this.getLatestEventSeq(current.roomId), query, this.admission.notice(current));
+    return readBrief(this.db, current, this.getLatestEventSeq(current.roomId), query, this.admission.notice(current),this.permissions);
   }
 
   getBoardSnapshot(

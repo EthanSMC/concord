@@ -3,6 +3,7 @@ import type { z } from 'zod';
 import type { ChannelStore } from './store.js';
 import type { ChannelEvent, Room } from './types.js';
 import { githubRepoUrl } from './repository.js';
+import { intakeQuestion } from './task-intake.js';
 import * as wire from './admission-proof.js';
 import { digest, parse, projectTag, requireAccess } from './admission-proof.js';
 
@@ -38,11 +39,12 @@ export class ProjectBindings {
     const room = this.store.createRoom(intent.name, repoUrl);
     this.store.humans.link(person, room.id, null);
     const member = this.store.createMember(room.id, { owner: intent.owner, agentTool: intent.tool }, events);
+    if (intent.taskPublicKey) this.store.intake.bind(member, intent.taskPublicKey);
     const joinedSeq = this.store.getLatestEventSeq(room.id);
     this.db.prepare('INSERT INTO admission_setups VALUES(?,?,?,?,?,?,?)')
       .run(key, person, fingerprint, room.id, member.id, joinedSeq, now);
     return { roomId: room.id, memberId: member.id, accessKey: member.token, adminToken: room.adminToken,
-      joinedSeq, repoUrl, recovered: false };
+      joinedSeq, repoUrl, recovered: false, taskConsent: intakeQuestion };
   }
 
   verifyOwner(room: Room, certificate: z.infer<typeof wire.certificate>) {

@@ -65,7 +65,9 @@ async function fixture(t: TestContext, opts: { native?: boolean; auto?: boolean 
       return res.end(JSON.stringify(feed.bundle));
     }
     if (!feed.announced && dest.pathname === '/api/agent/wait') dest.searchParams.delete('check_update');
-    const proxy = request(dest, { method: req.method, headers: { ...req.headers, host: dest.host } }, reply => {
+    // The offline test gateway represents the public origin. Membership
+    // proofs are signed for that origin, including its random port.
+    const proxy = request(dest, { method: req.method, headers: req.headers }, reply => {
       res.writeHead(reply.statusCode!, reply.headers);
       reply.pipe(res);
     });
@@ -157,6 +159,28 @@ test('a real release resumes the original agent with no replay, including a ment
   assert.equal((await run('status')).tasksEnabled, false);
   assert.equal(store.listenerNotice(store.getMemberById(id)!), undefined);
   assert.equal(feed.downloads, 1);
+});
+
+test('signed listener handoff restores the network without another connect or a user turn',posix,async t=>{
+  const {home,store,url,client,room,prefix,id,result,feed,announce,listening,calls}=await fixture(t,{native:true});
+  await until(listening,'old listener');
+  const pid=read(prefix+'.pid').pid;
+  const before=readFileSync(result.sessionFile,'utf8');
+  const {humanKey}=await client.run(['human','new'],{},home,url);
+  const person=store.humans.resolve(humanKey)!;
+  store.humans.link(person,room.id,null);
+  assert.equal(store.network.snapshot(person).agents.length,0);
+  announce();
+  await until(()=>read(prefix+'.pid').version===latest && listening() &&
+    store.network.snapshot(person).agents.length===1,'network restoration');
+  const [restored]=store.network.snapshot(person).agents;
+  assert.equal(restored.sessions[0].memberId,id);
+  assert.equal(restored.sessions[0].acceptsTasks,false);
+  assert.equal(store.listPublicMembers(room.id).length,1);
+  assert.equal(read(prefix+'.pid').pid,pid);
+  assert.equal(readFileSync(result.sessionFile,'utf8'),before);
+  assert.equal(feed.downloads,1);
+  assert(!existsSync(calls));
 });
 
 test('a bad release or unavailable service cannot replace the session or stop delivery', posix, async t => {

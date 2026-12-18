@@ -192,7 +192,7 @@ export class ProjectAdmission {
       const { application: row, grant } = this.prove(action, proof, now);
       const member = this.guest(row, grant);
       requireAccess(proof.seq > row.after_seq! && this.directMessage(member, proof.seq));
-      requireAccess(!/(?:cadm|cjoin|cc|chuman|clogin|cbrowser)_[\w-]{12,}|#local=|-----BEGIN .*PRIVATE KEY-----/i.test(proof.body),
+      requireAccess(!/(?:cadm|cjoin|cc|chuman|clogin|cbrowser|cnet)_[\w-]{12,}|#local=|-----BEGIN .*PRIVATE KEY-----/i.test(proof.body),
         'private_text', 400);
       const result = this.store.replyToMention(member, proof.seq, proof.body, events);
       requireAccess(result);

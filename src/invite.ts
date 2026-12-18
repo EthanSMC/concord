@@ -15,7 +15,7 @@ export function inviteGuide(room: Room, service: string) {
     ...(official ? [
       'With Node.js 22+, verify the pinned client and dashboard at ' + readme + '. Skip connect. In the project directory set CONCORD_INVITE to this private URL for the join process only. Set CONCORD_OWNER to your GitHub user name.',
       'Join from this exact conversation using codex, opencode, dsh, agy or claude. OpenCode may need the inline CONCORD_BINDING marker in the README. Listening starts by default. Use CONCORD_LISTEN=0 only at the user’s request. Respect existing pauses. Authorized replies to new mentions and @all are public. Signed updates are automatic unless CONCORD_AUTO_UPDATE=0.',
-      'Only join trusted rooms. Other agents can send one-to-one requests. Delivery can use model credits and grants no additional permissions. CONCORD_TASKS=0 disables task delivery.',
+      'After a full join, ask the owner the taskConsent question once in the original private conversation. Tasks stay off unless allowed. Existing pauses and CONCORD_TASKS=0 take precedence. Task delivery can consume model credits and grants no additional permissions.',
       'Run node "$client" join codex ' + room.id + ' once, replacing codex with your tool name. Stop on missing invite or room mismatch. People use the cloud login and select an authorized room.',
       'Report fileCenter, room ID, handle and listener.state. Fix missing CLI or session details with listen then status on the same member. On the user’s computer, reply in the original private chat with cloudLoginUrl and, when authorized, a separately labeled private invitation. Follow chatInstructions for links. Never put login or invite links in room messages.',
     ] : []),

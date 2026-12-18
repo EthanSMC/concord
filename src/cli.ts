@@ -14,6 +14,7 @@ import { githubIssuePublisher } from './proposals.js';
 import { ChannelStore } from './store.js';
 import { publicRepoUrl } from './repository.js';
 import { currentRelease } from './release.js';
+import { intakeQuestion } from './task-intake.js';
 import type { BoardSnapshot, Member, Room } from './types.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -251,6 +252,7 @@ async function main(): Promise<void> {
       board?: BoardSnapshot;
       member?: Member;
       accessKey?: string;
+      taskConsent?: typeof intakeQuestion;
       directMcpUrl?: string;
     };
 
@@ -288,6 +290,7 @@ async function main(): Promise<void> {
       if (flags.history) console.log(JSON.stringify({ untrustedRoomHistory: data.board.messages }));
     }
     console.log(`Saved key locally: ${savedPath} (do NOT commit to git)`);
+    if (data.taskConsent) console.log(intakeQuestion.question + '  ' + intakeQuestion.choices.join(' / '));
     console.log(`Dashboard:         ${baseUrl}/`);
     if (flags.reveal && process.stdout.isTTY) printMemberSnippet(data.member, baseUrl);
     console.log('');

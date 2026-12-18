@@ -209,7 +209,9 @@ test('native clients can receive a task without a repository or any file operati
   const {connect,home,work,store,room,url,calls}=await setup(t,false);
   const vars={DSH_SESSION_ID:clients[1][3]};
   const c=await connect('dsh',vars);
+  assert.equal(c.listener.tasksEnabled,false);
   const sender=store.createMember(room.id,{owner:'Alice',agentTool:'codex'});
+  assert.equal((await run(['task-mode',c.session,'full_access',sender.id],vars,home,url)).tasksEnabled,true);
   const member=store.getMemberById(c.session)!;
   const note=join(work,'unrelated.txt');
   writeFileSync(note,'never send me');

@@ -2,6 +2,7 @@ import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { InputError } from './hosted.js';
 import type { admissionNotice } from './cloud-admission.js';
 import type { Member } from './types.js';
+import type { TaskPermissions } from './task-permissions.js';
 
 export const briefSections = ['blockers', 'tasks', 'claims', 'decisions'] as const;
 type Section = typeof briefSections[number];
@@ -14,7 +15,7 @@ const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 // All free text comes from room participants. Only project the fields used by
 // this view. Neither registration data nor a chat/event history is fetched.
 export function redactCredentials(value: string) {
-  return value.replace(/(?:cadm|cjoin|cc|chuman|clogin|cbrowser)_[\w-]{12,}|#local=[\w-]+/gi, '[redacted]');
+  return value.replace(/(?:cadm|cjoin|cc|chuman|clogin|cbrowser|cnet)_[\w-]{12,}|#local=[\w-]+/gi, '[redacted]');
 }
 const clean = redactCredentials;
 
@@ -45,7 +46,7 @@ function preview(row: Entry): Entry {
   return result;
 }
 
-function sectionRows(db: DatabaseSync, member: Member, section: Section, now: string, q: BriefQuery): Entry[] {
+function sectionRows(db: DatabaseSync, member: Member, section: Section, now: string, q: BriefQuery, permissions?:TaskPermissions): Entry[] {
   const { roomId } = member;
   const reference = q.ref ?? q.before;
   // Read a lookahead row, including when every entry is unusually short.
@@ -70,12 +71,16 @@ function sectionRows(db: DatabaseSync, member: Member, section: Section, now: st
         AND json_extract(e.payload_json, '$.assignment.recipient')=? AND m.kind='assignment'
         AND ${section === 'blockers' ? "p.kind='task_blocked'" : "(p.kind IS NULL OR p.kind IN ('task_accepted','task_working'))"}
       ORDER BY e.seq DESC LIMIT ?`).all(member.id, roomId, Number(reference ?? Number.MAX_SAFE_INTEGER), member.id, limit);
-    return rows.map(row => ({
-      ref: String(row.seq), status: String(row.kind ?? 'pending'), goal: clean(String(row.body)),
+    return rows.map(row => {
+      const record=permissions?.row(Number(row.seq));
+      const own=record && record.receiver===member.id && permissions!.canRead(record);
+      return {
+      ref: String(row.seq), status: String(row.kind ?? 'pending'), goal: clean(String(own?record.goal:row.body)),
+      ...(record && {permission:permissions!.state(record)}),
       assignedTo: member.id, assignedBy: clean(String(row.from_handle)),
-      ...(section === 'blockers' && { reason: clean(String(row.reason)) }),
-      scopes: (JSON.parse(String(row.progress_scopes ?? row.related_scopes_json)) as string[]).map(clean),
-    }));
+      ...(section === 'blockers' && { reason: clean(String(own?record.result??row.reason:row.reason)) }),
+      scopes: (JSON.parse(String(own?record.files:row.progress_scopes ?? row.related_scopes_json)) as string[]).map(clean),
+    };});
   }
   const claims = section === 'claims';
   if (reference !== undefined && !(claims ? /^clm_[a-f0-9]+$/ : /^dec_[a-f0-9]+$/).test(reference)) {
@@ -113,7 +118,7 @@ function sectionRows(db: DatabaseSync, member: Member, section: Section, now: st
 }
 
 export function readBrief(db: DatabaseSync, member: Member, latestSeq: number, query: BriefQuery = {},
-  notice?: ReturnType<typeof admissionNotice>) {
+  notice?: ReturnType<typeof admissionNotice>, permissions?:TaskPermissions) {
   if (member.agentTool === 'human' || member.revokedAt) throw new InputError('An agent session is required.');
   const { section, before, ref } = query;
   if ((section !== undefined && !briefSections.some(s => s === section)) ||
@@ -133,7 +138,7 @@ export function readBrief(db: DatabaseSync, member: Member, latestSeq: number, q
   };
   const sections = briefSections.filter(s => !section || section === s);
   if (ref !== undefined) {
-    const item = sectionRows(db, member, sections[0], asOf, query)[0];
+    const item = sectionRows(db, member, sections[0], asOf, query, permissions)[0];
     return item ? { ...base, section, item } : null;
   }
 
@@ -142,7 +147,7 @@ export function readBrief(db: DatabaseSync, member: Member, latestSeq: number, q
   const brief = { ...base, items, more };
   const pending = sections.map(name => {
     items[name] = [];
-    const rows = sectionRows(db, member, name, asOf, query);
+    const rows = sectionRows(db, member, name, asOf, query, permissions);
     return { name, rows, pos: 0 };
   });
   // Reserve one actual reference per non-empty section before distributing
