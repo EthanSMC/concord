@@ -248,13 +248,13 @@ Also exposes MCP resource `concord://board`, prompt `sync_protocol`, and REST en
 
 ### 1.4.0 preview verification
 
-The preview has no release signature yet. Existing installations should continue using the signed client above. For development, compare the bytes at [source commit 7f70aa30d5cb](https://github.com/EthanSMC/concord/commit/7f70aa30d5cb85dfcfb42685bb8ff557082f5384) with these SHA-256 values.
+The preview has no release signature yet. Existing installations should continue using the signed client above. For development, compare the bytes at [source commit 44de64204c2b](https://github.com/EthanSMC/concord/commit/44de64204c2be7e2d3a5a244d569d776bc0eb2a6) with these SHA-256 values.
 
 | Reviewed source | Local file | SHA-256 |
 | --- | --- | --- |
-| [Client](https://raw.githubusercontent.com/EthanSMC/concord/7f70aa30d5cb85dfcfb42685bb8ff557082f5384/scripts/connect.mjs) | `connect-7f70aa30d5cb.mjs` | `87c5afaca24f8e2c7c28e740fa0655ee38b1175ceb8af744ca821cab46b09ce8` |
-| [Panel](https://raw.githubusercontent.com/EthanSMC/concord/7f70aa30d5cb85dfcfb42685bb8ff557082f5384/src/ui/index.html) | `connect-7f70aa30d5cb.html` | `e2cd9fb888fe11cfcfc77b9df5919212f96bceb672a369e0e19581abccce686f` |
-| [Optional listener guard](https://raw.githubusercontent.com/EthanSMC/concord/7f70aa30d5cb85dfcfb42685bb8ff557082f5384/scripts/listener-guard.mjs) | `listener-guard.mjs` | `1f66b4dbd89b066dc2eed3695a2258898921e1c4a632114afd6ab1167318188d` |
+| [Client](https://raw.githubusercontent.com/EthanSMC/concord/44de64204c2be7e2d3a5a244d569d776bc0eb2a6/scripts/connect.mjs) | `connect-44de64204c2b.mjs` | `26aa4633b3cd18e5963f27299b2a97662aba6bf7ce9db5ec5be7d25b840fdad5` |
+| [Panel](https://raw.githubusercontent.com/EthanSMC/concord/44de64204c2be7e2d3a5a244d569d776bc0eb2a6/src/ui/index.html) | `connect-44de64204c2b.html` | `e2cd9fb888fe11cfcfc77b9df5919212f96bceb672a369e0e19581abccce686f` |
+| [Optional listener guard](https://raw.githubusercontent.com/EthanSMC/concord/44de64204c2be7e2d3a5a244d569d776bc0eb2a6/scripts/listener-guard.mjs) | `listener-guard.mjs` | `1f66b4dbd89b066dc2eed3695a2258898921e1c4a632114afd6ab1167318188d` |
 
 ```bash
 npm run typecheck

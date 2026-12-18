@@ -14,8 +14,8 @@ import { isDeepStrictEqual, parseArgs } from 'node:util';
 
 const service = 'https://concord.siduslab.tech';
 const source = fileURLToPath(import.meta.url);
-const clientFile = 'connect-7f70aa30d5cb.mjs';
-const clientHash = '87c5afaca24f8e2c7c28e740fa0655ee38b1175ceb8af744ca821cab46b09ce8';
+const clientFile = 'connect-44de64204c2b.mjs';
+const clientHash = '26aa4633b3cd18e5963f27299b2a97662aba6bf7ce9db5ec5be7d25b840fdad5';
 // Pre-release scopes omitted the pin. Only reconstruct their old command
 // for removal, never accept those bytes for a new installation.
 const legacyScopeHash = 'f2272a7fbec7a504e7149f786248f8f0d102c7562c19b3a045926a6f327ae763';
