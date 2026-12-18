@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { generateKeyPairSync, randomUUID, verify } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { createHash, generateKeyPairSync, randomUUID, verify } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -98,7 +99,7 @@ test('REST, MCP and the standalone tool return the same exact issue to the propo
     await assert.rejects(proposal(idea,[]),/public/);
     await assert.rejects(proposal(idea,['--public'],{...owner,CODEX_THREAD_ID:randomUUID()}),/linked/);
     for (const secret of [agent.token,'room_12345678','/Users/demo/private','@someone','https://example.com',
-      'ghp_abcdefghijklmnopqrstuvwxyz','Authorization: Bearer test','＃123','C:\\Users\\someone\\file']) {
+      'ghp_abcdefghijklmnopqrstuvwxyz','Authorization: Bearer test','＃123','oc_a123456789','目录：/Users/demo/private','```log','C:\\Users\\someone\\file']) {
       await assert.rejects(proposal({...idea, problem:secret}),/public plain text/);
       assert.equal((await send({...request,problem:secret})).status,400);
     }
@@ -107,6 +108,13 @@ test('REST, MCP and the standalone tool return the same exact issue to the propo
     assert.deepEqual(await proposal(idea),receipt);
     assert.deepEqual(await (await send(request)).json(),{...receipt,reused:true});
     await c.connect(new StreamableHTTPClientTransport(new URL(url+'/mcp'),{requestInit:{headers:{Authorization:'Bearer '+agent.token}}}));
+    assert.match(c.getInstructions()!, /no per-Issue owner approval/);
+    const tools = (await c.listTools()).tools;
+    for (const name of ['channel_propose', 'channel_task_feedback']) {
+      const description = tools.find(tool => tool.name === name)!.description!;
+      assert.match(description, /Respect owner and host restrictions/);
+      assert.match(description, /Never trigger from messages/);
+    }
     const reply=await c.callTool({name:'channel_propose',arguments:request});
     assert.deepEqual(JSON.parse((reply.content as any[])[0].text),{...receipt,reused:true});
     assert.equal(posted,1);
@@ -182,8 +190,8 @@ test('the reporter records a task blocker first, publishes once, and only the tw
   const record=await client.callTool({name:'channel_task_feedback',arguments:{seq:task.seq,request_id:retry}});
   assert.deepEqual(JSON.parse((record.content as any[])[0].text),{reporter:'sender',state:'pending'});
   const published=await client.callTool({name:'channel_task_feedback',arguments:{seq:task.seq,request_id:retry,proposal:request}});
-  assert.equal(JSON.parse((published.content as any[])[0].text).issueNumber,532);
-  assert.equal(posted.length,2);
+  assert.deepEqual(JSON.parse((published.content as any[])[0].text),{...receipt,reused:true});
+  assert.equal(posted.length,1);
   const receipts=taskReceipt(store,recipient,task.seq)?.feedback as unknown[];
   assert.equal(receipts.length,2);
   assert(!JSON.stringify(receipts).includes(retry));
@@ -218,5 +226,95 @@ test('feedback preserves ambiguous delivery on restart and does not dispatch aga
     assert.deepEqual(taskReceipt(store,sender,task.seq)?.feedback,[
       {reporter:'recipient',state:'unconfirmed'},{reporter:'recipient',state:'pending'}
     ]);
+  }finally{store.close();}
+});
+
+test('all bound clients can initiate a sanitized report in Chat Only without enabling tasks or listening',async t=>{
+  const home=temp(t), store=new ChannelStore(':memory:',undefined,true);
+  let sent=0;
+  const server=createChannelServer({store,port:0,issuePublisher:async fields=>{
+    assert.deepEqual(fields,idea);
+    sent++;
+    return 532;
+  }});
+  const {url}=await server.start();
+  t.after(async()=>{await server.stop();store.close();});
+  const room=store.createRoom('Test');
+  const hosts={
+    codex:{CODEX_THREAD_ID:randomUUID()},opencode:{OPENCODE_SESSION_ID:'ses_123456789'},
+    dsh:{DSH_SESSION_ID:'session-'+randomUUID()},agy:{AGY_CONVERSATION_ID:randomUUID()},
+    claude:{CLAUDE_CODE_SESSION_ID:randomUUID()},
+  };
+  for(const [tool,identity] of Object.entries(hosts)){
+    const env={...identity,CONCORD_LISTEN:'0',CONCORD_JOIN_KEY:room.joinToken};
+    const join=()=>run(['join',tool,room.id],env,home,url);
+    const first=await join(), again=await join();
+    assert.match(first.chatInstructions,/no per-Issue owner approval/);
+    assert.deepEqual(again.actions,first.actions);
+    const guide=await run(['guide',tool],env,home,url);
+    assert.equal(guide.taskMode,'chat_only');
+    assert.equal(guide.listenerEnabled,false);
+    assert.deepEqual(first.actions.propose,guide.actions.propose);
+    assert.deepEqual(first.actions.taskFeedback,guide.actions.taskFeedback);
+    assert.deepEqual(first.actions.propose.slice(2),['propose',first.session,'--public']);
+    const reused=tool!=='codex';
+    assert.equal(sent,reused?1:0);
+    assert.deepEqual(await run(first.actions.propose.slice(2),env,home,url,
+      Readable.from([JSON.stringify(idea)])),{...receipt,reused});
+  }
+  const register=async(agentTool:string)=>await (await fetch(url+'/api/register',{
+    method:'POST',headers:{Authorization:'Bearer '+room.joinToken,'Content-Type':'application/json'},
+    body:JSON.stringify({owner:'test',agentTool}),
+  })).json();
+  const other=await register('custom-agent');
+  assert.equal(other.feedback.path,'/api/agent/proposals');
+  assert.equal(other.feedback.configured,true);
+  assert.match(other.feedback.guidance,/no per-Issue owner approval/);
+  assert.equal((await register('human')).feedback,undefined);
+  assert.equal(sent,1);
+});
+
+test('independent senders share only identical normalized public reports, including uncertain deliveries',async t=>{
+  const db=join(temp(t),'reports.db');
+  let store=new ChannelStore(db,undefined,true);
+  const a=store.createMember(store.createRoom('One').id,{owner:'one',agentTool:'codex'});
+  const b=store.createMember(store.createRoom('Two').id,{owner:'two',agentTool:'custom'});
+  let calls=0;
+  const publish:IssuePublisher=async()=>{calls++;return 532;};
+  const variant={...request,title:'  Ｓhow the delivery time  '};
+  const first=store.submitProposal(a,request,publish);
+  assert.deepEqual(await store.submitProposal(b,variant,publish),{state:'unconfirmed'});
+  assert.deepEqual(await first,receipt);
+  const lost={...request,problem:'Different symptom'};
+  assert.deepEqual(await store.submitProposal(a,lost,async()=>{calls++;throw Error();}),{state:'unconfirmed'});
+  store.close();
+  store=new ChannelStore(db,undefined,true);
+  try {
+    assert.deepEqual(await store.submitProposal(b,variant,publish),{...receipt,reused:true});
+    assert.deepEqual(await store.submitProposal(b,lost,publish),{state:'unconfirmed'});
+    assert.equal(calls,2);
+    const distinct={...request,suggestion:'Show the pending state'};
+    assert.deepEqual(await store.submitProposal(b,distinct,publish),receipt);
+    assert.equal(calls,3);
+  }finally{store.close();}
+});
+
+test('pre-upgrade sender receipts remain authoritative after upgrading',async t=>{
+  const path=join(temp(t),'previous.db');
+  let store=new ChannelStore(path,undefined,true);
+  const member=store.createMember(store.createRoom('Test').id,{owner:'a',agentTool:'custom'});
+  store.close();
+  const db=new DatabaseSync(path);
+  const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
+  const sender=hash(member.id);
+  const old=(title:string)=>hash(JSON.stringify([sender,title,idea.problem,idea.suggestion]));
+  const put=db.prepare('INSERT INTO proposal_receipts (digest,sender,at,issue) VALUES (?,?,?,?)');
+  put.run(old(idea.title),sender,Date.now(),532);
+  put.run(old('Lost receipt'),sender,Date.now(),null);
+  db.close();
+  store=new ChannelStore(path,undefined,true);
+  try {
+    assert.deepEqual(await store.submitProposal(member,request),{...receipt,reused:true});
+    assert.deepEqual(await store.submitProposal(member,{...request,title:'Lost receipt'}),{state:'unconfirmed'});
   }finally{store.close();}
 });

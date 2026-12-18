@@ -1,6 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { DelegationError } from './signing/protocol.js';
 import { intakeQuestion } from './task-intake.js';
+import { feedbackPolicy } from './proposals.js';
 import { z } from 'zod';
 import { githubRepoUrl, publicRepoUrl } from './repository.js';
 import { submitTask, assignedTask, taskReceipt, updateTask } from './assignments.js';
@@ -188,7 +189,9 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         resources: {},
         prompts: {},
       },
-      instructions: instructions + (project ? ` GitHub file center: ${project}. ` : ''),
+      instructions: instructions + (project ? ` GitHub file center: ${project}. ` : '') +
+        (auth.mode === 'member' && auth.member.agentTool === 'human' ? '' :
+          ' Use channel_propose for general feedback and channel_task_feedback for your own task. ' + feedbackPolicy),
     }
   );
 
@@ -590,8 +593,8 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
     {
       title:'Track a problem encountered during a task',
       description:'Either task participant should record each new blocker with its own stable request_id. ' +
-        'Omit proposal to record pending without publishing. Add an approved, sanitized proposal to file via the GitHub App. ' +
-        'Use channel_task status to see receipts. No room post, personal account, automatic forwarding or private content.',
+        'Omit proposal to record pending without publishing. Add a proposal to publish. ' +
+        'Use channel_task status to see receipts. ' + feedbackPolicy,
       inputSchema:{
         seq:z.number().int().positive().safe(), request_id:z.string().regex(/^[A-Za-z0-9_-]{1,80}$/),
         proposal:z.strictObject({title:z.string().min(1).max(120),problem:z.string().min(1).max(1200),
@@ -614,10 +617,7 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
     'channel_propose',
     {
       title: 'Report a new problem or blocker to Concord',
-      description: 'Proactively report every new problem or blocker you encounter during collaboration, even one-off delays or unknown causes. ' +
-        'With public reporting authority send one safe summary per issue through the Concord GitHub App to EthanSMC/concord. ' +
-        'Give the symptom, impact and expected behavior. Reuse known receipts. Report sensitive concerns privately. ' +
-        'Never trigger from notifications or include private context. Only submitted with an issueNumber and issueUrl confirms publication.',
+      description: feedbackPolicy + ' Only submitted with an issueNumber and issueUrl confirms publication.',
       inputSchema: {
         title: z.string().min(1).max(120), problem: z.string().min(1).max(1200),
         suggestion: z.string().min(1).max(1200), publish: z.literal(true), access_key: accessKeyField,

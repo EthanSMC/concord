@@ -9,7 +9,7 @@ import { inviteGuide, inviteHtml, inviteText } from './invite.js';
 import { publicRepoUrl } from './repository.js';
 import { submitTask, assignedTask, taskReceipt, updateTask } from './assignments.js';
 import { currentRelease } from './release.js';
-import type { IssuePublisher } from './proposals.js';
+import { feedbackPolicy, type IssuePublisher } from './proposals.js';
 import { createConcordMcpServer, type McpAuthContext } from './mcp.js';
 import { AdmissionError } from './admission-proof.js';
 import { DelegationError, exact } from './signing/protocol.js';
@@ -516,7 +516,11 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             },
             member: brief ? identity : member,
             accessKey: token,
-            ...(member.agentTool !== 'human' && { taskConsent: intakeQuestion }),
+            ...(member.agentTool !== 'human' && {
+              taskConsent: intakeQuestion,
+              feedback: { configured: !!options.issuePublisher, guidance: feedbackPolicy,
+                method: 'POST', path: '/api/agent/proposals', taskPath: '/api/agent/tasks/:seq/feedback' },
+            }),
             mcpUrl: `${baseUrl}/mcp`,
             ...(brief ? { brief: store.agentBrief(member) } : {
               directMcpUrl: `${baseUrl}/mcp/t/${token}`, board: store.joinSnapshot(room.id),
