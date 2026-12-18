@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
@@ -13,6 +13,7 @@ import { currentRelease } from '../src/release.js';
 
 const posix = { skip: process.platform === 'win32' && 'Test agent uses a POSIX shebang' };
 const original = readFileSync(new URL('../scripts/connect.mjs', import.meta.url), 'utf8');
+const guardSource = readFileSync(new URL('../scripts/listener-guard.mjs', import.meta.url), 'utf8');
 const panelHtml = readFileSync(new URL('../src/ui/index.html', import.meta.url), 'utf8');
 const oldVersion = '0.9.9';
 const latest = currentRelease.id;
@@ -104,6 +105,12 @@ async function fixture(t: TestContext, opts: { native?: boolean; auto?: boolean 
   t.after(async () => {
     try {
       await run('pause');
+      if (existsSync(prefix + '.pid')) {
+        const { pid } = read(prefix + '.pid');
+        if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid) rmSync(prefix + '.pid');
+        else try { process.kill(pid, 0); }
+        catch (e) { if ((e as NodeJS.ErrnoException).code === 'ESRCH') rmSync(prefix + '.pid', { force: true }); }
+      }
       await until(() => !existsSync(prefix + '.pid'), 'listener stopped');
     } finally {
       gateway.close();
@@ -322,4 +329,125 @@ test('a signed update refreshes GUIDE.md even if the command changes, without re
   assert.equal(readFileSync(join(dir,'SKILL.md'),'utf8'),originalSkill);
   assert.match(updated,/ local-help codex/);
   assert.ok(updated.includes(feed.bundle.manifest.commit.slice(0,12)));
+});
+
+// Exercise the real worker and the same loopback server as the update tests.
+// Only this disposable copy knows the fixture's origin and signing key.
+async function stopped(t: TestContext) {
+  const f = await fixture(t, { native: true });
+  const { prefix, home, next, url, listening } = f;
+  const bin = join(home, '.local', 'bin');
+  mkdirSync(bin, { recursive: true });
+  copyFileSync(join(home, 'opencode'), join(bin, 'opencode'));
+  const guard = join(home, 'guard.mjs');
+  const pub = next.match(/const updatePublicKey = '([^']+)';/)![1];
+  writeFileSync(guard, guardSource.replace('https://concord.siduslab.tech', url)
+    .replace(/const publicKey = '[^']+';/, "const publicKey = '" + pub + "';") + '\nexport { scan };\n');
+  const { scan } = await import(pathToFileURL(guard).href);
+  const check = async (preview = false) => (await scan(home, new AbortController().signal, preview))[0];
+  await until(listening, 'fixture listener');
+  const pid = read(prefix + '.pid').pid;
+  process.kill(pid, 'SIGKILL');
+  await until(() => {
+    try { process.kill(pid, 0); return false; } catch { return !listening(); }
+  }, 'fixture crash');
+  const config = prefix + '.listener.json';
+  const binding = read(config);
+  const set = (fields: object) => writeFileSync(config, JSON.stringify({ ...binding, ...fields }), { mode: 0o600 });
+  return { ...f, check, set, binding, config };
+}
+
+test('an opted-in stopped listener resumes the signed worker with its cursor, identity and chat-only preference', posix, async t => {
+  const { check, set, prefix, binding, run, listening, post, replies, feed, url, conversation } = await stopped(t);
+  const before = read(prefix + '.cursor.json').cursor;
+  set({ networkAuto: false });
+  assert.equal((await check(true)).state, 'recoverable');
+  assert.equal(listening(), false);
+  assert.equal(existsSync(prefix + '.release.json'), false);
+  const msg = post('arrived while down');
+  const result = await check();
+  assert.equal(result.state, 'recovered');
+  assert.equal(result.association, 'disabled');
+  assert.equal(result.version, latest);
+  assert.ok(![conversation, url, binding.cwd, 'cc_'].some(s => JSON.stringify(result).includes(s)));
+  await until(listening, 'recovered listener');
+  assert.equal(read(prefix + '.listener.json').threadId, conversation);
+  assert.equal(read(prefix + '.cursor.json').cursor >= before, true);
+  assert.equal((await run('status')).tasksEnabled, false);
+  const downloads = feed.downloads;
+  assert.equal((await check()).state, 'running');
+  assert.equal(feed.downloads, downloads);
+  await until(() => replies(msg.id).length === 1, 'one reply after recovery');
+  await run('pause');
+  await until(() => !existsSync(prefix + '.pid'), 'pause after recovery');
+  assert.equal((await check()).state, 'paused');
+  assert.equal(replies(msg.id).length, 1);
+});
+
+test('recovery excludes paused, foreign, opted-out, ambiguous and changed bindings without contacting a room', posix, async t => {
+  const { check, set, prefix, config, feed } = await stopped(t);
+  for (const [fields, state] of [
+    [{ enabled: false }, 'paused'], [{ autoUpdate: false }, 'updates_off'],
+    [{ threadId: 'other' }, 'unbound'], [{ roomId: 'room_ffffffffffff' }, 'wrong_identity'],
+    [{ base: 'https://other.invalid' }, 'different_service']
+  ] as const) {
+    set(fields);
+    assert.equal((await check()).state, state);
+  }
+  set({});
+  writeFileSync(prefix + '.pid', JSON.stringify({ pid: process.pid }));
+  assert.equal((await check()).state, 'running');
+  writeFileSync(prefix + '.pid', JSON.stringify({ pid: -1 }));
+  assert.equal((await check()).state, 'unknown_process');
+  copyFileSync(config, config + '.saved');
+  rmSync(config);
+  symlinkSync(config + '.saved', config);
+  assert.equal((await check()).state, 'unsafe_file');
+  rmSync(config);
+  set({});
+  assert.equal(feed.downloads, 0);
+});
+
+test('recovery refuses redirects, corrupted pairs, signature substitution, local changes and a concurrent pause', posix, async t => {
+  const { check, set, prefix, feed, listening } = await stopped(t);
+  const bundle = feed.bundle;
+  feed.fault = 'redirect';
+  assert.equal((await check()).state, 'service_unavailable');
+  feed.fault = '';
+  for (const field of ['client','panel'] as const) {
+    feed.bundle = { ...bundle, [field]: bundle[field] + 'changed' };
+    assert.equal((await check()).state, 'bad_download');
+  }
+  feed.bundle = { ...bundle, manifest: { ...bundle.manifest, signature: Buffer.alloc(64).toString('base64') } };
+  assert.equal((await check()).state, 'bad_signature');
+  feed.bundle = bundle;
+  feed.delay = 150;
+  const count = feed.downloads;
+  const recovering = check();
+  await until(() => feed.downloads > count, 'in flight');
+  set({ enabled: false });
+  assert.equal((await recovering).state, 'paused');
+  assert.equal(existsSync(prefix + '.release.json'), false);
+  assert.equal(listening(), false);
+});
+
+test('a failed worker startup restores the previous signed release and concurrent guards launch once', posix, async t => {
+  const { check, prefix, feed, signed, root, next, listening } = await stopped(t);
+  const old = signed(oldVersion, next.replace(latest, oldVersion));
+  const stem = join(root, 'connect-' + old.manifest.commit.slice(0, 12));
+  writeFileSync(stem + '.mjs', old.client);
+  writeFileSync(stem + '.html', old.panel);
+  writeFileSync(prefix + '.release.json', JSON.stringify(old.manifest), { mode: 0o600 });
+  const fresh = feed.bundle;
+  feed.bundle = signed(latest, next + '\nsyntax !');
+  assert.equal((await check()).state, 'worker_not_ready');
+  assert.deepEqual(read(prefix + '.release.json'), old.manifest);
+  feed.bundle = fresh;
+  writeFileSync(stem + '.html', 'locally edited');
+  assert.equal((await check()).state, 'changed_installation');
+  writeFileSync(stem + '.html', old.panel);
+  const outcomes = await Promise.all([check(),check()]);
+  assert.equal(outcomes.filter(r => r.state === 'recovered').length, 1);
+  await until(listening, 'only one listener');
+  assert.deepEqual(read(prefix + '.release.json'), fresh.manifest);
 });
