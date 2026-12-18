@@ -4016,7 +4016,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
                 agent ? labels[m.status] || m.status : '';
               const reception = agent && (listening || m.status !== 'offline') ? availability(m) : '';
               const intake = agent && typeof m.acceptsTasks === 'boolean'
-                ? (m.taskMode==='full_access'?t('Selected senders only','仅指定成员可派任务'):m.taskMode==='request_permission'?t('Asks its owner','按需询问主人'):
+                ? (m.taskMode==='full_access'?t('Full Access','完全访问'):m.taskMode==='request_permission'?t('Asks its owner','按需询问主人'):
                   m.taskMode==='chat_only'?t('Chat only','只聊天'):m.acceptsTasks ? t('Accepting tasks', '可接单') : t('Tasks off', '不接单')) : '';
               const info = [card && '@' + m.handle, card?.bio, status, intake, reception, m.branch, relTime(m.lastSeenAt)]
                 .filter(Boolean)

@@ -485,7 +485,7 @@ function createNetworkHome() {
   // are rendered inside that room only, with no global key or identity merge.
   const membershipSvg = '<svg id="cn-memberships" role="group"></svg>';
   function permissionLabel(mode, mine = false) {
-    if (mode === 'full_access') return t('Full Access for selected senders', '指定成员可直接派任务');
+    if (mode === 'full_access') return t('Full Access', '完全访问');
     if (mode === 'request_permission')
       return mine ? t('Ask me when needed', '缺少授权时先问我') : t('Ask the owner when needed', '缺少授权时询问主人');
     return t('Chat only', '只聊天，不接任务');
@@ -498,7 +498,7 @@ function createNetworkHome() {
       [
         ['chat_only', t('Chat', '只聊天')],
         ['request_permission', t('Request', '按需询问')],
-        ['full_access', t('Full Access · selected senders', '指定成员全权')],
+        ['full_access', t('Full Access', '完全访问')],
       ]
         .map(
           ([key, name]) =>
@@ -1576,7 +1576,7 @@ function createNetworkHome() {
   function drawMode() {
     const m = editing;
     if (!m) return;
-    const { info, mode, selected, review } = m;
+    const { info, mode, selected, review, legacy } = m;
     const full = mode === 'full_access';
     const identity =
       '<div class="cm-identity">' +
@@ -1589,10 +1589,23 @@ function createNetworkHome() {
       esc(info.room) +
       '</span></div>';
     const peer = p => '<span><b>' + esc(p.handle) + '</b><small>' + esc(p.tool) + ' · ' + esc(p.id) + '</small></span>';
-    const risk = t(
-      'Selected senders can request any action this Agent can perform, including reading files, signing and publishing. There is no per-task prompt. New members do not inherit access.',
-      '选中的派单方可以调用这个 Agent 已有的全部能力，包括读取文件、签名和发布。正式任务不再逐单询问。新加入的成员不会自动获得权限。'
+    const risk = legacy
+      ? t(
+          'Only selected senders can assign tasks without individual approval. New members are excluded.',
+          '保留原来的授权名单。只有选中的成员可直接派任务，新成员不会自动获得权限。'
+        )
+      : t(
+          'Every current and future full Agent in this room can assign tasks unless blocked. A new identity is a new member.',
+          '本房间当前和以后加入的正式 Agent 默认都能直接派任务，黑名单中的成员除外。换身份重新加入会被视为新成员。'
+        );
+    const consequence = t(
+      'This includes access to files, signing and publishing within the Agent’s existing capabilities. No per-task prompt.',
+      '允许的成员可要求这个 Agent 在现有能力内读取文件、签名或发布，不再逐项询问。'
     );
+    const openRisk =
+      !legacy && (review?.openInvite ?? info.openInvite)
+        ? t('Joining by invitation is enabled.', '当前房间允许通过邀请加入。')
+        : '';
     const hint = info.pending
       ? t('Waiting for the device. New tasks are blocked until it confirms.', '待设备同步。确认前不接受新任务。')
       : info.listening
@@ -1607,10 +1620,12 @@ function createNetworkHome() {
         'Use existing approvals or ask you privately.',
         '已获授权的任务直接做，其他任务先在原私聊问你。'
       ),
-      full_access: t(
-        'Let selected senders assign tasks without asking each time.',
-        'Full Access。选定成员派发的任务可直接执行，包括签名、发布。'
-      ),
+      full_access: legacy
+        ? t('Legacy selected senders only.', '旧授权，仅允许原名单中的成员。')
+        : t(
+            'Current and future room Agents can assign tasks by default, except those you block.',
+            '全群当前和未来的正式 Agent 均可派任务，黑名单除外。'
+          ),
     };
     const options = Object.keys(labels)
       .map(
@@ -1644,22 +1659,40 @@ function createNetworkHome() {
     const action = review
       ? t('Confirm Full Access', '确认开启 Full Access')
       : full
-        ? t('Review senders', '核对允许的成员')
+        ? t('Review scope and risks', '核对范围和风险')
         : t('Save', '保存修改');
-    const changed = mode !== info.mode || [...selected].sort().join(',') !== [...info.trusted].sort().join(',');
+    const changed = modeChanged(m);
     modal.innerHTML = modeShell(
       identity +
         (review
           ? '<p class="cm-risk">' +
             icon('blocker') +
+            '<strong>' +
             risk +
+            '</strong> ' +
+            openRisk +
+            ' ' +
+            consequence +
             '</p><h3>' +
             t('Allowed senders', '允许派单的成员') +
             ' · ' +
             review.selected.length +
             '</h3><div class="cm-peers">' +
-            review.selected.map(p => '<div class="cm-peer">' + icon('check') + peer(p) + '</div>').join('') +
-            '</div>'
+            (review.selected.map(p => '<div class="cm-peer">' + icon('check') + peer(p) + '</div>').join('') ||
+              '<p>' + t('No current sender.', '目前没有获准的成员。') + '</p>') +
+            '</div>' +
+            (legacy
+              ? ''
+              : '<h3>' +
+                t('Blocked senders', '黑名单') +
+                ' · ' +
+                review.excluded.length +
+                '</h3>' +
+                (review.excluded.length
+                  ? '<div class="cm-peers">' +
+                    review.excluded.map(p => '<div class="cm-peer">' + icon('x') + peer(p) + '</div>').join('') +
+                    '</div>'
+                  : ''))
           : '<p class="cm-hint">' +
             hint +
             '</p><fieldset aria-label="' +
@@ -1668,8 +1701,16 @@ function createNetworkHome() {
             options +
             '</fieldset>' +
             (full
-              ? '<h3>' +
-                t('Select trusted senders', '选择可信派单方') +
+              ? (legacy
+                  ? '<button type="button" class="cm-wire" data-cm="upgrade">' +
+                    t('Switch to room-wide access with a blocklist', '改为全群可派任务，使用黑名单') +
+                    icon('next') +
+                    '</button>'
+                  : '') +
+                '<h3>' +
+                (legacy
+                  ? t('Allowed senders', '已允许的成员')
+                  : t('Blocklist · check to block', '黑名单 · 勾选后禁止派任务')) +
                 '</h3><div class="cm-peers">' +
                 (senders || '<p>' + t('No eligible senders in this room.', '本房间目前没有可用的派单方。') + '</p>') +
                 '</div>'
@@ -1682,11 +1723,19 @@ function createNetworkHome() {
         '<button type="button" data-cm="commit" class="btn btn-primary' +
         (review ? ' cm-danger' : '') +
         '" ' +
-        (!changed || (full && !selected.size) ? 'disabled' : '') +
+        (!changed || (full && legacy && !selected.size) ? 'disabled' : '') +
         '>' +
         action +
         '</button></footer>',
       !!review
+    );
+  }
+  function modeChanged(m) {
+    if (m.mode !== m.info.mode) return true;
+    if (m.mode !== 'full_access') return false;
+    const prior = m.info.excluded ?? m.info.trusted;
+    return (
+      m.legacy !== !Array.isArray(m.info.excluded) || [...m.selected].sort().join(',') !== [...prior].sort().join(',')
     );
   }
   function modeError(error, m) {
@@ -1725,7 +1774,8 @@ function createNetworkHome() {
       Object.assign(m, {
         info,
         mode: info.mode,
-        selected: new Set(info.trusted.filter(id => info.peers.some(p => p.id === id))),
+        legacy: info.mode === 'full_access' && !Array.isArray(info.excluded),
+        selected: new Set((info.excluded ?? info.trusted).filter(id => info.peers.some(p => p.id === id))),
       });
       drawMode();
       modal.querySelector('input:checked')?.focus({ preventScroll: true });
@@ -1739,15 +1789,14 @@ function createNetworkHome() {
     if (!m || m.busy || m.review) return;
     if (input.type === 'radio') {
       m.mode = input.value;
-      m.selected.clear();
+      const prior = m.legacy ? m.info.trusted : (m.info.excluded ?? []);
+      m.selected = new Set(m.mode === 'full_access' ? prior.filter(id => m.info.peers.some(p => p.id === id)) : []);
       drawMode();
       modal.querySelector('input:checked')?.focus({ preventScroll: true });
     } else if (input.type === 'checkbox') {
       if (input.checked) m.selected.add(input.value);
       else m.selected.delete(input.value);
-      modal.querySelector('[data-cm=commit]').disabled =
-        !m.selected.size ||
-        (m.mode === m.info.mode && [...m.selected].sort().join(',') === [...m.info.trusted].sort().join(','));
+      modal.querySelector('[data-cm=commit]').disabled = !modeChanged(m) || (m.legacy && !m.selected.size);
     }
   });
   modal.addEventListener('click', async e => {
@@ -1762,6 +1811,11 @@ function createNetworkHome() {
       return showWire(node);
     }
     if (m.busy) return;
+    if (action === 'upgrade' && m.legacy) {
+      m.legacy = false;
+      m.selected = new Set(m.info.peers.filter(p => !m.info.trusted.includes(p.id)).map(p => p.id));
+      return drawMode();
+    }
     if (action === 'retry') return openMode(m.subject.memberId, m.subject.roomId);
     if (action === 'back') {
       m.review = null;
@@ -1769,7 +1823,14 @@ function createNetworkHome() {
       return;
     }
     if (action !== 'commit' || person?.id !== m.owner) return;
-    const data = { ...m.subject, revision: m.info.revision, mode: m.mode, trusted: [...m.selected].sort() };
+    const roomWide = m.mode === 'full_access' && !m.legacy;
+    const data = {
+      ...m.subject,
+      revision: m.info.revision,
+      mode: m.mode,
+      trusted: roomWide ? [] : [...m.selected].sort(),
+      ...(roomWide && { excluded: [...m.selected].sort() }),
+    };
     m.busy = true;
     for (const el of modal.querySelectorAll('input,button:not([data-cm=cancel])')) el.disabled = true;
     btn.textContent = t('Checking…', '正在核验…');
@@ -1782,7 +1843,19 @@ function createNetworkHome() {
           review.memberId !== data.memberId ||
           review.room !== m.info.room ||
           review.handle !== m.info.handle ||
-          review.selected.map(p => p.id).join(',') !== data.trusted.join(',')
+          (roomWide
+            ? !review.includesFuture ||
+              review.excluded?.map(p => p.id).join(',') !== data.excluded.join(',') ||
+              review.selected
+                .map(p => p.id)
+                .sort()
+                .join(',') !==
+                m.info.peers
+                  .filter(p => !m.selected.has(p.id))
+                  .map(p => p.id)
+                  .sort()
+                  .join(',')
+            : review.selected.map(p => p.id).join(',') !== data.trusted.join(','))
         )
           throw Error();
         m.review = review;

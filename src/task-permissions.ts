@@ -145,7 +145,7 @@ export class TaskPermissions {
       return false;
     const policy = this.store.intake.policy(row.room, row.receiver);
     if (policy.mode === 'chat_only' || policy.mode !== row.mode) return false;
-    return policy.mode !== 'full_access' || chain.every(id => policy.trusted.includes(id));
+    return policy.mode !== 'full_access' || chain.every(id => this.store.intake.permits(row.room,row.receiver,id,policy));
   }
   private current(row: RecordRow) {
     try {
@@ -161,7 +161,7 @@ export class TaskPermissions {
     requireAccess(!chain.includes(receiver), 'invalid_origin');
     if (policy.mode === 'full_access')
       requireAccess(
-        chain.every(id => policy.trusted.includes(id)),
+        chain.every(id => this.store.intake.permits(room,receiver,id,policy)),
         'sender_not_trusted'
       );
     const scope = hash(['concord-task-v1', room, repo, chain, receiver, parent, goal, files]);
@@ -319,7 +319,7 @@ export class TaskPermissions {
         409
       );
       const origin = this.chain(r.room, r.sender, r.parent);
-      requireAccess(p.mode !== 'full_access' || origin.every(id => p.trusted.includes(id)), 'sender_not_trusted');
+      requireAccess(p.mode !== 'full_access' || origin.every(id => this.store.intake.permits(member.roomId,member.id,id,p)), 'sender_not_trusted');
       const grant = choice.action === 'allow';
       requireAccess(grant ? choice.minutes > 0 : choice.minutes === 0, 'invalid_expiry', 400);
       const expires = grant ? now + choice.minutes * 60000 : null;

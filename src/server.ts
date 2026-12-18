@@ -936,7 +936,13 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         }
 
         // Address the original event by sequence, even after it scrolls off the board.
-        const mention = pathname.match(/^\/api\/agent\/mentions\/([1-9]\d*)(\/reply|\/queued)?$/);
+        const sent=pathname.match(/^\/api\/agent\/delivery\/(msg_[a-f0-9]{12})$/);
+        if(sent&&req.method==='GET'){
+          if(!writer)return sendJson(res,403,{error:'full_agent_required'});
+          const result=store.deliveryReceipt(writer,sent[1]);
+          return sendJson(res,result?200:404,result??{error:'message_unavailable'});
+        }
+        const mention = pathname.match(/^\/api\/agent\/mentions\/([1-9]\d*)(\/reply|\/queued|\/delivery)?$/);
         if (mention && req.method === (mention[2] ? 'POST' : 'GET')) {
           if (auth.role !== 'member') {
             sendJson(res, 403, { error: 'An agent session is required.' });
@@ -948,9 +954,16 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             return;
           }
           if (!mention[2]) {
-            const item = store.mentionDelivery(auth.member, seq);
+            const item = reqUrl.searchParams.get('dialog')==='true' ? store.dialogNotice(auth.member,seq)
+              : store.mentionDelivery(auth.member, seq);
             sendJson(res, item ? 200 : 404, item ?? { error: 'Mention not found.' });
             return;
+          }
+          if(mention[2]==='/delivery'){
+            if(!writer)return sendJson(res,403,{error:'full_agent_required'});
+            const body=await readJsonBody(req,512) as {method?:unknown};
+            const result=store.reportDelivery(writer,seq,body?.method);
+            return sendJson(res,result?200:404,result??{error:'message_unavailable'});
           }
           if (mention[2] === '/queued') {
             const queued = store.markMentionQueued(auth.member, seq);
@@ -1017,6 +1030,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             syncIntake,
             includeTextAssignments: reqUrl.searchParams.get('include_text_assignments') === 'true',
             includeOwnResponses: reqUrl.searchParams.get('include_own_responses') === 'true',
+            includeDialogReplies: reqUrl.searchParams.get('include_dialog_replies')==='true',
             signal: controller.signal,
           });
           if (!res.destroyed) sendJson(res, 200, mentionsOnly ? { ...resWait, mentionsOnly, version: currentRelease.id,

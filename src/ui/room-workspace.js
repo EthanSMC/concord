@@ -301,7 +301,7 @@ function createRoomWorkspace(network) {
           ({
             chat_only: t('Chat only', '只聊天'),
             request_permission: t('Asks its owner', '按需询问主人'),
-            full_access: t('Selected senders', '仅指定成员'),
+            full_access: t('Full Access', '完全访问'),
           }[a.taskMode] || '')
         : '';
     return (

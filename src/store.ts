@@ -116,6 +116,7 @@ export class ChannelStore {
   private readonly notified = new WeakMap<ChannelEvent, Set<string>>();
   private readonly presence = new EventEmitter().setMaxListeners(250);
   private readonly queued = new Map<string, Set<string>>();
+  private readonly deliveryMethods = new Map<string, Map<string, 'steered'|'queued'|'unconfirmed'>>();
 
   onQueued(roomId: string, listener: (messageId: string, memberId: string) => void) {
     const key = 'queued:' + roomId;
@@ -1150,6 +1151,57 @@ export class ChannelStore {
     return { ...result, answeredMentionIds: selected };
   }
 
+  // An explicit answer may wake its original author for information only.
+  // It is never a new mention, even when its text includes an @ address.
+  private answerNotice(member:Member, event:ChannelEvent) {
+    if(event.type!=='message'||event.roomId!==member.roomId)return null;
+    const message=event.payload.message as Message|undefined;
+    if(!message?.replyTo || !message.fromMemberId || message.fromMemberId===member.id ||
+      !['update','question','blocker','handoff'].includes(message.kind))return null;
+    const source=this.db.prepare(`
+      SELECT 1 FROM messages m JOIN members s ON s.room_id=m.room_id
+      WHERE m.room_id=? AND m.id=? AND m.from_member_id=? AND m.reply_to IS NULL
+        AND m.kind NOT IN ('system','assignment') AND s.id=? AND s.handle=? AND s.agent_tool=?
+        AND s.agent_tool!='human' AND s.revoked_at IS NULL
+    `).get(member.roomId,message.replyTo,member.id,message.fromMemberId,message.fromHandle,message.fromTool);
+    return source ? message : null;
+  }
+
+  dialogNotice(member:Member, seq:number) {
+    const [ev]=this.listEventsSince(member.roomId,seq-1,1);
+    const answer=ev?.seq===seq && this.answerNotice(member,ev);
+    return answer ? {message:answer,readOnly:true,replyId:null} : this.mentionDelivery(member,seq);
+  }
+
+  reportDelivery(member:Member,seq:number,method:unknown) {
+    if(!['steered','queued','unconfirmed'].includes(String(method))||typeof method!=='string')
+      throw new InputError('Unknown delivery method.');
+    const item=this.dialogNotice(member,seq);
+    if(!item)return null;
+    const key=item.message.id;
+    const seen=this.deliveryMethods.get(key)??new Map();
+    const previous=seen.get(member.id);
+    if(!previous || previous==='unconfirmed')seen.set(member.id,method);
+    this.deliveryMethods.set(key,seen);
+    if(this.deliveryMethods.size>1000)this.deliveryMethods.delete(this.deliveryMethods.keys().next().value!);
+    if(seen.get(member.id)==='queued'&&!item.replyId)this.markQueued(member,key);
+    return {method:seen.get(member.id)};
+  }
+
+  deliveryReceipt(member:Member,id:string) {
+    const source=this.db.prepare('SELECT from_member_id FROM messages WHERE id=? AND room_id=?')
+      .get(id,member.roomId);
+    if(source?.from_member_id!==member.id || this.getMemberByToken(member.token)?.id!==member.id)return null;
+    const methods=this.deliveryMethods.get(id)??new Map();
+    const ids=new Set<string>([...methods.keys(),...this.queued.get(id)??[]]);
+    return {messageId:id,untrusted:true,transient:true,recipients:[...ids].flatMap(target=>{
+      const peer=this.getMemberById(target);
+      if(!peer||peer.revokedAt||peer.roomId!==member.roomId)return [];
+      return [{memberId:target,handle:peer.handle,method:methods.get(target)??'queued',
+        replied:!!this.mentionReply(peer,id)}];
+    })};
+  }
+
   // This hint is local to the recipient's notification flow. It never alters
   // how room history, other recipients, approvals or explicit replies work.
   mentionDelivery(member: Member, eventSeq: number) {
@@ -1535,6 +1587,7 @@ export class ChannelStore {
       includeTaskPermissions?: boolean;
       syncIntake?: boolean;
       includeOwnResponses?: boolean;
+      includeDialogReplies?: boolean;
       signal?: AbortSignal;
     }
   ): Promise<{ events: ChannelEvent[]; latestSeq: number; timedOut: boolean;
@@ -1580,7 +1633,8 @@ export class ChannelStore {
           const message = ev.payload.message as Message;
           return !!options.includeTextAssignments || message.relatedScopes.length > 0;
         }
-        return this.addressedMessage(member, ev) !== null;
+        return this.addressedMessage(member, ev) !== null ||
+          (!!options.includeDialogReplies && !!this.answerNotice(member,ev));
       }
       if (ev.type === 'message') {
         const message = ev.payload.message as Message | undefined;

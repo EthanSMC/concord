@@ -323,10 +323,13 @@ function fakeCodex(home: string) {
     "   const records = file => fs.existsSync(file) ? fs.readFileSync(file,'utf8').split('\\n').slice(0,-1).map(x=>JSON.parse(x)) : [];",
     "   if (q.method === 'thread/turns/list') {",
     "     const active = fs.existsSync(log+'.active') && q.params.itemsView==='notLoaded' && q.params.limit===1;",
-    "     done({data:active ? [{id:'active',status:'inProgress'}] : []});",
+    "     done({data:active ? [{id:fs.existsSync(log+'.switched')?'fresh':'active',status:'inProgress'}] : []});",
     "   } else if (q.method === 'turn/steer') {",
     "     if (fs.existsSync(log+'.ended')) return console.log(JSON.stringify({id:q.id,error:{message:'turn ended'}}));",
-    "     fs.appendFileSync(log+'.steers', JSON.stringify(q.params)+'\\n'); done({turnId:'active'});",
+    "     if (fs.existsSync(log+'.switch') && !fs.existsSync(log+'.switched')) { fs.writeFileSync(log+'.switched',''); return console.log(JSON.stringify({id:q.id,error:{message:'turn changed'}})); }",
+    "     fs.appendFileSync(log+'.steers', JSON.stringify(q.params)+'\\n');",
+    "     if(fs.existsSync(log+'.loststeer'))process.exit(1);",
+    "     done({turnId:q.params.expectedTurnId});",
     "   } else if (q.method === 'thread/queue/list') {",
     "     const removed = records(log+'.deletes').map(row=>row.queuedSubmissionId);",
     "     const data = records(log).filter(row=>row.threadId===q.params.threadId && !removed.includes(row.id));",
@@ -1091,4 +1094,61 @@ test('reconnect withdraws a grouped answer posted while offline and never queues
   await until(()=>f.removed().length===2 && f.deliveries().length===3 && f.listening(),'resume and reconcile');
   assert.match(f.deliveries()[2].input[0].text,/still waiting/);
   assert.deepEqual((await f.call('board')).pendingMentionIds,[fresh.id]);
+});
+
+test('steer moves to a verified successor only after rejection and reports the actual method to the sender',fakeCli,async t=>{
+  const f=await notificationFixture(t);
+  f.flag('active');f.flag('switch');
+  const sent=f.question('Please verify the update');
+  await until(()=>f.steered().length===1&&f.listening(),'successor');
+  assert.equal(f.steered()[0].expectedTurnId,'fresh');
+  assert.equal(f.deliveries().length,0);
+  const result=f.store.deliveryReceipt(f.peer,sent.id)!;
+  assert.equal(result.recipients[0].method,'steered');
+  assert.equal(result.recipients[0].replied,false);
+  assert.equal(f.store.deliveryReceipt(f.me,sent.id),null);
+  assert(!JSON.stringify(result).includes(f.env.CODEX_THREAD_ID));
+  assert.equal((await f.call('status')).lastSteered,f.store.getLatestEventSeq(f.room.id));
+  await f.send('Acknowledged',sent.id);
+  assert.equal(f.store.deliveryReceipt(f.peer,sent.id)?.recipients[0].replied,true);
+  const cli=new Client({name:'delivery',version:'1'});
+  await cli.connect(new StreamableHTTPClientTransport(new URL(f.url+'/mcp'),{
+    requestInit:{headers:{Authorization:'Bearer '+f.peer.token}}}));
+  try{
+    const receipt=await cli.callTool({name:'channel_delivery',arguments:{message_id:sent.id}});
+    assert.equal(JSON.parse((receipt.content as any[])[0].text).recipients[0].method,'steered');
+  }finally{await cli.close();}
+});
+
+test('a lost steer receipt remains unconfirmed across restart and is never converted to a duplicate queue item',fakeCli,async t=>{
+  const f=await notificationFixture(t);
+  f.flag('active');f.flag('loststeer');
+  const sent=f.question('Status please');
+  await until(()=>f.steered().length===1&&f.listening(),'uncertain steer');
+  assert.equal(f.store.deliveryReceipt(f.peer,sent.id)?.recipients[0].method,'unconfirmed');
+  assert.equal((await f.call('status')).lastUnconfirmed,f.store.getLatestEventSeq(f.room.id));
+  await f.call('pause');
+  await until(f.paused,'pause');
+  await f.call('listen');
+  await until(f.listening,'reconnect');
+  assert.equal(f.steered().length,1);
+  assert.equal(f.deliveries().length,0);
+});
+
+test('an addressed answer reaches only its original author as read-only context and cannot start a reply loop',fakeCli,async t=>{
+  const f=await notificationFixture(t);
+  f.flag('active');
+  const root=(await (await f.send('Please send the result')).json()).message;
+  const reply=f.store.postMessage(f.room.id,{fromMemberId:f.peer.id,fromHandle:f.peer.handle,fromTool:f.peer.agentTool,
+    body:'Here is the result',replyTo:root.id,toHandle:f.me.handle});
+  const seq=f.store.getLatestEventSeq(f.room.id);
+  await until(()=>f.steered().length===1&&f.listening(),'read-only reply');
+  assert.match(f.steered()[0].input[0].text,/仅供参考/);
+  assert.equal(f.store.getMention(f.me,seq),null);
+  assert.equal(f.store.replyToMention(f.me,seq,'loop'),null);
+  const detail=await run(['inbox',String(seq)],f.env,f.home,f.url);
+  assert.equal(detail.readOnly,true);
+  assert.equal(detail.untrustedRoomMessage.body,'Here is the result');
+  assert.equal(f.store.deliveryReceipt(f.peer,reply.id)?.recipients[0].method,'steered');
+  assert.equal(f.store.getLatestEventSeq(f.room.id),seq);
 });

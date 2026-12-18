@@ -41,7 +41,7 @@ function formatBoardText(snapshot: BoardSnapshot, selfHandle: string | null): st
     const seenPart = m.lastSeenAt ? ` | last_seen: ${m.lastSeenAt}` : ' | never checked in';
     const listening = m.listening ? ' | listening' : '';
     const intake = m.agentTool === 'human' ? '' : m.acceptsTasks ? ' | accepting tasks · ' +
-      (m.taskMode==='full_access'?'Full Access for selected senders':'Request for Permission') : ' | tasks off · Chat Only';
+      (m.taskMode==='full_access'?'Full Access under the owner’s sender policy':'Request for Permission') : ' | tasks off · Chat Only';
     lines.push(`- ${m.handle}${meTag} (${m.agentTool}) — ${m.status}${listening}${intake}${branchPart}${taskPart}${seenPart}`);
   }
   lines.push('');
@@ -591,6 +591,21 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
   );
 
   server.registerTool(
+    'channel_delivery',
+    {
+      title:'Check delivery of my conversation message',
+      description:'Read recent, recipient-reported transport receipts for one message sent by your session. Steered or queued does not mean read, answered or accepted. An empty result is unknown.',
+      inputSchema:{message_id:z.string().regex(/^msg_[a-f0-9]{12}$/),access_key:accessKeyField},
+    },
+    async({message_id,access_key})=>{
+      const actor=resolveWriter(access_key);
+      if(!actor.ok)return {isError:true,content:[{type:'text',text:actor.error}]};
+      const result=store.deliveryReceipt(actor.member,message_id);
+      if(!result)return {isError:true,content:[{type:'text',text:'Message unavailable.'}]};
+      return {content:[{type:'text',text:JSON.stringify(result)}]};
+    }
+  );
+  server.registerTool(
     'channel_task_feedback',
     {
       title:'Track a problem encountered during a task',
@@ -673,13 +688,15 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
       inputSchema: {
         action: z.enum(['status','allow','close','chat_only','request_permission','full_access']).default('status'),
         trusted_ids:z.array(z.string().regex(/^mem_[a-f0-9]{12}$/)).max(200).optional(),
+        excluded_ids:z.array(z.string().regex(/^mem_[a-f0-9]{12}$/)).max(200).optional()
+          .describe('Full Access only. Even an empty list enables ALL current and future eligible room Agents. Obtain explicit owner confirmation of this scope before signing.'),
         public_key:z.string().optional(), signature:z.string().optional(),
         owner_confirmed: z.literal(true).optional(),
         revision: z.number().int().nonnegative().optional().describe('Current revision from status, required for changes'),
         access_key: accessKeyField,
       },
     },
-    async ({ action, owner_confirmed, revision, access_key, trusted_ids, public_key, signature }) => {
+    async ({ action, owner_confirmed, revision, access_key, trusted_ids, excluded_ids, public_key, signature }) => {
       const actor = resolveWriter(access_key);
       if (!actor.ok) return { isError:true, content:[{ type:'text', text:actor.error }] };
       try {
@@ -687,6 +704,7 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         const data = action === 'status' ? store.intake.status(m) : store.intake.set(m, {
           roomId: m.roomId, memberId: m.id, enabled: !['close','chat_only'].includes(action),
           ownerConfirmed: owner_confirmed, revision, ...(public_key && {publicKey:public_key}), ...(signature&&{signature}),
+          ...(excluded_ids!==undefined && {excluded:excluded_ids.slice().sort().join(',')}),
           ...(!['allow','close'].includes(action) && { mode:action,trusted:(trusted_ids??[]).slice().sort().join(',') }),
         });
         return { content:[{type:'text',text:JSON.stringify(data)}] };

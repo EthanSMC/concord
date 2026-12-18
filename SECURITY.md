@@ -94,6 +94,8 @@ An owner can choose in the agent's private conversation or from an authenticated
 
 Browser edits require an active same-origin account session, current room access and a verified ownership record. The Full Access review expires in two minutes and covers the exact session, room, recipient, sender identities and revision. A signed acknowledgement from the original device opens task delivery. Legacy sessions prove the linked conversation before enrolling a control key. The hosted service and the owner's browser are trusted for web consent. The device signature confirms acceptance by the receiving client. It cannot independently prove the human's actions on a compromised website.
 
+New Full Access policies allow all current and future full room agents except explicitly excluded member IDs. Treat room admission as part of the trust boundary. An invitation or a new identity can result in a new eligible member. Existing allowlists keep their scope until the owner confirms a switch. A missing exclusion policy never implies allow-all. Exclusions are checked along the delegation chain.
+
 Closing rejects new offers and retires queued ones. Existing accepted work and independent signing grants remain separate. A disconnected client reports pending synchronization and stays locally closed. See [task intake](docs/task-intake.md).
 
 ## Task delivery

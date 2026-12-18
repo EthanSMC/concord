@@ -11,6 +11,7 @@ const decide = subject.extend({
   revision: z.number().int().nonnegative().safe(),
   mode: z.enum(modes),
   trusted: z.array(memberId).max(200),
+  excluded: z.array(memberId).max(200).optional(),
   confirmation: z.string().max(120).optional(),
 });
 const secret = randomBytes(32);
@@ -37,6 +38,13 @@ export function accountMode(
   );
   const current = store.intake.status(agent);
   const pending = store.intake.pending(agent);
+  const previous = pending
+    ? pending.excluded === undefined
+      ? undefined
+      : pending.excluded
+        ? pending.excluded.split(',')
+        : []
+    : current.excluded;
   const peers = store
     .listPublicMembers(roomId)
     .filter(m => store.intake.eligible(agent, m.id))
@@ -49,17 +57,23 @@ export function accountMode(
       mode: pending?.mode ?? current.mode,
       revision: current.revision,
       trusted: pending ? (pending.trusted ? pending.trusted.split(',') : []) : current.trusted,
+      ...(previous !== undefined && { excluded: previous }),
+      openInvite: room.allowSelfRegister,
       pending: !!pending,
       listening: store.isListening(memberId),
     };
   const request = decide.parse(raw);
   requireAccess(request.revision === current.revision, 'stale_task_preference', 409);
-  const { mode, trusted, confirmation } = request;
-  const selected = trusted.map(id => peers.find(p => p.id === id));
+  const { mode, trusted, excluded, confirmation } = request;
+  const roomWide = excluded !== undefined;
+  const ids = excluded ?? trusted;
+  const named = ids.map(id => peers.find(p => p.id === id));
+  const selected = roomWide ? peers.filter(p => !ids.includes(p.id)) : named;
   requireAccess(
-    new Set(trusted).size === trusted.length &&
-      selected.every(Boolean) &&
-      (mode === 'full_access') === trusted.length > 0,
+    new Set(ids).size === ids.length &&
+      named.every(Boolean) &&
+      (mode === 'full_access') === (roomWide || trusted.length > 0) &&
+      (!roomWide || !trusted.length),
     'invalid_trusted_senders',
     400
   );
@@ -70,11 +84,28 @@ export function accountMode(
       expires +
       '.' +
       createHmac('sha256', secret)
-        .update(JSON.stringify([session.token, target, current.revision, mode, selected, expires]))
+        .update(
+          JSON.stringify([
+            session.token,
+            target,
+            current.revision,
+            mode,
+            selected,
+            roomWide,
+            named,
+            room.allowSelfRegister,
+            expires,
+          ])
+        )
         .digest('base64url');
     if (action === 'review') {
       requireAccess(!confirmation, 'invalid_confirmation', 400);
-      return { ...target, selected, confirmation: seal(Date.now() + 120000) };
+      return {
+        ...target,
+        selected,
+        ...(roomWide && { excluded: named, includesFuture: true, openInvite: room.allowSelfRegister }),
+        confirmation: seal(Date.now() + 120000),
+      };
     }
     const expires = Number(confirmation?.split('.')[0]);
     requireAccess(
@@ -88,7 +119,14 @@ export function accountMode(
   } else requireAccess(!confirmation && action === 'save', 'invalid_confirmation', 400);
   const saved = store.intake.setFromAccount(
     agent,
-    { roomId, memberId, mode, revision: request.revision, trusted: trusted.sort().join(',') },
+    {
+      roomId,
+      memberId,
+      mode,
+      revision: request.revision,
+      trusted: trusted.sort().join(','),
+      ...(roomWide && { excluded: excluded.sort().join(',') }),
+    },
     session
   );
   return {

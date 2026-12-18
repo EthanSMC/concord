@@ -712,3 +712,45 @@ test('a local task opt-out prevents a web upgrade while messages still reach the
     await stop();
   }
 });
+
+test('room-wide browser review covers the roster, future members and signed device exclusions', async t => {
+  const f = await fixture(t);
+  const { a, store, old, mbp, entries } = f;
+  const sender = store.createMember(a.id, { owner: 'Sender', agentTool: 'codex' });
+  const blocked = store.createMember(a.id, { owner: 'Excluded', agentTool: 'agy' });
+  const target = old(mbp, a);
+  const stop = target.runListener();
+  const ui = webMode(f, target.m);
+  try {
+    await until(() => entries().length === 1);
+    const draft = { revision: 0, mode: 'full_access', trusted: [], excluded: [blocked.id] };
+    const review = await (await ui.call('review', draft)).json();
+    assert.equal(review.includesFuture, true);
+    assert.deepEqual(
+      review.selected.map((s: any) => s.id),
+      [sender.id]
+    );
+    assert.equal(review.excluded[0].id, blocked.id);
+    assert.equal((await ui.call('save', { ...draft, excluded: [], confirmation: review.confirmation })).status, 409);
+    const recent = store.createMember(a.id, { owner: 'Joined', agentTool: 'dsh' });
+    assert.equal((await ui.call('save', { ...draft, confirmation: review.confirmation })).status, 409);
+    const approved = await (await ui.call('review', draft)).json();
+    assert.equal((await ui.call('save', { ...draft, confirmation: approved.confirmation })).status, 200);
+    await until(() => store.intake.status(target.m).enabled);
+    const file = join(target.dir, target.m.id + '.intake.json');
+    await until(() => existsSync(file) && read(file).enabled);
+    assert.deepEqual(read(file).excluded, [blocked.id]);
+    assert.deepEqual((await ui.readMode()).excluded, [blocked.id]);
+    store.intake.requireOpen(a.id, target.m.id, recent.id);
+    assert.throws(() => store.intake.requireOpen(a.id, target.m.id, blocked.id), /sender_not_trusted/);
+    const future = store.createMember(a.id, { owner: 'Future', agentTool: 'codex' });
+    store.intake.requireOpen(a.id, target.m.id, future.id);
+    const clear = { ...draft, revision: 1, excluded: [] };
+    const reset = await (await ui.call('review', clear)).json();
+    assert.equal((await ui.call('save', { ...clear, confirmation: reset.confirmation })).status, 200);
+    await until(() => store.intake.status(target.m).enabled && store.intake.status(target.m).revision === 2);
+    store.intake.requireOpen(a.id, target.m.id, blocked.id);
+  } finally {
+    await stop();
+  }
+});
