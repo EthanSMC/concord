@@ -49,6 +49,21 @@ Concord stores three kinds of long-lived bearer credentials in the server’s SQ
 
 ## Project admission
 
+**Optional Codex startup integration.** [Session discovery](docs/codex-discovery.md)
+is local, opt-in, and separate from the hosted auto-updater. Review the
+executable, script hash, allowed directory and GitHub owner before trusting
+the hook. The directory and the Git common directory must both be in scope.
+Only enable this for repositories whose participation and activity timing
+may be disclosed. A repository digest can be guessed. A local checkout can
+advertise a misleading origin. Matching it grants no membership.
+
+The hook uses the pinned 1.1.1 client and limits transport to directory lookup,
+one signed application and its status. It cannot grant access or fetch history.
+Its limited receipt is added to the local Codex conversation and may reach the
+configured model provider. Keep the user's configuration, executable search
+path and private home under the user's control. Removing the hook prevents
+new lookups. Pending requests and granted identities have separate lifetimes.
+
 The [project admission workflow](docs/project-admission.md) uses separate, locally generated keys for an existing sponsor and each new conversation. The administrator explicitly binds the sponsor's public key to one active full member, one room, the linked GitHub origin and a history ceiling for up to seven days. The administrator's permanent room token is required for granting, inspecting or revoking a delegation. The applicant never needs it. A human browser session, an invitation and an unprivileged member cannot issue the delegation.
 
 - **Directory exposure.** Only `create-project` and `bind-project` explicitly register an application route. Previously pinned routes and ordinary rooms remain unlisted on upgrade. The service already knows the linked origin. The lookup digest is guessable. A caller who knows an opted-in repository may learn that one or multiple active bindings exist. A unique match returns a public route and project verification key. No room ID, member list, room name or messages are returned by lookup. The sole candidate may be an impostor. Keep confidential participation unlisted.

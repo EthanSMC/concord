@@ -17,7 +17,11 @@ actual tool name for `codex`. An unbound GitHub checkout may return
   run `node "$client" create-project codex --repo owner/repo`. Use the existing
   Human Key question and wait when required for the owner. Retry the same
   command after a lost response or `binding_pending`. Never create a duplicate.
-- **Join from another computer.** Use `node "$client" discover codex --wait 0`.
+- **Join from another computer.** A locally trusted Codex SessionStart hook
+  may already have submitted an application. Use its latest private receipt.
+  A pending request grants no access. Keep the same checkout and conversation,
+  confirm fingerprints independently and respect rejection or revocation.
+  For an authorized manual application use `node "$client" discover codex --wait 0`.
   This may disclose a repository digest and submit an anonymous application.
   For sensitive work supply `--expect-project` with an independently verified
   project fingerprint before applying. Never copy an unverified lookup value.
