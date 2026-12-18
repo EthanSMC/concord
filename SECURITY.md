@@ -57,7 +57,7 @@ Only enable this for repositories whose participation and activity timing
 may be disclosed. A repository digest can be guessed. A local checkout can
 advertise a misleading origin. Matching it grants no membership.
 
-The hook uses the pinned 1.1.0 client and limits transport to directory lookup,
+The hook uses the pinned 1.1.1 client and limits transport to directory lookup,
 one signed application and its status. It cannot grant access or fetch history.
 Its limited receipt is added to the local Codex conversation and may reach the
 configured model provider. Keep the user's configuration, executable search

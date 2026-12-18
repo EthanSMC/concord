@@ -14,8 +14,11 @@ import { isDeepStrictEqual, parseArgs } from 'node:util';
 
 const service = 'https://concord.siduslab.tech';
 const source = fileURLToPath(import.meta.url);
-const clientFile = 'connect-61a403a97aa1.mjs';
-const clientHash = 'f2272a7fbec7a504e7149f786248f8f0d102c7562c19b3a045926a6f327ae763';
+const clientFile = 'connect-815c420f468d.mjs';
+const clientHash = 'd4ca3eb35d9844f7ba306996382437f66c57cb3be19269d40d583c1a7b66197c';
+// Pre-release scopes omitted the pin. Only reconstruct their old command
+// for removal, never accept those bytes for a new installation.
+const legacyScopeHash = 'f2272a7fbec7a504e7149f786248f8f0d102c7562c19b3a045926a6f327ae763';
 const sha = data => createHash('sha256').update(data).digest('hex');
 const object = x => x && typeof x === 'object' && !Array.isArray(x);
 const inside = (root, dir) => {
@@ -70,7 +73,7 @@ function quote(path) {
   return "'" + path.replaceAll("'", "'\\''") + "'";
 }
 function scopeId(p) {
-  return sha(JSON.stringify([p.root, p.owner, p.scriptHash, p.node, clientHash]));
+  return sha(JSON.stringify([p.root, p.owner, p.scriptHash, p.node, p.clientHash ?? legacyScopeHash]));
 }
 function hookRule(dir, p) {
   const hook = join(dir, 'session-' + p.scriptHash + '.mjs');
@@ -92,7 +95,7 @@ export function configure(action, args, home = homedir(), env = process.env) {
     const scope = realpathSync.native(root);
     check(lstatSync(scope).isDirectory() && dirname(scope) !== scope, 'invalid_root');
     code = readFileSync(source, 'utf8').replace(/\r\n/g, '\n');
-    next = { root: scope, owner: owner.toLowerCase(), scriptHash: sha(code), node: process.execPath };
+    next = { root: scope, owner: owner.toLowerCase(), scriptHash: sha(code), node: process.execPath, clientHash };
     const bundled = join(dirname(source), clientFile);
     bytes = pinned(args.client || (existsSync(bundled) ? bundled : join(home, '.concord', clientFile)), clientHash);
   } else {
@@ -206,7 +209,7 @@ export async function sessionStart(event, id, {
   const paths = localPaths(home, env);
   if (!existsSync(paths.policy)) return nothing;
   const policy = json(paths.policy);
-  if (scopeId(policy) !== id || !isAbsolute(event.cwd)) return nothing;
+  if (policy.clientHash !== clientHash || scopeId(policy) !== id || !isAbsolute(event.cwd)) return nothing;
   const directory = realpathSync.native(cwd);
   if (realpathSync.native(event.cwd) !== directory) return nothing;
   const repo = projectAt(directory, policy);
@@ -283,7 +286,7 @@ function context(result) {
 async function main() {
   const [action, ...argv] = process.argv.slice(2);
   if (action === '--help' || action === '-h') {
-    console.log('install --root <absolute-directory> --owner <GitHub-owner> [--client <verified-1.1.0-client>]\nuninstall');
+    console.log('install --root <absolute-directory> --owner <GitHub-owner> [--client <verified-1.1.1-client>]\nuninstall');
     return;
   }
   if (action === 'start') {

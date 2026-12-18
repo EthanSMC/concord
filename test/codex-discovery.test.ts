@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -266,6 +266,34 @@ test('one user-level rule preserves existing hooks, changes trust scope and neve
   assert.equal(f.remove().state, 'not_installed');
   assert.deepEqual(read(hooks), original);
   assert.deepEqual(readdirSync(f.fresh.cwd), ['.git']);
+});
+
+test('upgrading the pre-release hook removes only its exact old rule and selects signed 1.1.1 bytes', async t => {
+  const f = await setup(t);
+  const { hooks } = f.install();
+  const root = join(f.fresh.home, '.concord', 'codex-discovery');
+  const dir = join(root, readdirSync(root)[0]);
+  const config = join(dir, 'scope.json');
+  const p = read(config);
+  const manifest = read(fileURLToPath(new URL('../client-release.json', import.meta.url)));
+  assert.equal(p.clientHash, manifest.clientSha256);
+  assert.ok(existsSync(join(dir, 'connect-' + manifest.commit.slice(0, 12) + '.mjs')));
+  const legacy = 'f2272a7fbec7a504e7149f786248f8f0d102c7562c19b3a045926a6f327ae763';
+  const previous = '7b7fbc7d7b36dc05456139cd37c6d3407df4bf5545699b7e5bb8939b4bd56934';
+  const oldId = createHash('sha256').update(JSON.stringify([p.root, p.owner, previous, p.node, legacy])).digest('hex');
+  const saved = read(hooks);
+  const installed = f.hook().command;
+  saved.hooks.SessionStart[0].hooks[0].command = installed.replace(p.scriptHash, previous).replace(/[a-f0-9]{64}$/, oldId);
+  const other = { hooks: [{ type: 'command', command: 'other' }] };
+  saved.hooks.SessionStart.unshift(other);
+  f.save(hooks, saved);
+  delete p.clientHash;
+  f.save(config, { ...p, scriptHash: previous });
+  f.install();
+  assert.equal(f.hook().command, installed);
+  assert.equal(read(hooks).hooks.SessionStart.length, 2);
+  f.remove();
+  assert.deepEqual(read(hooks).hooks.SessionStart, [other]);
 });
 
 test('broken hooks.json is never overwritten and cannot prevent disabling an active policy', async t => {

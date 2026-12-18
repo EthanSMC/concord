@@ -13,7 +13,7 @@ node scripts/codex-discovery.mjs install \
 ```
 
 - Choose an existing, absolute directory. Replace `example` with the GitHub account or organization that owns the repositories. Both the directory and the owner must match. To limit access to one checkout, use its root. A linked worktree also needs its common Git directory within the approved tree.
-- The installer checks the 1.1.0 client's SHA-256, copies both programs under the user's private Concord directory and adds one asynchronous rule to `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`). It preserves unrelated rules. It refuses malformed JSON. Repeating the same install is safe. The profile has one active scope. Installing a different scope replaces this one.
+- The installer checks the 1.1.1 client's SHA-256, copies both programs under the user's private Concord directory and adds one asynchronous rule to `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`). It preserves unrelated rules. It refuses malformed JSON. Repeating the same install is safe. The profile has one active scope. Installing a different scope replaces this one.
 - Review the new command in Codex using `/hooks`. Check the Node path, hook path and the scope shown by the installer. Codex skips untrusted hooks. A changed scope or script requires a new review. The installer does not edit hook trust or project trust settings.
 - Choose a scope where revealing the project digest and time of activity is acceptable. Leave confidential projects outside the allowed directory. Use [manual discovery with a verified fingerprint](project-admission.md#second-computer) for sensitive work.
 

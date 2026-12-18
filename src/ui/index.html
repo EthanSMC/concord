@@ -3139,8 +3139,10 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       }
 
       function scheduleRefresh() {
-        clearTimeout(state.refreshTimer);
+        // A steady stream of events must not keep moving the refresh deadline.
+        if (state.refreshTimer !== null) return;
         state.refreshTimer = setTimeout(() => {
+          state.refreshTimer = null;
           loadBoard().catch(() => {});
         }, 120);
       }
@@ -3870,10 +3872,15 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           !(narrow.matches && !$('people').hidden) && !$('searchInput').value.trim() &&
           feed.scrollHeight - feed.clientHeight - feed.scrollTop < 60;
       }
+      function pendingMessages(board, through) {
+        const answered = new Set(board.messages.filter(m => m.replyTo && mine(m)).map(m => m.replyTo));
+        return board.messages.filter(m => m.seq > through && !mine(m) &&
+          (m.kind === 'assignment' || !answered.has(m.id)));
+      }
       function updateUnread() {
         const board = state.board;
         if (!board) return;
-        const unread = board.messages.filter((m) => m.seq > readThrough && !mine(m));
+        const unread = pendingMessages(board, readThrough);
         const count = $('unreadCount');
         count.hidden = !unread.length;
         count.textContent = unread.length ? String(unread.length) : '';
@@ -3939,7 +3946,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           notifiedThrough = last;
           updateNotifyButton();
         }
-        const incoming = board.messages.filter((m) => m.seq > notifiedThrough && !mine(m));
+        const incoming = pendingMessages(board, Math.max(notifiedThrough, readThrough));
         notifiedThrough = Math.max(notifiedThrough, last);
         if (readingLatest()) markRead();
         else updateUnread();
@@ -5067,6 +5074,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             await api('/local/stop', { method: 'POST' });
             state.eventSource?.abort();
             clearTimeout(state.refreshTimer);
+            state.refreshTimer = null;
             localStorage.removeItem('concord_local');
             state.key = '';
             $('pairView').hidden = true;
