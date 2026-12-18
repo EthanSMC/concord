@@ -76,12 +76,15 @@ test('assignment receipt never means started and only the assigned agent can rep
   updateTask(store, b, x.seq, { action: 'queued' });
   assert.equal(show().work.state, 'queued');
   assert.equal(show().claims.length, 0);
+  updateTask(store, b, x.seq, { action: 'accept' });
+  assert.equal(show().work.state, 'accepted');
+  assert.equal(show().claims.length,0);
   updateTask(store, b, x.seq, { action: 'start' });
   for (let i = 0; i < 61; i++) assignTask(store, a, { to: b.handle, task: 'Extra ' + i });
   assert.equal(show().work.state, 'working');
   assert.equal(show().work.ref, x.seq);
   assert.equal(show().work.title, 'Check receipts');
-  assert.equal(show().claims[0].scope, 'receipt.ts');
+  assert.deepEqual(show().claims, []);
   store.postMessage(room.id, { fromMemberId: a.id, fromHandle: a.handle, fromTool: a.agentTool,
     replyTo: x.message.id, kind: 'task_done', body: 'done' });
   assert.equal(show().work.state, 'working');

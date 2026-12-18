@@ -1,31 +1,34 @@
+import { createHash } from 'node:crypto';
 import { InputError } from './hosted.js';
 import { githubRepoUrl } from './repository.js';
-import { scopesOverlap } from './scope.js';
 import type { ChannelStore } from './store.js';
-import type { Member, Message } from './types.js';
+import type { Member, Message, MessageKind } from './types.js';
 
-// A sender can supply an exact scope, or let the receiving agent choose one
-// before starting. Both paths require the same validation and exclusive claims.
+// These are optional references for a peer, never paths to open or claim.
 function taskFiles(files: unknown) {
-  if (!Array.isArray(files) || !files.length || files.length > 32 ||
+  if (!Array.isArray(files) || files.length > 32 ||
       files.some(path => typeof path !== 'string' || !path || path.length > 256 ||
         /[\x00-\x1f\x7f\\:*?"<>|[\]{}]/.test(path) || path.startsWith('-') ||
         path.split('/').some((part: string) => !part || part.trim() !== part ||
           /^(?:\.{1,2}|\.git|\.env(?:\..*)?|\.concord|\.codex|\.npmrc|node_modules)$/i.test(part)))) {
-    throw new InputError('Provide 1–32 explicit repository-relative filenames, without globs or parent paths.');
+    throw new InputError('Provide up to 32 relative filenames as hints.');
   }
   return [...new Set<string>(files)];
 }
 
-// Only an explicit single-recipient assignment can become work. Admins use
-// their room credential and have no member row. Never take authority from JSON.
-type RoomHost = { id: null; roomId: string; handle: string; agentTool: 'human' };
-
-export function assignTask(store: ChannelStore, sender: Member | RoomHost, input: {
-  to?: unknown; task?: unknown; files?: unknown; recipientId?: unknown; repoUrl?: unknown;
+function publicText(text: unknown) {
+  if (typeof text !== 'string' || !text.trim() || text.length > 2000 ||
+      /(?:cadm|cjoin|cc|chuman|clogin|cbrowser)_[\w-]{12,}|#local=|PRIVATE KEY|(?:gh[pousr]_|github_pat_|sk-)[\w-]{10,}|[\0-\x08\x0b-\x1f\x7f]/i.test(text)) {
+    throw new InputError('Expected 1–2000 characters of public text without credentials.');
+  }
+  return text.trim();
+}
+export function assignTask(store: ChannelStore, sender: Member, input: {
+  to?: unknown; task?: unknown; files?: unknown; recipientId?: unknown; repoUrl?: unknown; requestId?: unknown;
 }) {
-  if (sender.id !== null && sender.revokedAt) throw new InputError('An active room membership is required.');
-  if (sender.id !== null && store.admission.directOnly(sender.id)) throw new InputError('A full room membership is required.');
+  const current = store.getMemberByToken(sender.token);
+  if (sender.revokedAt || !current || current.id !== sender.id || current.roomId !== sender.roomId ||
+      current.agentTool === 'human') throw new InputError('An active room agent is required.');
   const target = typeof input.to === 'string' ? input.to.trim().replace(/^@/, '').toLowerCase() : '';
   const receiver = store.listPublicMembers(sender.roomId).find(m => m.handle === target);
   if (!receiver || receiver.agentTool === 'human' || receiver.id === sender.id || target === 'all' ||
@@ -34,100 +37,118 @@ export function assignTask(store: ChannelStore, sender: Member | RoomHost, input
     throw new InputError('Choose one other agent in this room.');
   }
   const repoUrl = githubRepoUrl(store.getRoom(sender.roomId)?.repoUrl);
-  if (!repoUrl) throw new InputError('Link the room to a GitHub repository first.');
   if (input.repoUrl !== undefined && input.repoUrl !== repoUrl) throw new InputError('The room repository has changed.');
-  if (typeof input.task !== 'string' || !input.task.trim() || input.task.length > 2000) {
-    throw new InputError('Describe the work in 1–2000 characters.');
-  }
+  const task = publicText(input.task);
   const files = input.files === undefined ? [] : taskFiles(input.files);
+  let deliveryKey: string | undefined;
+  if (input.requestId !== undefined) {
+    if (typeof input.requestId !== 'string' || !/^[a-zA-Z0-9._-]{1,96}$/.test(input.requestId)) {
+      throw new InputError('Invalid task request ID.');
+    }
+    deliveryKey = createHash('sha256').update(JSON.stringify([sender.id, input.requestId])).digest('hex');
+    const previous = store.findAssignment(sender.roomId, deliveryKey);
+    if (previous) {
+      if (previous.message.toHandle !== receiver.handle || previous.message.body !== task ||
+          JSON.stringify(previous.message.relatedScopes) !== JSON.stringify(files)) {
+        throw new InputError('This request ID already belongs to a different task.');
+      }
+      return { ...previous, reused: true };
+    }
+  }
   const message = store.postMessage(sender.roomId, {
-    kind: 'assignment', fromMemberId: sender.id, fromHandle: sender.handle, fromTool: sender.agentTool,
-    toHandle: receiver.handle, body: input.task, relatedScopes: files,
-    assignment: { recipient: receiver.id, repoUrl, ...(sender.id === null && { byAdmin: true }) },
+    kind: 'assignment', fromMemberId: sender.id, fromHandle: current.handle, fromTool: current.agentTool,
+    toHandle: receiver.handle, body: task, relatedScopes: files,
+    assignment: { recipient: receiver.id, repoUrl, protocol: 'receipt-v1', deliveryKey },
   });
-  return { seq: store.getLatestEventSeq(sender.roomId), message };
+  return { seq: store.getLatestEventSeq(sender.roomId), message, reused: false };
+}
+
+type Envelope = { recipient: string; repoUrl: string | null; byAdmin?: true; protocol?: 'receipt-v1' };
+
+function envelope(store: ChannelStore, member: Member, seq: number) {
+  if (!Number.isSafeInteger(seq) || seq < 1 || member.revokedAt || member.agentTool === 'human' ||
+      store.getMemberByToken(member.token)?.id !== member.id) return null;
+  const [event] = store.listEventsSince(member.roomId, seq - 1, 1);
+  if (event?.seq !== seq || event.type !== 'message') return null;
+  const message = event.payload.message as Message;
+  const assignment = event.payload.assignment as Envelope | undefined;
+  if (!assignment || message?.kind !== 'assignment' || message.roomId !== member.roomId) return null;
+  return { message, assignment };
 }
 
 export function assignedTask(store: ChannelStore, member: Member, seq: number) {
-  const [event] = store.listEventsSince(member.roomId, seq - 1, 1);
-  if (event?.seq !== seq || event.type !== 'message' || member.revokedAt || member.agentTool === 'human') return null;
-  const source = event.payload.message as Message;
-  if (!source) return null;
-  const message = { ...source };
-  const assignment = event.payload.assignment as { recipient: string; repoUrl: string; byAdmin?: true } | undefined;
-  if (!assignment || assignment.recipient !== member.id || message.kind !== 'assignment' ||
-      message.toHandle !== member.handle || message.fromMemberId === member.id) return null;
+  const item = envelope(store, member, seq);
+  if (!item) return null;
+  const { message, assignment } = item;
+  if (assignment.recipient !== member.id || message.toHandle !== member.handle || message.fromMemberId === member.id) return null;
   const sender = message.fromMemberId ? store.getMemberById(message.fromMemberId) : null;
   const verified = assignment.byAdmin
     ? message.fromMemberId === null && message.fromTool === 'human'
     : !!sender && !sender.revokedAt && sender.roomId === member.roomId && sender.agentTool === message.fromTool;
-  const valid = member.status !== 'offline' && verified &&
+  const valid = verified && store.getMemberById(member.id)?.status !== 'offline' &&
     githubRepoUrl(store.getRoom(member.roomId)?.repoUrl) === assignment.repoUrl;
-  const intent = 'Task #' + seq + ' · ' + Array.from(message.body).slice(0, 180).join('').trimEnd();
-  const { status, scopes } = store.assignmentProgress(member, message.id);
-  const needsFiles = status === 'pending' && !message.relatedScopes.length;
-  if (!message.relatedScopes.length && scopes.length) message.relatedScopes = scopes;
-  const claims = status !== 'task_working' ? [] : store.listActiveClaims(member.roomId).filter(c =>
-    c.memberId === member.id && c.intent === intent && message.relatedScopes.includes(c.scope));
-  return { seq, message, repoUrl: assignment.repoUrl, valid, status, needsFiles, intent, claims };
+  const progress = store.assignmentProgress(member, message.id);
+  return { seq, message, protocol: assignment.protocol ?? 'legacy', valid, ...progress };
+}
+
+// Status can be read by either endpoint. Only the addressed member can write.
+export function taskReceipt(store: ChannelStore, member: Member, seq: number) {
+  const item = envelope(store, member, seq);
+  if (!item || (item.message.fromMemberId !== member.id && item.assignment.recipient !== member.id)) return null;
+  const recipient = store.getMemberById(item.assignment.recipient);
+  if (!recipient || recipient.roomId !== member.roomId) return null;
+  const {status, result, at, queued} = store.assignmentProgress(recipient, item.message.id);
+  return { seq, status, queued, result, at, from: recipient.handle, reportedByRecipient: status !== 'pending',
+    untrusted: true, recipientRevoked: !!recipient.revokedAt };
 }
 
 export const blockReasons = {
-  disabled: '接收方已关闭自动接单',
+  disabled: '接收方已暂停接收任务',
   delivery: '未能送入助手对话',
-  repository: '本机仓库与文件中心不一致，或指派已失效',
+  repository: '房间关联或任务身份已变更',
   conflict: '文件已被认领',
-  workspace: '未能建立独立工作目录',
-  scope: '任务超出指定文件范围',
+  workspace: '接收方工作环境不可用',
+  scope: '超出接收方可用权限',
   tests: '测试未通过或缺少可用的测试环境',
-  review: '需要人工确认',
+  review: '接收方需要确认',
 };
 
 export function updateTask(store: ChannelStore, member: Member, seq: number, input: {
-  action?: unknown; reason?: unknown; commit?: unknown; files?: unknown;
+  action?: unknown; reason?: unknown; result?: unknown; commit?: unknown; files?: unknown;
 }) {
   const task = assignedTask(store, member, seq);
   if (!task) return null;
-  const { message, status, intent } = task;
-  const branch = 'codex/concord-' + member.roomId.slice(5) + '-' + seq;
-  const say = (kind: 'task_working' | 'task_blocked' | 'task_done', body: string, relatedScopes?: string[]) =>
-    store.postMessage(member.roomId, {
-      fromMemberId: member.id, fromHandle: member.handle, fromTool: member.agentTool, kind,
-      replyTo: message.id, toHandle: message.fromHandle, body, relatedScopes: relatedScopes ?? message.relatedScopes,
-    });
-  if (status === 'task_done' || status === 'task_blocked') return { status };
+  const { message, status } = task;
+  const receipt = () => taskReceipt(store, member, seq)!;
+  if (status === 'task_done' || status === 'task_declined') return receipt();
+  if (!task.valid) throw new InputError('This assignment is no longer valid.');
   if (input.action === 'queued') {
-    if (task.valid && status === 'pending') store.markQueued(member, message.id);
-    return { status };
+    if (status === 'pending') store.markQueued(member, message.id);
+    return receipt();
   }
-  if (input.action === 'start') {
-    if (!task.valid) throw new InputError('This assignment is no longer valid.');
-    if (input.files !== undefined && !task.needsFiles) {
-      const requested = taskFiles(input.files);
-      if (requested.length !== message.relatedScopes.length || requested.some(f => !message.relatedScopes.includes(f))) {
-        throw new InputError('The files for this assignment are already set.');
-      }
-    }
-    if (status === 'task_working') return { status, branch };
-    const files = task.needsFiles ? taskFiles(input.files) : message.relatedScopes;
-    const own = store.listActiveClaims(member.roomId).filter(c => c.memberId === member.id);
-    if (own.some(c => files.some(file => scopesOverlap(file, c.scope))) ||
-        !store.claimScopes(member, { scopes: files, intent, ttlMinutes: 120 }).ok) {
-      say('task_blocked', blockReasons.conflict);
-      return { status: 'task_blocked' };
-    }
-    say('task_working', branch, task.needsFiles ? files : undefined);
-    return { status: 'task_working', branch };
-  }
-  if (input.action === 'finish') {
-    if (!task.valid || status !== 'task_working' || !message.relatedScopes.length ||
-        task.claims.length !== message.relatedScopes.length ||
-        typeof input.commit !== 'string' ||
-        !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(input.commit)) throw new InputError('Expected a tested local commit.');
-    say('task_done', '测试通过 · 本地提交 ' + input.commit.slice(0, 12) + ' · ' + branch + ' · 未推送');
-  } else if (input.action === 'block' && typeof input.reason === 'string' && Object.hasOwn(blockReasons, input.reason)) {
-    say('task_blocked', blockReasons[input.reason as keyof typeof blockReasons]);
-  } else throw new InputError('Invalid assignment status.');
-  if (task.claims.length) store.releaseScopes(member, { claimIds: task.claims.map(c => c.id) });
-  return { status: input.action === 'finish' ? 'task_done' : 'task_blocked' };
+  // Existing clients can close their in-flight work using their original
+  // commit receipt, but no receipt causes file, Git, claim or test actions.
+  const action = input.action;
+  let kind: MessageKind;
+  let body: string;
+  if (action === 'accept' || action === 'start') {
+    if (status === 'task_working' || (action === 'accept' && status === 'task_accepted')) return receipt();
+    kind = action === 'accept' ? 'task_accepted' : 'task_working';
+    body = input.result === undefined ? (action === 'accept' ? '已接收' : '进行中') : publicText(input.result);
+  } else if (action === 'finish') {
+    if (!['task_accepted', 'task_working'].includes(status)) throw new InputError('Accept the task before reporting completion.');
+    kind = 'task_done';
+    body = input.result === undefined && typeof input.commit === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(input.commit)
+      ? input.commit : publicText(input.result);
+  } else if (action === 'decline' || action === 'block') {
+    if (action === 'block' && status === 'task_blocked') return receipt();
+    kind = action === 'block' ? 'task_blocked' : 'task_declined';
+    body = input.result === undefined && typeof input.reason === 'string' && Object.hasOwn(blockReasons, input.reason)
+      ? blockReasons[input.reason as keyof typeof blockReasons] : publicText(input.result ?? input.reason);
+  } else throw new InputError('Invalid task receipt.');
+  store.postMessage(member.roomId, {
+    fromMemberId: member.id, fromHandle: member.handle, fromTool: member.agentTool,
+    kind, replyTo: message.id, toHandle: message.fromHandle, body, relatedScopes: message.relatedScopes,
+  });
+  return receipt();
 }

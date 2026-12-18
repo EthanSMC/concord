@@ -12,7 +12,7 @@ const clean = (text: unknown, limit = 320) => {
 };
 
 type Job = {
-  ref: number; state: 'queued' | 'assigned' | 'working' | 'blocked' | 'done';
+  ref: number; state: 'queued' | 'assigned' | 'accepted' | 'declined' | 'working' | 'blocked' | 'done';
   title: string; at: string; detail: string;
 };
 
@@ -35,7 +35,7 @@ export function agentWork(db: DatabaseSync, roomId: string, members: PublicMembe
         m.id, m.body AS title, p.kind, p.body AS detail, COALESCE(p.created_at,m.created_at) AS at,
         ROW_NUMBER() OVER (
           PARTITION BY json_extract(e.payload_json,'$.assignment.recipient'), (p.kind IS NULL)
-          ORDER BY (p.kind='task_working') DESC, COALESCE(p.seq,m.seq) DESC
+          ORDER BY (p.kind IN ('task_working','task_accepted')) DESC, COALESCE(p.seq,m.seq) DESC
         ) AS position
       FROM events e
       JOIN messages m ON m.room_id=e.room_id AND m.id=json_extract(e.payload_json,'$.message.id')
@@ -43,7 +43,7 @@ export function agentWork(db: DatabaseSync, roomId: string, members: PublicMembe
         SELECT seq FROM messages
         WHERE room_id=e.room_id AND reply_to=m.id
           AND from_member_id=json_extract(e.payload_json,'$.assignment.recipient')
-          AND kind IN ('task_working','task_blocked','task_done')
+          AND kind IN ('task_accepted','task_declined','task_working','task_blocked','task_done')
         ORDER BY seq DESC LIMIT 1
       )
       WHERE e.room_id=? AND e.type='message' AND m.kind='assignment'
@@ -54,7 +54,8 @@ export function agentWork(db: DatabaseSync, roomId: string, members: PublicMembe
       target == null ? null : selected[0]?.id ?? '');
   for (const row of assignments) {
     const recipient = String(row.recipient);
-    const state = row.kind === 'task_working' ? 'working' : row.kind === 'task_blocked' ? 'blocked'
+    const state = row.kind === 'task_accepted' ? 'accepted' : row.kind === 'task_declined' ? 'declined'
+      : row.kind === 'task_working' ? 'working' : row.kind === 'task_blocked' ? 'blocked'
       : row.kind === 'task_done' ? 'done' : queued.get(String(row.id))?.has(recipient) ? 'queued' : 'assigned';
     const entries = jobs.get(recipient) ?? [];
     entries.push({ ref: Number(row.ref), state, title: clean(row.title), at: String(row.at), detail: clean(row.detail) });
@@ -87,7 +88,7 @@ export function agentWork(db: DatabaseSync, roomId: string, members: PublicMembe
       work = { state: progress.state, source: 'task', at: progress.at, title: progress.title,
         ref: progress.ref, ...(progress.state === 'blocked' && { reason: progress.detail }) };
     }
-    if (waiting && ['unreported', 'idle', 'done'].includes(work.state) && (!work.at || waiting.at >= work.at)) {
+    if (waiting && ['unreported', 'idle', 'done', 'declined'].includes(work.state) && (!work.at || waiting.at >= work.at)) {
       work = { state: waiting.state, source: 'assignment', at: waiting.at, title: waiting.title, ref: waiting.ref };
     }
     return {

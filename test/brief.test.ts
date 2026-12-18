@@ -30,10 +30,11 @@ function fixture(t: TestContext) {
 test('a brief is a read-only projection of my assignments and current shared constraints, independent of chat pages', t => {
   const { store, room, a, b, assign, decide, read } = fixture(t);
   const pending = assign('Pending');
-  const running = assign('Working');
+  const running = assign('Working', ['live.md']);
   const blocked = assign('Blocked');
   const finished = assign('Closed', ['done.md']);
-  updateTask(store, b, running.seq, { action: 'start', files: ['live.md'] });
+  store.claimScopes(b, {scopes:['live.md'],intent:'Independent claim'});
+  updateTask(store, b, running.seq, { action: 'start' });
   updateTask(store, b, blocked.seq, { action: 'block', reason: 'tests' });
   updateTask(store, b, finished.seq, { action: 'start' });
   updateTask(store, b, finished.seq, { action: 'finish', commit: 'b'.repeat(40) });
@@ -122,7 +123,11 @@ test('brief pages exclude new items above their cursor and redact known credenti
   const { store, room, a, b, assign, decide, read } = fixture(t);
   const secret = a.token;
   const safe = decide('Secret', 'remove ' + secret);
-  const unsafe = assign('do not log ' + secret);
+  assert.throws(()=>assign('do not log '+secret),/credentials/);
+  // Historical messages predate the stricter task submission filter.
+  store.postMessage(room.id,{fromMemberId:a.id,fromHandle:a.handle,fromTool:a.agentTool,
+    toHandle:b.handle,kind:'assignment',body:'do not log '+secret,assignment:{recipient:b.id,repoUrl:room.repoUrl}});
+  const unsafe={seq:store.getLatestEventSeq(room.id)};
   const first = read();
   for (const item of [first, store.agentBrief(b, { section: 'tasks', ref: String(unsafe.seq) }),
     store.agentBrief(b, { section: 'decisions', ref: safe.id })]) {

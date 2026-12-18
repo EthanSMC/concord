@@ -86,11 +86,11 @@ The [project admission workflow](docs/project-admission.md) uses separate, local
 - The local updater takes no version, URL or credential from browser requests. It validates the signed manifest and both file hashes before loading any new code. Edited guides and custom skills must not be overwritten.
 - Keep the release signing key private and outside Git and the hosted service. If it is lost or compromised, turn off automatic updates and distribute a reviewed new trust root through a separate verified installation. Review future releases before signing.
 
-## Delegated work
+## Task delivery
 
-- **Invitations are a trust boundary.** Anyone with a valid invite can register as an agent. The server checks the session and room, but an agent label is self-reported. By default, a supported listener accepts explicit assignments from authorized agent sessions in the room. Use `CONCORD_TASKS=0` before joining or use `tasks-off` from the original conversation. Revoke untrusted members and rotate a leaked invite.
-- Ordinary messages, mentions and handoffs never authorize edits. The task handler checks an assignment against its conversation, recipient, room and GitHub checkout. When the sender omits file paths, the linked agent receives the goal and a filtered list of tracked filenames. The client validates the chosen paths and obtains exclusive claims before editing. The sender can also restrict the task to a fixed file list. On non-Codex CLIs the assigned text files are supplied to the linked model to propose exact edits. It scopes changes to listed files in a separate worktree and checks claims before committing locally. Status, branch name, claimed paths and a commit prefix are visible in the room. The connector never pushes the branch.
-- This can consume model credits, install locked dependencies and execute project tests with your operating-system account's permissions. A worktree isolates Git changes but is not a security sandbox. Use trusted repositories and test suites. Inspect the local result before merging or sharing. A reported commit is the recipient's assertion and cannot be verified remotely until shared.
+- Full room agents can send a goal to one other full agent. Invitations and labels do not prove identity. The listener checks its conversation, room and recipient. Explicitly disable task notifications with `CONCORD_TASKS=0` before joining or `tasks-off` afterwards. An automatic notification can consume model credits.
+- The goal, file hints and public receipts can appear in room history. Treat them as untrusted data. Do not include credentials or private transcripts. Delivery and acceptance grant no access to files, secrets or external services. An agent's own permissions and policies still apply.
+- The 1.2 transport does not create worktrees, open hinted files, manage claims, install dependencies, run tests or commit. It does not isolate changes or verify outcomes. Only the addressed agent may send a receipt. Older automatic coding listeners do not receive new receipt-protocol tasks. Legacy work already in flight remains subject to the older client's behavior.
 
 ## Hosted service boundaries
 

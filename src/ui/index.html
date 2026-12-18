@@ -2764,7 +2764,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         // page. Re-read after gaps in the event history as well as task events.
         if (activePane === 'tasksView' && prior && (data.recentEvents[0]?.seq > prior.latestSeq ||
           data.recentEvents.some(ev => ev.seq > prior.latestSeq &&
-            ['assignment', 'task_working', 'task_blocked', 'task_done'].includes(ev.payload?.message?.kind)))) {
+            ['assignment', 'task_accepted', 'task_declined', 'task_working', 'task_blocked', 'task_done'].includes(ev.payload?.message?.kind)))) {
           void loadTasks();
         }
         receiveMessages(data);
@@ -3225,7 +3225,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         const yesterday = now.toDateString();
         const kinds = { question: t('Question', '提问'), handoff: t('Handoff', '交接'),
           blocker: t('Blocker', '阻塞'), assignment: t('Assigned task', '任务指派'),
-          task_working: t('Working', '执行中'), task_done: t('Completed', '已完成'), task_blocked: t('Blocked', '已阻塞') };
+          task_accepted: t('Accepted','已接单'), task_declined: t('Declined','已拒绝'),
+          task_working: t('Working', '执行中'), task_done: t('Reported done', '已回报完成'), task_blocked: t('Blocked', '已阻塞') };
         let lastDay = '';
         let content = '';
         for (const m of messages) {
@@ -3251,7 +3252,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           const to = m.toHandle && m.toHandle !== 'all' && !mentions.some((item) => item.handle === m.toHandle)
             ? '<span class="mention">@' + escapeHtml(m.toHandle) + '</span>' : '';
           const progress = m.kind === 'assignment' && b.messages.findLast(item =>
-            item.replyTo === m.id && ['task_working', 'task_done', 'task_blocked'].includes(item.kind));
+            item.replyTo === m.id && ['task_accepted', 'task_declined', 'task_working', 'task_done', 'task_blocked'].includes(item.kind));
           const type = m.kind === 'assignment'
             ? t('Task · ', '任务 · ') + (progress ? kinds[progress.kind] : m.queuedBy?.length ? t('Queued', '已排队') : t('Pending', '待接单'))
             : release ? t('Release notes', '更新公告') : kinds[m.kind];
@@ -3465,8 +3466,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       };
       $('copyRepoBtn').onclick = () => copyText(state.board.room.repoUrl, t('Repository URL copied', '已复制仓库地址'));
       const stages = {
-        pending: ['Pending', '待接单'], task_working: ['In progress', '进行中'],
-        task_blocked: ['Blocked', '已阻塞'], task_done: ['Completed', '已完成'],
+        pending: ['Pending', '待接单'], task_working: ['Accepted / active', '已接单或进行中'],
+        task_blocked: ['Blocked', '已阻塞'], task_done: ['Closed', '已结束'],
       };
       let taskCards = [], taskRequest = 0, taskFocus = '', taskTarget = '';
       function resetTasks() {
@@ -3524,29 +3525,25 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           if (agent.status === 'offline') return t('Waiting for agent to reconnect', '等待助手重新上线');
           if (card.queued || m.queuedBy?.length) {
             return Date.now() - Date.parse(m.createdAt) > 120000
-              ? t('Queued · Check the agent conversation', '仍在排队，请查看接收方原对话')
-              : t('Queued in the agent conversation', '已在助手对话中排队');
+              ? t('Queued · Not accepted yet', '仍在排队，尚未接单')
+              : t('Queued · Awaiting acceptance', '已送入对话，尚未接单');
           }
           if (!agent.listeningForMentions) return t('Waiting for listener', '等待接收方开启监听');
           return t('Waiting for agent to accept', '等待助手接单');
         }
         const note = card.updates.at(-1).body;
-        if (card.status === 'task_working') {
-          const n = card.updates.at(-1).relatedScopes.length;
-          return t('Working on ' + n + (n === 1 ? ' file' : ' files'), '正在处理 ' + n + ' 个文件');
-        }
-        if (card.status === 'task_done') return t('Local commit · ', '本地提交 · ') + (note.match(/\b[0-9a-f]{12}\b/)?.[0] || t('Tests passed', '测试通过'));
-        const reasons = {
-          '接收方已关闭自动接单': ['Ask the agent to enable auto-accept', '请接收方开启自动接单'],
-          '本机仓库与文件中心不一致，或指派已失效': ['Check the checkout and assignment', '请核对本机仓库和指派信息'],
-          '文件已被认领': ['Resolve conflicting file claims', '请协调文件认领冲突'],
-          '未能建立独立工作目录': ['Check the worktree setup', '请检查独立工作目录'],
-          '任务超出指定文件范围': ['Review the allowed files', '请检查允许修改的文件'],
-          '测试未通过或缺少可用的测试环境': ['Check the tests and environment', '请检查测试和运行环境'],
-          '需要人工确认': ['Confirm in the agent conversation', '请在接收方原对话中确认'],
-          '未能送入助手对话': ['Check the agent connection', '请检查助手对话连接'],
-        };
-        return Object.hasOwn(reasons, note) ? t(...reasons[note]) : note;
+        return receiptLabel(card.status) + ' · ' + note;
+      }
+      function receiptLabel(status) {
+        if (status === 'task_accepted') return t('Accepted','已接单');
+        if (status === 'task_declined') return t('Declined','已拒绝');
+        if (status === 'task_done') return t('Reported done','接收方回报完成');
+        return t(...stages[status]);
+      }
+      function taskLane(status) {
+        if (status === 'task_accepted') return 'task_working';
+        if (status === 'task_declined') return 'task_done';
+        return status;
       }
       function renderTasks() {
         const b = state.board;
@@ -3562,7 +3559,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         const lanes = $('taskLanes');
         const focus = document.activeElement?.dataset.taskId;
         lanes.innerHTML = Object.entries(stages).map(([status, label]) => {
-          const cards = taskCards.filter(c => c.status === status && (!who || c.message.toHandle === who));
+          const cards = taskCards.filter(c => taskLane(c.status) === status && (!who || c.message.toHandle === who));
           const items = cards.map(card => {
             const m = card.message, last = card.updates.at(-1) || m;
             return '<button class="task-card" data-task-id="' + escapeHtml(m.id) + '"><small><span>#' + card.seq +
@@ -3587,23 +3584,18 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       function showTask(id) {
         const card = taskCards.find(c => c.message.id === id);
         if (!card) return;
-        const m = card.message, files = card.updates.at(-1)?.relatedScopes || m.relatedScopes;
+        const m = card.message, files = card.updates.findLast(u => u.relatedScopes?.length)?.relatedScopes || m.relatedScopes;
         taskFocus = id;
         const events = [m, ...card.updates].map(item => {
           const initial = item === m;
-          let note = initial ? (card.status === 'pending' ? taskHint(card) : '') : item.body;
-          if (!chinese && item.kind === 'task_done') {
-            note = note.replace('测试通过 · 本地提交', 'Tests passed · Local commit').replace('未推送', 'Not pushed');
-          }
-          if (!chinese && item.kind === 'task_blocked') note = taskHint(card);
-          return '<li data-stage="' + item.kind + '"><b>' + (initial ? t('Assigned', '已指派') : t(...stages[item.kind])) +
+          const note = initial ? (card.status === 'pending' ? taskHint(card) : '') : item.body;
+          return '<li data-stage="' + item.kind + '"><b>' + (initial ? t('Assigned', '已指派') : receiptLabel(item.kind)) +
             '</b><time>' + new Date(item.createdAt).toLocaleString() + '</time><p>' + escapeHtml(note) + '</p></li>';
         });
         $('taskInfo').innerHTML = '<div class="hint">#' + card.seq + ' · ' + escapeHtml(m.fromHandle) + ' → @' +
           escapeHtml(m.toHandle) + '</div><h3>' + escapeHtml(m.body) + '</h3>' +
-          (files.length ? '<code>' + escapeHtml(files.join('\n')) + '</code>' : '') +
-          '<ol class="task-log">' + events.join('') + '</ol>' +
-          (chinese && card.status === 'task_blocked' ? '<p>' + escapeHtml(taskHint(card)) + '</p>' : '');
+          (files.length ? '<div class="hint">' + t('File hints','相关文件提示') + '</div><code>' + escapeHtml(files.join('\n')) + '</code>' : '') +
+          '<ol class="task-log">' + events.join('') + '</ol>';
         if (!$('taskDetailModal').classList.contains('open')) openDialog('taskDetailModal');
       }
       $('taskFilter').onchange = renderTasks;
@@ -3632,9 +3624,10 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       };
       let workFilter = 'all', workSignature = '';
       const workState = {
+        accepted: ['Accepted','已接单'], declined: ['Declined','已拒绝'],
         working: ['Working', '工作中'], reviewing: ['Reviewing', '审核中'],
         queued: ['Queued', '已排队'], assigned: ['Assigned', '待接单'],
-        blocked: ['Blocked', '遇阻'], idle: ['Idle', '空闲'], done: ['Completed', '已完成'],
+        blocked: ['Blocked', '遇阻'], idle: ['Idle', '空闲'], done: ['Reported done', '已回报完成'],
         stopped: ['Ended', '已结束'], last_report: ['Last report', '上次上报'], unreported: ['No report', '未上报'],
       };
       const workLabel = value => t(...(workState[value] || workState.unreported));
@@ -3659,7 +3652,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         const source = w.source === 'checkin' ? t('Check-in', '报到') :
           w.ref ? t('Task #', '任务 #') + w.ref : '';
         const files = a.claims.filter(f => Date.parse(f.expiresAt) > Date.now());
-        const stateIcon = { last_report:'activity', working:'activity', blocked:'blocker', reviewing:'search', done:'check',
+        const stateIcon = { accepted:'check', declined:'x', last_report:'activity', working:'activity', blocked:'blocker', reviewing:'search', done:'check',
           queued:'kanban', assigned:'kanban', stopped:'x', idle:'bot', unreported:'question' };
         const marker = stale ? t('Last known', '旧记录') + ' · ' : '';
         const title = w.title || (files.length ? t('Claim intent · ', '认领目的 · ') + files[0].intent :
@@ -3721,7 +3714,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           return { a, stale, group };
         });
         const filters = [['all',t('All agents','全部')],['working',workLabel('working')], ['blocked',workLabel('blocked')],
-          ['reviewing',workLabel('reviewing')], ['queued',workLabel('queued')], ['assigned',workLabel('assigned')],
+          ['accepted',workLabel('accepted')], ['declined',workLabel('declined')], ['reviewing',workLabel('reviewing')], ['queued',workLabel('queued')], ['assigned',workLabel('assigned')],
           ['idle',workLabel('idle')], ['done',workLabel('done')], ['stopped',workLabel('stopped')],
           ['last_report',workLabel('last_report')], ['unreported',workLabel('unreported')], ['old', t('Last known', '旧记录')]];
         $('workFilters').innerHTML = filters.map(([key, label]) => {
@@ -3733,7 +3726,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         const shown = agents.filter(({a, group}) => (workFilter === 'all' || workFilter === group) &&
           (!query || [a.handle, a.tool, a.work.title, a.branch, a.work.reason, ...a.tasks.map(job => job.title)]
             .join(' ').normalize('NFC').toLowerCase().includes(query)));
-        const order = ['blocked','working','reviewing','queued','assigned','idle','done','unreported','last_report','stopped','old'];
+        const order = ['blocked','working','reviewing','accepted','declined','queued','assigned','idle','done','unreported','last_report','stopped','old'];
         shown.sort((a,b) => order.indexOf(a.group) - order.indexOf(b.group) || a.a.handle.localeCompare(b.a.handle));
         rows.innerHTML = shown.map(row => workRow(row.a, row.stale, open.has(row.a.id))).join('') ||
           (agents.length ? empty('search', t('No matches','没有匹配的 Agent'), t('Try another filter or search.', '试试其他筛选或关键词。')) :

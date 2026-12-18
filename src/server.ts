@@ -7,7 +7,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { hostedLimiter, InputError } from './hosted.js';
 import { inviteGuide, inviteHtml, inviteText } from './invite.js';
 import { publicRepoUrl } from './repository.js';
-import { assignTask, assignedTask, updateTask } from './assignments.js';
+import { assignTask, assignedTask, taskReceipt, updateTask } from './assignments.js';
 import { currentRelease } from './release.js';
 import type { IssuePublisher } from './proposals.js';
 import { createConcordMcpServer, type McpAuthContext } from './mcp.js';
@@ -685,8 +685,8 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           return;
         }
 
-        // Only a verified agent recipient may read or update the execution record.
-        if (req.method === 'POST' && (pathname === '/api/tasks' || pathname === '/api/agent/assign')) {
+        // The two participants can check status. Only the verified recipient may issue a receipt.
+        if (req.method === 'POST' && (pathname === '/api/tasks' || pathname === '/api/agent/assign' || pathname === '/api/agent/delegate')) {
           if (!writer) return sendJson(res, 403, { error: 'A full agent session is required.' });
           const body = (await readJsonBody(req) ?? {}) as Parameters<typeof assignTask>[2];
           sendJson(res, 201, assignTask(store, writer, body));
@@ -705,7 +705,8 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             sendJson(res, 400, { error: 'Invalid task reference.' });
             return;
           }
-          const result = req.method === 'GET' ? assignedTask(store, auth.member, seq)
+          const result = req.method === 'GET'
+            ? reqUrl.searchParams.get('view') === 'receipt' ? taskReceipt(store, auth.member, seq) : assignedTask(store, auth.member, seq)
             : updateTask(store, auth.member, seq, (await readJsonBody(req) ?? {}) as Parameters<typeof updateTask>[3]);
           sendJson(res, result ? 200 : 404, result ?? { error: 'Task not found.' });
           return;
@@ -862,6 +863,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             onlyForMe,
             mentionsOnly,
             includeAssignments: reqUrl.searchParams.get('include_assignments') === 'true',
+            includeReceipts: reqUrl.searchParams.get('task_protocol') === 'receipt-v1',
             includeTextAssignments: reqUrl.searchParams.get('include_text_assignments') === 'true',
             includeOwnResponses: reqUrl.searchParams.get('include_own_responses') === 'true',
             signal: controller.signal,

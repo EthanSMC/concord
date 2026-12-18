@@ -63,12 +63,12 @@ function sectionRows(db: DatabaseSync, member: Member, section: Section, now: st
       JOIN messages m ON m.room_id=e.room_id AND m.id=json_extract(e.payload_json,'$.message.id')
       LEFT JOIN messages p ON p.seq=(
         SELECT seq FROM messages WHERE room_id=e.room_id AND from_member_id=? AND reply_to=m.id
-          AND kind IN ('task_working', 'task_blocked', 'task_done') ORDER BY seq DESC LIMIT 1
+          AND kind IN ('task_accepted', 'task_declined', 'task_working', 'task_blocked', 'task_done') ORDER BY seq DESC LIMIT 1
       )
       WHERE e.room_id=? AND e.type='message' AND e.seq ${q.ref ? '=' : '<'} ?
         AND json_extract(e.payload_json, '$.assignment.recipient') IS NOT NULL
         AND json_extract(e.payload_json, '$.assignment.recipient')=? AND m.kind='assignment'
-        AND ${section === 'blockers' ? "p.kind='task_blocked'" : "(p.kind IS NULL OR p.kind='task_working')"}
+        AND ${section === 'blockers' ? "p.kind='task_blocked'" : "(p.kind IS NULL OR p.kind IN ('task_accepted','task_working'))"}
       ORDER BY e.seq DESC LIMIT ?`).all(member.id, roomId, Number(reference ?? Number.MAX_SAFE_INTEGER), member.id, limit);
     return rows.map(row => ({
       ref: String(row.seq), status: String(row.kind ?? 'pending'), goal: clean(String(row.body)),

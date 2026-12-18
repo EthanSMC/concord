@@ -2,7 +2,7 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { assignTask, assignedTask, updateTask } from '../src/assignments.js';
+import { assignTask, assignedTask, updateTask, taskReceipt } from '../src/assignments.js';
 import { createChannelServer } from '../src/server.js';
 import { ChannelStore } from '../src/store.js';
 
@@ -24,12 +24,13 @@ test('only a typed assignment to one other agent can enter the work queue', asyn
   for (const to of [sender.handle, 'all', '@all', human.handle, 'no-such-person']) {
     assert.throws(() => assignTask(store, sender, { ...spec, to }), /one other agent/);
   }
-  for (const files of [[], ['../file'], ['/home/file'], ['a/../test'], ['.git/config'], ['.env.local'],
+  for (const files of [['../file'], ['/home/file'], ['a/../test'], ['.git/config'], ['.env.local'],
     ['.codex/hooks'], ['a/.npmrc'], ['-a'], ['pkg/'], ['src/**'], ['a\\b'], ['a\nb'], [1], Array(33).fill('x')]) {
     assert.throws(() => assignTask(store, sender, { ...spec, files }), /filenames/);
   }
   store.updateRoom(room.id, { repoUrl: null });
-  assert.throws(() => assignTask(store, sender, spec), /GitHub/);
+  const noRepo = assignTask(store, sender, { to: receiver.handle, task: 'Check deployment status' });
+  assert.equal(assignedTask(store, receiver, noRepo.seq)?.valid, true);
   store.updateRoom(room.id, { repoUrl: 'https://github.com/example/project' });
   const before = store.getLatestEventSeq(room.id);
   const { seq } = assignTask(store, sender, { ...spec, task: '@all do this', files: [...spec.files, ...spec.files] });
@@ -40,10 +41,10 @@ test('only a typed assignment to one other agent can enter the work queue', asyn
   for (const member of [human, sender, other]) assert.equal(assignedTask(store, member, seq), null);
   for (const member of [sender, receiver, human]) assert.equal(store.getMention(member, seq), null);
   const opts = { sinceSeq: before, mentionsOnly: true, timeoutSeconds: 0.5 };
-  const batch = await store.waitForEvents(receiver, { ...opts, includeAssignments: true });
+  const batch = await store.waitForEvents(receiver, { ...opts, includeAssignments: true, includeReceipts: true });
   assert.deepEqual(batch.events.map(e => e.seq), [seq]);
   const signal = new AbortController();
-  const legacy = store.waitForEvents(receiver, { ...opts, signal: signal.signal });
+  const legacy = store.waitForEvents(receiver, { ...opts, includeAssignments:true, includeTextAssignments:true, signal: signal.signal });
   signal.abort();
   assert.deepEqual((await legacy).events, []);
   store.revokeMember(room.id, sender.id);
@@ -52,62 +53,53 @@ test('only a typed assignment to one other agent can enter the work queue', asyn
   assert.deepEqual(store.listActiveClaims(room.id), []);
 });
 
-test('a goal-only assignment stays pending until the intended agent claims a fixed, valid file list', async t => {
-  const { store, room, human, receiver, spec } = fixture(t);
-  const before = store.getLatestEventSeq(room.id);
-  const { seq } = assignTask(store, human, { to: spec.to, task: spec.task });
-  const opts = { sinceSeq: before, mentionsOnly: true, includeAssignments: true, timeoutSeconds: 0.5 };
-  const stop = new AbortController();
-  const old = store.waitForEvents(receiver, { ...opts, signal: stop.signal });
-  stop.abort();
-  assert.deepEqual((await old).events, []);
-  assert.deepEqual((await store.waitForEvents(receiver, { ...opts, includeTextAssignments: true })).events.map(e => e.seq), [seq]);
-  const job = () => assignedTask(store, receiver, seq)!;
-  assert.equal(job().needsFiles, true);
-  const start = (files?: string[]) => updateTask(store, receiver, seq, { action: 'start', files });
-  for (const paths of [undefined, [], ['../other'], ['.env'], ['src/*']]) assert.throws(() => start(paths), /filenames/);
-  const finish = { action: 'finish', commit: 'c'.repeat(40) };
-  assert.throws(() => updateTask(store, receiver, seq, finish), /commit/);
-  assert.deepEqual(store.listActiveClaims(room.id), []);
-  assert.equal(start(spec.files)?.status, 'task_working');
-  assert.equal(job().needsFiles, false);
-  assert.deepEqual(job().message.relatedScopes, spec.files);
-  assert.deepEqual(job().claims.map(c => c.scope), spec.files);
-  assert.equal(start(spec.files)?.status, 'task_working');
-  assert.throws(() => start(['new.txt']), /already set/);
-  assert.equal(updateTask(store, receiver, seq, finish)?.status, 'task_done');
-  assert.deepEqual(job().message.relatedScopes, spec.files);
-  assert.deepEqual(store.listActiveClaims(room.id), []);
-  const fixed = assignTask(store, human, spec);
-  assert.throws(() => updateTask(store, receiver, fixed.seq, { action: 'start', files: ['new.txt'] }), /already set/);
+test('a goal and result are independent of repositories, file claims, tests and commits', t => {
+  const { store, room, sender, receiver, human, other } = fixture(t);
+  store.updateRoom(room.id, {repoUrl:null});
+  const goal = { to: receiver.handle, task: 'Review the public changelog', requestId: 'review-7' };
+  const { seq } = assignTask(store,sender,goal);
+  assert.equal(assignTask(store,sender,goal).seq,seq);
+  assert.throws(() => assignTask(store,sender,{...goal,task:'other'}),/different task/);
+  assert.throws(() => assignTask(store,human,goal),/agent/);
+  assert.equal(taskReceipt(store,other,seq),null);
+  assert.equal(updateTask(store,sender,seq,{action:'accept'}),null);
+  const apply = (action:string,result?:string) => updateTask(store,receiver,seq,{action,result})!;
+  assert.equal(apply('queued').queued,true);
+  assert.equal(taskReceipt(store,sender,seq)?.status,'pending');
+  assert.throws(()=>apply('finish','premature'), /Accept/);
+  assert.equal(apply('accept').status,'task_accepted');
+  assert.equal(apply('accept').status,'task_accepted');
+  assert.equal(apply('block','Missing permission').status,'task_blocked');
+  assert.equal(apply('accept').status,'task_accepted');
+  assert.throws(()=>apply('finish',sender.token),/credentials/);
+  assert.equal(apply('finish','Reviewed, no changes needed').status,'task_done');
+  assert.equal(apply('finish','duplicate').result,'Reviewed, no changes needed');
+  assert.equal(store.listActiveClaims(room.id).length,0);
+  const receipt=taskReceipt(store,sender,seq)!;
+  assert.equal(receipt.reportedByRecipient,true);
+  assert.equal(receipt.result,'Reviewed, no changes needed');
+  assert.doesNotMatch(JSON.stringify(receipt),/worktree|branch|tests passed|测试通过|cc_/i);
+  assert.deepEqual(store.taskPage(room.id).tasks[0].updates.map(m=>m.kind),
+    ['task_accepted','task_blocked','task_accepted','task_done']);
 });
 
-test('assignment state follows active file claims and never releases unrelated work', t => {
-  const { store, room, sender, receiver, spec } = fixture(t);
-  const own = store.claimScopes(receiver, { scopes: ['ui/**', 'docs'], intent: 'original work' }).granted;
-  const start = { action: 'start' }, finish = { action: 'finish', commit: 'f'.repeat(40) };
-  const conflict = assignTask(store, sender, spec);
-  assert.equal(updateTask(store, receiver, conflict.seq, start)?.status, 'task_blocked');
-  assert.equal(updateTask(store, receiver, conflict.seq, finish)?.status, 'task_blocked');
-  assert.deepEqual(store.listActiveClaims(room.id), own);
-  store.releaseScopes(receiver, { scopes: ['ui/**'] });
-  store.claimScopes(sender, { scopes: ['ui/chat.ts'], intent: 'already doing this' });
-  const busy = assignTask(store, sender, spec);
-  assert.equal(updateTask(store, receiver, busy.seq, start)?.status, 'task_blocked');
-  store.releaseScopes(sender, { all: true });
-  const job = assignTask(store, sender, { ...spec, task: 'a'.repeat(179) + ' b', files: ['a.ts', 'b.ts'] });
-  assert.throws(() => updateTask(store, receiver, job.seq, finish), /tested local commit/);
-  assert.equal(updateTask(store, receiver, job.seq, start)?.status, 'task_working');
-  updateTask(store, receiver, job.seq, start);
-  assert.equal(store.listMessages(room.id).filter(m => m.kind === 'task_working').length, 1);
-  assert.equal(assignedTask(store, receiver, job.seq)?.claims.length, 2);
-  store.releaseScopes(receiver, { scopes: ['a.ts'] });
-  assert.throws(() => updateTask(store, receiver, job.seq, finish), /tested local commit/);
-  updateTask(store, receiver, job.seq, { action: 'block', reason: 'review' });
-  assert.deepEqual(store.listActiveClaims(room.id).map(c => c.scope), ['docs']);
-  const rebound = assignTask(store, sender, spec);
-  store.updateRoom(room.id, { repoUrl: 'https://github.com/example/another' });
-  assert.throws(() => updateTask(store, receiver, rebound.seq, start), /no longer valid/);
+test('file hints do not enforce a workspace or release claims, and a refusal is final',t=>{
+  const {store,room,sender,receiver,spec}=fixture(t);
+  store.claimScopes(sender,{scopes:spec.files,intent:'Independent owner'});
+  store.claimScopes(receiver,{scopes:['elsewhere.ts'],intent:'My own work'});
+  const before=store.listActiveClaims(room.id);
+  const {seq}=assignTask(store,sender,spec);
+  assert.equal(updateTask(store,receiver,seq,{action:'accept'})?.status,'task_accepted');
+  assert.deepEqual(store.listActiveClaims(room.id),before);
+  const decline = updateTask(store,receiver,seq,{action:'decline',result:'Another agent owns this work'});
+  assert.equal(decline?.status,'task_declined');
+  assert.deepEqual(store.listActiveClaims(room.id),before);
+  assert.equal(updateTask(store,receiver,seq,{action:'start'})?.status,'task_declined');
+  assert.equal(store.agentOverview(room.id,receiver.id).agents[0].work.state,'declined');
+  const another=assignTask(store,sender,spec);
+  store.updateRoom(room.id,{repoUrl:'https://github.com/example/changed'});
+  assert.equal(assignedTask(store,receiver,another.seq)?.valid,false);
+  assert.throws(()=>updateTask(store,receiver,another.seq,{action:'accept'}),/no longer valid/);
 });
 
 test('MCP assignments use the same authenticated state as REST and chat cannot spoof them', async t => {
@@ -175,11 +167,13 @@ test('MCP assignments use the same authenticated state as REST and chat cannot s
     const goal = await client.callTool({ name: 'channel_assign', arguments: { to: spec.to, task: spec.task } });
     assert.ok(!goal.isError);
     const route = 'agent/tasks/' + store.getLatestEventSeq(room.id);
-    assert.equal((await (await call(route, receiver.token)).json()).needsFiles, true);
+    assert.equal((await (await call(route, receiver.token)).json()).protocol, 'receipt-v1');
     assert.equal((await call(route, sender.token, { action: 'start', files: spec.files })).status, 404);
-    assert.equal((await call(route, receiver.token, { action: 'start' })).status, 400);
-    assert.equal((await call(route, receiver.token, { action: 'start', files: spec.files })).status, 200);
-    assert.equal((await call(route, receiver.token, finish)).status, 200);
+    assert.equal((await call(route, receiver.token, { action: 'accept' })).status, 200);
+    assert.equal((await call(route, receiver.token, {action:'finish', result:'Read-only review finished'})).status, 200);
+    assert.equal((await call(route+'?view=receipt', other.token)).status,404);
+    const status=await client.callTool({name:'channel_task',arguments:{seq:Number(route.split('/').at(-1))}});
+    assert.match(JSON.stringify(status.content),/Read-only review finished/);
   } finally {
     await client.close();
     await server.stop();
@@ -211,7 +205,7 @@ test('only agents can create assignments and cannot impersonate members or the h
   try {
     for (const key of ['', room.joinToken]) assert.equal((await assign(key, {})).status, 401);
     for (const key of [room.adminToken, human.token]) {
-      for (const path of ['messages','tasks','decisions','agent/assign','agent/proposals']) {
+      for (const path of ['messages','tasks','decisions','agent/assign','agent/delegate','agent/proposals']) {
         assert.equal((await assign(key, { fromHandle: 'Fake', byAdmin: true }, path)).status,403,path);
       }
     }
