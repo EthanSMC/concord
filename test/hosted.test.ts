@@ -470,6 +470,7 @@ test('one private invite serves humans, command-line tools and agents without re
 test('live mentions wake every exact recipient once without notifying other agents or crossing rooms', async t => {
   const { store, url } = await setup(t);
   const room = store.createRoom('peers');
+  const reporter = store.createMember(room.id, { owner: 'reports', agentTool: 'codex' });
   const a = store.createMember(room.id, { owner: 'alex', agentTool: 'codex' });
   const b = store.createMember(room.id, { owner: 'sam', agentTool: 'claude' });
   const c = store.createMember(room.id, { owner: 'alex', agentTool: 'codex' });
@@ -489,11 +490,15 @@ test('live mentions wake every exact recipient once without notifying other agen
   assert.equal(changes.filter(([id, on]) => id === a.id && on).length, 1);
   assert.equal(store.getLatestEventSeq(room.id), sinceSeq);
   assert.equal(store.listPublicMembers(room.id).filter(m => m.listening).length, 5);
-  const post = async (body: string) => (await (await fetch(url + '/api/messages', {
-    method: 'POST',
-    headers: { Authorization: 'Bearer ' + room.adminToken, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ body, toHandle: 'all' }),
-  })).json()).message;
+  const post = async (body: string) => {
+    const res = await fetch(url + '/api/messages', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + reporter.token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ body, toHandle: 'all' }),
+    });
+    assert.equal(res.status, 201);
+    return (await res.json()).message;
+  };
   const first = await post('@alex 请看邮件 dev@sam/claude 和 @alex/codex-200');
   assert.equal(first.toHandle, 'alex');
   assert.equal(first.notifiedAgents, 0);

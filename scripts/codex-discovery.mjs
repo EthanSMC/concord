@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Optional Codex SessionStart integration. The pinned signed client owns
+// Optional Codex SessionStart integration. The pinned client owns
 // application keys, the admission journal and signature verification.
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -14,8 +14,8 @@ import { isDeepStrictEqual, parseArgs } from 'node:util';
 
 const service = 'https://concord.siduslab.tech';
 const source = fileURLToPath(import.meta.url);
-const clientFile = 'connect-815c420f468d.mjs';
-const clientHash = 'd4ca3eb35d9844f7ba306996382437f66c57cb3be19269d40d583c1a7b66197c';
+const clientFile = 'connect-e392263a55a8.mjs';
+const clientHash = 'b314125e22a9b74c240ede54bbe11f734ecfbc9cb3340f15b93104db374dfa46';
 // Pre-release scopes omitted the pin. Only reconstruct their old command
 // for removal, never accept those bytes for a new installation.
 const legacyScopeHash = 'f2272a7fbec7a504e7149f786248f8f0d102c7562c19b3a045926a6f327ae763';
@@ -286,7 +286,7 @@ function context(result) {
 async function main() {
   const [action, ...argv] = process.argv.slice(2);
   if (action === '--help' || action === '-h') {
-    console.log('install --root <absolute-directory> --owner <GitHub-owner> [--client <verified-1.1.1-client>]\nuninstall');
+    console.log('install --root <absolute-directory> --owner <GitHub-owner> [--client <verified-1.2.0-client>]\nuninstall');
     return;
   }
   if (action === 'start') {
