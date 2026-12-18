@@ -41,7 +41,7 @@ export type Decision = {
   id: string; approvalHash: string; action: 'claim' | 'finish' | 'block' | 'ack';
   seq: number; jobHash: string; nonce: string; at: number; result: string;
 };
-export type GrantState = 'pending' | 'active' | 'revoking' | 'revoked' | 'expired';
+export type GrantState = 'pending' | 'active' | 'revoking' | 'revoked' | 'expired' | 'declined';
 export type GrantView = {
   id: string; sender: string; receiver: string; senderId: string; receiverId: string;
   repo: string; purpose: string; state: GrantState; expiresAt: number; stoppedAt: number | null;
@@ -50,7 +50,7 @@ export type GrantView = {
 export type TaskState = 'queued' | 'claimed' | 'blocked' | 'signed';
 export type Delivery = { grant: Grant; seq: number; job: Signed<Job>; state: TaskState;
   receipt?: Signed<Decision>; reason?: string };
-export type Inbox = { revocations: Grant[]; tasks: Delivery[] };
+export type Inbox = { revocations: Grant[]; tasks: Delivery[]; pending?: Signed<Request>[]; ready?: string[] };
 export const blockReasons = ['not_approved', 'invalid_request', 'verification_failed', 'expired',
   'revoked', 'key_unavailable', 'uncertain', 'version_conflict'] as const;
 

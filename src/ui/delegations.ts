@@ -73,7 +73,8 @@ const script = `<script>
       t('Only grants bound to your account appear here.', '只显示与你的身份绑定的委托。') :
       t('No delegations. Confirm a request on the receiving device first.', '还没有委托。首次授权需在接收设备上确认。');
     const mine = node('details', section);
-    node('summary', mine, t('My authorizer ID', '我的授权人编号'));
+    node('summary', mine, t('First device setup', '首次关联签名设备'));
+    node('p', mine, t('Only needed for initial signing setup. Ordinary tasks need no code.', '仅首次关联签名设备时使用。普通接单无需编号。'));
     node('code', mine, data.controller);
     button(mine, t('Copy ID', '复制编号'), () => copyText(data.controller));
     let interval = 0;
@@ -85,7 +86,7 @@ const script = `<script>
       node('b', pair, d.receiver);
       node('div', row, t('Concord · Client manifest signing', 'Concord · 客户端清单签名'), 'scope');
       const time = new Date(d.expiresAt).toLocaleString(chinese ? 'zh-CN' : 'en', {dateStyle:'medium', timeStyle:'short'});
-      node('p', row, (d.state === 'expired' ? t('Expired ', '已于 ') : t('Expires ', '有效期至 ')) + time);
+      node('p', row, (d.state === 'expired' ? t('Expired ', '过期时间 ') : t('Expires ', '有效期至 ')) + time);
       const ref = node('details', row);
       node('summary', ref, t('Scope and identity', '授权范围与身份'));
       node('code', ref, d.repo);

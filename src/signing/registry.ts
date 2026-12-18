@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { ChannelStore } from '../store.js';
 import type { ChannelEvent, Member } from '../types.js';
 import { githubRepoUrl } from '../repository.js';
+import { checkOffer, checkRefusal, verifyPairing, type PairOffer, type PairProof } from './pairing.js';
 import {
   checkWindow, clockSkew, exact, fingerprint, grantPattern, matches, ownerHash, personPattern,
   positive, repository, requireValid, validateDecision, validateGrant, validateJob, validateRequest,
@@ -20,6 +21,7 @@ type TaskRow = {
 };
 
 function state(row: Row): GrantState {
+  if (row.stopped != null && !row.approval) return 'declined';
   if (row.acknowledged != null) return 'revoked';
   if (row.stopped != null) return 'revoking';
   if (row.expires <= Date.now()) return 'expired';
@@ -45,6 +47,10 @@ export class Delegations {
       CREATE INDEX IF NOT EXISTS idx_signing_receiver ON signing_delegations(room,receiver,expires);
       CREATE INDEX IF NOT EXISTS idx_signing_sender ON signing_delegations(room,sender,expires);
       CREATE INDEX IF NOT EXISTS idx_signing_controller ON signing_delegations(room,controller);
+      CREATE TABLE IF NOT EXISTS signing_pairs (
+        id TEXT PRIMARY KEY REFERENCES signing_delegations(id),
+        nonce TEXT UNIQUE NOT NULL, offer TEXT NOT NULL, proof TEXT
+      );
       CREATE TABLE IF NOT EXISTS signing_tasks (
         seq INTEGER PRIMARY KEY REFERENCES events(seq), message TEXT NOT NULL REFERENCES messages(id),
         delegation TEXT NOT NULL REFERENCES signing_delegations(id),
@@ -155,6 +161,59 @@ export class Delegations {
     return { delegations: rows.map(r => this.view(r)) };
   }
 
+  private exchange(row: Row) {
+    if (state(row) !== 'pending') return;
+    const pair = this.db.prepare('SELECT offer,proof FROM signing_pairs WHERE id=?').get(row.id);
+    return pair && { offer:JSON.parse(String(pair.offer)) as PairOffer,
+      proof:pair.proof ? JSON.parse(String(pair.proof)) as PairProof : null };
+  }
+
+  private offer(m: Member, id: unknown, offer: PairOffer) {
+    const row = this.peer(m,id);
+    requireValid(m.id === row.receiver && state(row) === 'pending', 'not_pending', 409);
+    const prior = approved(this.peer(m,offer?.previousId));
+    checkOffer(prior, JSON.parse(row.request), offer);
+    const existing = this.exchange(row);
+    if (existing) {
+      requireValid(existing.offer.signature === offer.signature, 'challenge_conflict',409);
+      return { state:'challenge_sent' };
+    }
+    const inserted = this.db.prepare('INSERT OR IGNORE INTO signing_pairs(id,nonce,offer) VALUES (?,?,?)')
+      .run(row.id,offer.challenge.nonce,JSON.stringify(offer));
+    requireValid(inserted.changes, 'challenge_used',409);
+    return { state:'challenge_sent' };
+  }
+
+  private prove(m: Member, id: unknown, proof: PairProof) {
+    const row = this.peer(m,id);
+    const pair = this.exchange(row);
+    requireValid(m.id === row.sender && pair, 'not_pending',409);
+    const previous = approved(this.peer(m,pair.offer.previousId));
+    const context = checkOffer(previous,JSON.parse(row.request),pair.offer);
+    if (pair.proof) {
+      requireValid(pair.proof.identitySignature === proof?.identitySignature &&
+        pair.proof.requestSignature === proof?.requestSignature, 'challenge_used',409);
+    } else {
+      // An additional consistency check for the relay. The receiver compares
+      // the proof with its own trust anchor before any human prompt.
+      verifyPairing(context,proof,previous.approval.data.requestHash,nonce =>
+        !!this.db.prepare('UPDATE signing_pairs SET proof=? WHERE id=? AND nonce=? AND proof IS NULL')
+          .run(JSON.stringify(proof),row.id,nonce).changes);
+    }
+    return { state:'owner_confirmation_required' };
+  }
+
+  private refuse(m: Member, id: unknown, signature: unknown) {
+    const row = this.peer(m,id);
+    const pair = this.exchange(row);
+    requireValid(m.id === row.receiver && pair?.proof, 'not_pending',409);
+    const previous = approved(this.peer(m,pair.offer.previousId));
+    const context = checkOffer(previous,JSON.parse(row.request),pair.offer);
+    checkRefusal(context,previous.approval.data.authorityKey,signature);
+    this.db.prepare('UPDATE signing_delegations SET stopped=? WHERE id=?').run(Date.now(),row.id);
+    return {id:row.id,state:'declined'};
+  }
+
   private request(m: Member, packet: Signed<Request>, origin: string) {
     const r = validateRequest(packet);
     requireValid(r.service === origin && r.room === m.roomId && r.sender === m.id, 'wrong_identity', 403);
@@ -233,12 +292,23 @@ export class Delegations {
   }
 
   private inbox(m: Member) {
+    const ready = this.db.prepare(`SELECT g.id FROM signing_delegations g JOIN signing_pairs p ON p.id=g.id
+      WHERE g.room=? AND g.receiver=? AND g.stopped IS NULL AND g.approval IS NULL AND g.expires>?
+        AND p.proof IS NOT NULL AND json_extract(p.offer,'$.challenge.expiresAt')>?
+      ORDER BY g.rowid LIMIT 32`).all(m.roomId,m.id,Date.now(),Date.now());
+    const pending = this.db.prepare(`SELECT g.request FROM signing_delegations g
+      WHERE g.room=? AND g.receiver=? AND g.stopped IS NULL AND g.approval IS NULL AND g.expires>?
+        AND NOT EXISTS (SELECT 1 FROM signing_pairs p WHERE p.id=g.id)
+        AND EXISTS (SELECT 1 FROM signing_delegations old WHERE old.room=g.room AND old.sender=g.sender
+          AND old.receiver=g.receiver AND old.approval IS NOT NULL AND old.expires>?)
+      ORDER BY g.rowid LIMIT 32`).all(m.roomId,m.id,Date.now(),Date.now());
     const revocations = this.db.prepare(`SELECT * FROM signing_delegations WHERE room=? AND receiver=?
       AND stopped IS NOT NULL AND acknowledged IS NULL AND approval IS NOT NULL`).all(m.roomId, m.id) as Row[];
     const rows = this.db.prepare(`SELECT t.* FROM signing_tasks t JOIN signing_delegations g ON g.id=t.delegation
       WHERE g.room=? AND g.receiver=? AND g.stopped IS NULL AND t.state IN ('queued','claimed')
       ORDER BY t.seq LIMIT 32`).all(m.roomId, m.id) as TaskRow[];
-    return { revocations: revocations.map(approved),
+    return { revocations: revocations.map(approved), pending: pending.map(p=>JSON.parse(String(p.request))),
+      ready:ready.map(r=>String(r.id)),
       tasks: rows.map(t => this.delivery(this.peer(m, t.delegation), t)) } satisfies Inbox;
   }
 
@@ -315,9 +385,18 @@ export class Delegations {
         case 'inspect': {
           exact(input, 'action id');
           const row = this.peer(m, input.id);
-          return { ...this.view(row), request: JSON.parse(row.request),
+          return { ...this.view(row), request: JSON.parse(row.request), pair:this.exchange(row),
             approval: row.approval ? JSON.parse(row.approval) : null };
         }
+        case 'pair_offer':
+          exact(input, 'action id offer');
+          return this.offer(m,input.id,input.offer as PairOffer);
+        case 'pair_proof':
+          exact(input, 'action id proof');
+          return this.prove(m,input.id,input.proof as PairProof);
+        case 'pair_decline':
+          exact(input, 'action id signature');
+          return this.refuse(m,input.id,input.signature);
         case 'request':
           exact(input, 'action packet');
           return this.request(m, input.packet as Signed<Request>, origin);

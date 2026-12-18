@@ -17,7 +17,7 @@ const usage = `Concord · client signing delegations
   retry-request <session-file> <delegation>
   list <session-file>
   inspect <session-file> <delegation>
-  approve <session-file> <delegation> <authorizer-id>    receiver, interactive, once per grant
+  approve <session-file> <delegation> [authorizer-id]    receiver, interactive; ID only for initial pairing
   submit <session-file> <delegation> <commit>
   retry <session-file> <nonce>
   result <session-file> <task-number>
@@ -34,7 +34,7 @@ function open(file: string) {
   const s = JSON.parse(readPrivate(file).toString());
   const listenerPath = file.slice(0,-5) + '.listener.json';
   const binding = existsSync(listenerPath) ? JSON.parse(readPrivate(listenerPath).toString()) :
-    s.admissionBinding ?? s.pendingBinding;
+    s.admissionBinding ?? s.pendingBinding ?? s.taskBinding;
   requireValid(!binding || binding.roomId === s.roomId, 'wrong_identity');
   const identity = { service: binding?.base || s.serverUrl || 'https://concord.siduslab.tech', room: s.roomId, member };
   const transport = agentTransport(identity, s.accessKey);
@@ -50,8 +50,22 @@ function open(file: string) {
   return new SigningDevice(join(homedir(), '.config', 'concord', 'delegations'), identity, releasePublicKey, gated);
 }
 
-async function authorize(device: SigningDevice, id: string, controller: string) {
+async function authorize(device: SigningDevice, id: string, controller?: string) {
   requireValid(process.stdin.isTTY && process.stderr.isTTY, 'local_console_required');
+  if (!controller) return device.confirmPaired(id, async view => {
+    requireValid([view.sender,view.receiver].every(name=>matches(name,/^[a-z0-9_.\/-]{1,256}$/)), 'invalid_identity');
+    const prompt = createInterface({input:process.stdin,output:process.stderr});
+    try {
+      const question = [
+        view.sender + ' → ' + view.receiver + ' · ' + view.repo,
+        '仅允许客户端清单签名，有效期至 ' + new Date(view.expiresAt).toLocaleString() + '。',
+        '不含发布权限。可在成员侧栏的「委托授权」中撤销。',
+        '是否允许？[y/N] ',
+      ].join('\n');
+      const answer = await prompt.question(question);
+      return /^(?:y|yes|允许|确认)$/i.test(answer.trim());
+    } finally { prompt.close(); }
+  });
   requireValid(matches(controller, personPattern), 'authorizer_id_required');
   const { request, state } = await device.inspect(id);
   const r = request.data;
@@ -72,21 +86,34 @@ async function authorize(device: SigningDevice, id: string, controller: string) 
   } finally { rl.close(); }
 }
 
+async function pairWhenKnown(device: SigningDevice, request: {id:string; receiver:string}) {
+  if (!device.hasPriorRequest(request.receiver)) return request;
+  // Wait briefly for the receiver's normal inbox check. A slow/offline
+  // receiver can be resumed with retry-request, with no new grant or key.
+  for (let attempt = 0; ; attempt++) {
+    const result = await device.answerPairing(request.id);
+    if (result.state !== 'waiting_for_receiver' || attempt === 6) return result;
+    await delay(1000);
+  }
+}
+
 async function run(args: string[]) {
   const [verb, path, a, b] = args;
   if (!verb || verb === '--help') return usage;
   if (verb === 'review' && args.length === 2) return reviewCandidate(await candidateAt(path));
   const expected: Record<string,number> = { request:4, 'retry-request':3, list:2, inspect:3, approve:4,
     submit:4, retry:3, result:3, receive:2, serve:2 };
-  requireValid(Object.hasOwn(expected, verb) && args.length === expected[verb], 'see_help');
+  requireValid(Object.hasOwn(expected, verb) && (args.length === expected[verb] ||
+    (verb === 'approve' && args.length === 3)), 'see_help');
   const device = open(path);
   try {
     switch (verb) {
       case 'request': {
         requireValid(/^[1-9]\d{0,5}$/.test(b), 'invalid_duration');
-        return await device.request(a, Number(b) * 60_000, id => process.stderr.write('Request ID ' + id + '\n'));
+        const request = await device.request(a, Number(b) * 60_000, id => process.stderr.write('Request ID ' + id + '\n'));
+        return await pairWhenKnown(device,request);
       }
-      case 'retry-request': return await device.retryRequest(a);
+      case 'retry-request': return await pairWhenKnown(device,await device.retryRequest(a));
       case 'list': return await device.list();
       case 'inspect': return await device.inspect(a);
       case 'approve': return await authorize(device, a, b);

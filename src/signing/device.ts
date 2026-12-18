@@ -7,7 +7,8 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, open
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { performance } from 'node:perf_hooks';
-import { pairingBytes, type PairChallenge, type PairProof } from './pairing.js';
+import { challengeBytes, checkOffer, pairingBytes, refusalBytes, renewal, verifyPairing,
+  type PairChallenge, type PairOffer, type PairProof } from './pairing.js';
 import {
   checkWindow, checkRelease, claimLifetime, DelegationError, encoded, exact, fingerprint, grantPattern,
   matches, memberPattern, ownerHash, personPattern, positive, purpose, repository, requestLifetime, requireValid,
@@ -19,7 +20,9 @@ import {
 const random = () => randomBytes(16).toString('hex');
 export type Identity = { service: string; room: string; member: string };
 export type Call = <T>(input: Record<string, unknown>) => Promise<T>;
-type Details = GrantView & { request: Signed<Request>; approval: Signed<Approval> | null };
+type Details = GrantView & { request: Signed<Request>; approval: Signed<Approval> | null;
+  pair?: { offer: PairOffer; proof: PairProof | null } };
+type OwnerChoice = Pick<GrantView, 'sender' | 'receiver' | 'repo' | 'purpose' | 'expiresAt'>;
 export type LocalSigner = {
   verifyCandidate: (candidate: Candidate) => Promise<void>;
   signManifest: (candidate: Candidate) => string;
@@ -73,6 +76,14 @@ function openDevice(root: string, identity: Identity) {
       started INTEGER NOT NULL, receipt TEXT, PRIMARY KEY(id,nonce)
     );
     CREATE TABLE IF NOT EXISTS versions (version TEXT PRIMARY KEY, payload TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS local_pins (
+      id TEXT PRIMARY KEY REFERENCES local_grants(id), sender TEXT NOT NULL, controller TEXT NOT NULL,
+      request_hash TEXT NOT NULL, expires INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS local_challenges (
+      id TEXT PRIMARY KEY, nonce TEXT UNIQUE NOT NULL, offer TEXT NOT NULL, consumed INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS local_notices (id TEXT PRIMARY KEY);
   `);
   return db;
 }
@@ -95,7 +106,7 @@ export class SigningDevice {
   }
   close() { this.db.close(); }
 
-  private key(use: 'requester' | 'authority') {
+  private key(use: 'requester' | 'authority' | `requester:${string}`) {
     let row = this.db.prepare('SELECT secret FROM keys WHERE purpose=?').get(use);
     if (!row) {
       const key = generateKeyPairSync('ed25519').privateKey.export({ format: 'der', type: 'pkcs8' });
@@ -105,8 +116,19 @@ export class SigningDevice {
     return createPrivateKey({ key: Buffer.from(row!.secret as Uint8Array), type: 'pkcs8', format: 'der' });
   }
 
+  private requestKey(id: string) {
+    requireValid(matches(id,grantPattern));
+    const use = `requester:${id}` as const;
+    // Existing trial profiles used one key per session. Never use that
+    // identity to originate a new request.
+    if (this.db.prepare('SELECT 1 FROM keys WHERE purpose=?').get('requester') &&
+        this.db.prepare('SELECT 1 FROM local_grants WHERE id=?').get(id) &&
+        !this.db.prepare('SELECT 1 FROM keys WHERE purpose=?').get(use)) return this.key('requester');
+    return this.key(use);
+  }
+
   private proof<T extends Request | Approval | Job | Decision>(kind: Kind, data: T): Signed<T> {
-    const key = this.key(kind === 'job' || kind === 'request' ? 'requester' : 'authority');
+    const key = kind === 'job' || kind === 'request' ? this.requestKey(data.id) : this.key('authority');
     return { data, signature: sign(null, encoded(kind, data), key).toString('base64url') };
   }
 
@@ -132,9 +154,10 @@ export class SigningDevice {
   // name, a message, and the server's copy of the request are insufficient.
   async request(receiver: string, lifetimeMs: number, prepared?: (id: string) => void) {
     const now = Date.now();
-    const data: Request = { id: 'dlg_' + random(), sender: this.identity.member, receiver,
+    const id = 'dlg_' + random();
+    const data: Request = { id, sender: this.identity.member, receiver,
       room: this.identity.room, service: this.identity.service, repo: repository, purpose,
-      requestKey: publicPart(this.key('requester')), createdAt: now, expiresAt: now + lifetimeMs };
+      requestKey: publicPart(this.requestKey(id)), createdAt: now, expiresAt: now + lifetimeMs };
     const packet = this.proof('request', data);
     validateRequest(packet);
     this.db.prepare('INSERT INTO local_grants(id,request) VALUES (?,?)').run(data.id, JSON.stringify(packet));
@@ -147,7 +170,7 @@ export class SigningDevice {
     requireValid(row, 'unknown_request');
     const packet: Signed<Request> = JSON.parse(String(row.request));
     const r = validateRequest(packet);
-    requireValid(r.sender === this.identity.member && r.requestKey === publicPart(this.key('requester')));
+    requireValid(r.sender === this.identity.member && r.requestKey === publicPart(this.requestKey(id)));
     this.sameRoom(r);
     checkWindow(r);
     const result = await this.call<GrantView>({ action: 'request', packet });
@@ -167,14 +190,14 @@ export class SigningDevice {
       const r = validateRequest(packet);
       device.sameRoom(r);
       requireValid(r.id === ref && r.sender === device.identity.member &&
-        r.requestKey === publicPart(device.key('requester')), 'wrong_identity');
+        r.requestKey === publicPart(device.requestKey(ref)), 'wrong_identity');
       if (prior) validateGrant({ request: packet, approval: JSON.parse(String(row.approval)) });
       return packet;
     };
     const bytes = pairingBytes({ previous: ownRequest(previous, previousId, true),
       current: ownRequest(this, id, false), challenge, destinationKey: this.releaseKey, targets });
-    return { identitySignature: sign(null, bytes, previous.key('requester')).toString('base64url'),
-      requestSignature: sign(null, bytes, this.key('requester')).toString('base64url') };
+    return { identitySignature: sign(null, bytes, previous.requestKey(previousId)).toString('base64url'),
+      requestSignature: sign(null, bytes, this.requestKey(id)).toString('base64url') };
   }
 
   // Only called from the receiver's trusted local confirmation surface.
@@ -193,6 +216,8 @@ export class SigningDevice {
     this.localGrant({ request, approval: packet });
     const result = await this.call<GrantView>({ action: 'approve', packet, controller });
     requireValid(result.id === id && result.state === 'active', 'unconfirmed');
+    this.db.prepare('INSERT OR IGNORE INTO local_pins VALUES (?,?,?,?,?)')
+      .run(id,r.sender,controller,independentlyConfirmed,r.expiresAt);
     return result;
   }
 
@@ -215,7 +240,7 @@ export class SigningDevice {
     this.sameRoom(r);
     const local = this.db.prepare('SELECT request,approval FROM local_grants WHERE id=?').get(r.id);
     requireValid(local && r.sender === this.identity.member && a.releaseKey === this.releaseKey &&
-      r.requestKey === publicPart(this.key('requester')) &&
+      r.requestKey === publicPart(this.requestKey(r.id)) &&
       JSON.parse(String(local.request)).signature === grant.request.signature, 'wrong_identity');
     this.db.prepare('UPDATE local_grants SET approval=? WHERE id=? AND approval IS NULL')
       .run(JSON.stringify(grant.approval), r.id);
@@ -223,6 +248,102 @@ export class SigningDevice {
     requireValid(pinned && JSON.parse(String(pinned.approval)).signature === grant.approval.signature,
       'authority_changed');
     return a;
+  }
+
+  private savedGrant(id: string): Grant {
+    const r = this.db.prepare('SELECT request,approval FROM local_grants WHERE id=?').get(id);
+    requireValid(r?.approval, 'independent_pairing_required');
+    return { request:JSON.parse(String(r.request)), approval:JSON.parse(String(r.approval)) };
+  }
+
+  hasPriorRequest(receiver: string) {
+    const rows = this.db.prepare('SELECT request FROM local_grants WHERE approval IS NOT NULL').all();
+    return rows.some(row => {
+      const r: Request = JSON.parse(String(row.request)).data;
+      return r.sender === this.identity.member && r.receiver === receiver && r.expiresAt > Date.now();
+    });
+  }
+
+  // Issue a challenge only for a previously and locally authenticated peer.
+  // Stopping a grant does not restore it or copy its rights to this request.
+  private async offerPairing(current: Signed<Request>) {
+    const r = validateRequest(current);
+    this.sameRoom(r);
+    requireValid(r.receiver === this.identity.member, 'wrong_identity');
+    const pin = this.db.prepare(`SELECT * FROM local_pins WHERE sender=? AND expires>?
+      ORDER BY rowid DESC LIMIT 1`).get(r.sender,Date.now());
+    if (!pin) return;
+    const prior = this.savedGrant(String(pin.id));
+    this.localGrant(prior,true);
+    requireValid(prior.approval.data.requestHash === pin.request_hash, 'untrusted_identity');
+    const existing = this.db.prepare('SELECT * FROM local_challenges WHERE id=?').get(r.id);
+    if (existing?.consumed) return;
+    const now = Date.now();
+    const challenge = { nonce:random(), issuedAt:now, expiresAt:Math.min(now + 900_000,r.expiresAt,Number(pin.expires)) };
+    const context = renewal(prior,current,challenge);
+    const offer: PairOffer = existing ? JSON.parse(String(existing.offer)) : {
+      previousId:String(pin.id), challenge,
+      signature:sign(null,challengeBytes(context),this.key('authority')).toString('base64url'),
+    };
+    checkOffer(prior,current,offer);
+    if (!existing) this.db.prepare('INSERT INTO local_challenges(id,nonce,offer) VALUES (?,?,?)')
+      .run(r.id,challenge.nonce,JSON.stringify(offer));
+    await this.call({ action:'pair_offer', id:r.id, offer });
+  }
+
+  async answerPairing(id: string) {
+    const current = await this.inspect(id);
+    requireValid(current.request.data.sender === this.identity.member, 'wrong_identity');
+    if (current.state !== 'pending') return { id, state:current.state };
+    if (!current.pair) return { id, state:'waiting_for_receiver' };
+    const { offer } = current.pair;
+    const prior = this.savedGrant(offer.previousId);
+    this.requesterGrant(prior);
+    const context = checkOffer(prior,current.request,offer);
+    const proof = this.provePairing(this,offer.previousId,id,offer.challenge,context.targets);
+    const response = await this.call<{ state:string }>({ action:'pair_proof', id, proof });
+    requireValid(response.state === 'owner_confirmation_required','unconfirmed');
+    return { id, state:response.state };
+  }
+
+  private async readyPair(id: string, consume: boolean) {
+    const current = await this.inspect(id);
+    requireValid(current.request.data.receiver === this.identity.member && current.state === 'pending','not_pending');
+    const pair = current.pair;
+    const saved = this.db.prepare('SELECT * FROM local_challenges WHERE id=?').get(id);
+    requireValid(saved && pair?.proof && !saved.consumed && pair.offer.signature === JSON.parse(String(saved.offer)).signature,
+      'verified_pair_required');
+    const pin = this.db.prepare('SELECT * FROM local_pins WHERE id=? AND expires>?')
+      .get(pair.offer.previousId,Date.now());
+    requireValid(pin, 'independent_pairing_required');
+    const prior = this.savedGrant(String(pin.id));
+    this.localGrant(prior,true);
+    requireValid(prior.approval.data.ownerHash === ownerHash(String(pin.id),String(pin.controller)), 'wrong_controller');
+    const context = checkOffer(prior,current.request,pair.offer);
+    const result = verifyPairing(context,pair.proof,String(pin.request_hash),nonce => {
+      if (!consume) return saved.nonce === nonce;
+      return !!this.db.prepare('UPDATE local_challenges SET consumed=1 WHERE id=? AND nonce=? AND consumed=0')
+        .run(id,nonce).changes;
+    });
+    requireValid([current.sender,current.receiver].every(name=>matches(name,/^[a-z0-9_.\/-]{1,256}$/)), 'invalid_identity');
+    const view = {sender:current.sender,receiver:current.receiver,repo:result.repo,
+      purpose:result.purpose,expiresAt:result.expiresAt};
+    return {view,context,controller:String(pin.controller),prior,offer:pair.offer};
+  }
+
+  // A trusted local host supplies the actual owner interaction. A Task,
+  // remote callback or proof can never answer this question on their behalf.
+  async confirmPaired(id: string, askOwner: (view: OwnerChoice) => Promise<boolean>) {
+    const {view,context,controller,prior,offer} = await this.readyPair(id,true);
+    const accepted = await askOwner(view);
+    checkOffer(prior,context.current,offer);
+    if (accepted !== true) {
+      const signature = sign(null,refusalBytes(context),this.key('authority')).toString('base64url');
+      const reply = await this.call<{state:string}>({action:'pair_decline',id,signature});
+      requireValid(reply.state === 'declined','unconfirmed');
+      return { id, state:'declined' as const };
+    }
+    return this.approve(id,fingerprint('request',context.current.data),controller);
   }
 
   async prepare(id: string, candidate: Candidate) {
@@ -370,13 +491,31 @@ export class SigningDevice {
   async receive(signer: LocalSigner) {
     const work = await this.call<Inbox>({ action: 'inbox' });
     requireValid(Array.isArray(work.revocations) && Array.isArray(work.tasks) && work.tasks.length <= 32);
-    const result: { seq?: number; state: string }[] = [];
+    requireValid((!work.ready || (Array.isArray(work.ready) && work.ready.length<=32)) &&
+      (!work.pending || (Array.isArray(work.pending) && work.pending.length<=32)));
+    const result: { seq?: number; state: string; id?: string; ownerChoice?:OwnerChoice }[] = [];
     for (const grant of work.revocations) {
       try {
         await this.acknowledge(grant);
         result.push({ state: 'revoked' });
       } catch (err) {
         result.push({ state: err instanceof DelegationError ? err.code : 'unconfirmed' });
+      }
+    }
+    for (const pending of work.pending ?? []) {
+      try { await this.offerPairing(pending); }
+      catch (err) { result.push({state:err instanceof DelegationError ? err.code : 'pairing_pending'}); }
+    }
+    for (const id of work.ready ?? []) {
+      try {
+        requireValid(matches(id,grantPattern));
+        if (this.db.prepare('SELECT 1 FROM local_notices WHERE id=?').get(id)) continue;
+        const {view} = await this.readyPair(id,false);
+        if (this.db.prepare('INSERT OR IGNORE INTO local_notices VALUES (?)').run(id).changes) {
+          result.push({id, state:'owner_confirmation_required',ownerChoice:view});
+        }
+      } catch (err) {
+        result.push({state:err instanceof DelegationError ? err.code : 'pairing_pending'});
       }
     }
     for (const task of work.tasks) {

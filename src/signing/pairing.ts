@@ -3,11 +3,12 @@
 import { verify } from 'node:crypto';
 import {
   checkWindow, clockSkew, exact, fingerprint, matches, positive, publicKey, releasePayload,
-  requireValid, validateRequest, type Candidate, type Request, type Signed,
+  requireValid, validateRequest, validateGrant, type Candidate, type Grant, type Request, type Signed,
 } from './protocol.js';
 
 export interface PairChallenge { nonce: string; issuedAt: number; expiresAt: number }
 export interface PairProof { identitySignature: string; requestSignature: string }
+export interface PairOffer { previousId: string; challenge: PairChallenge; signature: string }
 export interface PairContext {
   previous: Signed<Request>; current: Signed<Request>; challenge: PairChallenge;
   destinationKey: string; targets: Candidate[];
@@ -25,7 +26,9 @@ export function pairingBytes(context: PairContext, now = Date.now()) {
     prior.requestKey !== destinationKey && next.requestKey !== destinationKey &&
     prior.repo === next.repo && prior.purpose === next.purpose &&
     publicKey(destinationKey).asymmetricKeyType === 'ed25519', 'invalid_identity');
-  requireValid(Array.isArray(targets) && targets.length > 0 && targets.length <= 8, 'invalid_targets');
+  // An empty list binds the fixed manifest purpose for the requested term.
+  // The two-machine trial further restricted this to two exact inputs.
+  requireValid(Array.isArray(targets) && targets.length <= 8, 'invalid_targets');
   // The two fingerprints cover every field, including origin, room, both
   // endpoints, purpose and expiry. Neither fingerprint is a secret.
   return Buffer.from(JSON.stringify([
@@ -33,6 +36,42 @@ export function pairingBytes(context: PairContext, now = Date.now()) {
     fingerprint('request', prior), fingerprint('request', next),
     targets.map(t => JSON.parse(releasePayload(t).toString('utf8'))),
   ]));
+}
+
+// The hosted path does not transfer trust across rooms, accounts or services.
+// The receiver proves that it still controls its locally pinned authority key.
+export function renewal(previous: Grant, current: Signed<Request>, challenge: PairChallenge): PairContext {
+  const a = validateGrant(previous);
+  const old = previous.request.data;
+  const next = validateRequest(current);
+  checkWindow(old);
+  requireValid(old.service === next.service && old.room === next.room &&
+    old.sender === next.sender && old.receiver === next.receiver &&
+    challenge.issuedAt >= next.createdAt - clockSkew, 'wrong_pair');
+  return { previous:previous.request, current, challenge, destinationKey:a.releaseKey, targets:[] };
+}
+
+export function challengeBytes(context: PairContext) {
+  return Buffer.concat([Buffer.from('concord.pair.offer.v1\0'), pairingBytes(context)]);
+}
+
+export function refusalBytes(context: PairContext) {
+  return Buffer.concat([Buffer.from('concord.pair.decline.v1\0'), pairingBytes(context)]);
+}
+
+export function checkRefusal(context: PairContext, identity: string, signature: unknown) {
+  requireValid(matches(signature, /^[A-Za-z0-9_-]{86}$/) &&
+    verify(null, refusalBytes(context), publicKey(identity), Buffer.from(signature,'base64url')),
+    'invalid_refusal',403);
+}
+
+export function checkOffer(previous: Grant, current: Signed<Request>, offer: PairOffer) {
+  exact(offer, 'previousId challenge signature');
+  const context = renewal(previous,current,offer.challenge);
+  requireValid(offer.previousId === previous.request.data.id && matches(offer.signature, /^[A-Za-z0-9_-]{86}$/) &&
+    verify(null, challengeBytes(context), publicKey(previous.approval.data.authorityKey),
+      Buffer.from(offer.signature,'base64url')), 'untrusted_challenge');
+  return context;
 }
 
 // Use a locally pinned identity, the locally retained fresh challenge and the
