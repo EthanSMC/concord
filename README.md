@@ -221,8 +221,8 @@ The 1.2.0 sources below are awaiting the maintainer's release signature. The sta
 
 | Candidate file | SHA-256 |
 | --- | --- |
-| [connect-e392263a55a8.mjs](https://raw.githubusercontent.com/EthanSMC/concord/e392263a55a8b62aa7c79c0f9413aa1c1a29446b/scripts/connect.mjs) | `b314125e22a9b74c240ede54bbe11f734ecfbc9cb3340f15b93104db374dfa46` |
-| [connect-e392263a55a8.html](https://raw.githubusercontent.com/EthanSMC/concord/e392263a55a8b62aa7c79c0f9413aa1c1a29446b/src/ui/index.html) | `7a7e3b1299e60a235d8407a5456f831cbaa5bf77973c5e81e20eaa94afdd1406` |
+| [connect-c8bcda851765.mjs](https://raw.githubusercontent.com/EthanSMC/concord/c8bcda85176553080fb0a3794a397704cdc29eae/scripts/connect.mjs) | `91d42db9f2400da890c27c6e28662cc6829ae0a0fbc9d470929e07dd1ee60446` |
+| [connect-c8bcda851765.html](https://raw.githubusercontent.com/EthanSMC/concord/c8bcda85176553080fb0a3794a397704cdc29eae/src/ui/index.html) | `bc43263e73d862cc7d6bfd6c87803dfe80c27bb9c2e41a81f310d45812ae79d1` |
 
 ## MCP Tools & Resources
 
