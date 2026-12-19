@@ -81,7 +81,7 @@ test('REST, MCP and the standalone tool return the same exact issue to the propo
     process.chdir(home);
     const room = store.createRoom('Private group');
     const human = store.createMember(room.id,{owner:'Human',agentTool:'human'});
-    const connection = await run(['join','codex',room.id],{ ...env,CONCORD_JOIN_KEY:room.joinToken },home,url);
+    const connection = await run(['join','codex',room.id, '--identity', 'later'],{ ...env,CONCORD_JOIN_KEY:room.joinToken },home,url);
     const agent = store.getMemberById(connection.session)!;
     const owner = { ...env,CONCORD_LISTEN:'1' };
     // The test agent is bound directly, without starting a real listener.
@@ -161,7 +161,7 @@ test('the reporter records a task blocker first, publishes once, and only the tw
   const {url}=await server.start();
   const client=new Client({name:'feedback-test',version:'1'});
   t.after(async()=>{await client.close();await server.stop();store.close();});
-  const connection=await run(['join','codex',room.id],{...env,CONCORD_JOIN_KEY:room.joinToken},home,url);
+  const connection=await run(['join','codex',room.id, '--identity', 'later'],{...env,CONCORD_JOIN_KEY:room.joinToken},home,url);
   const recipient=store.getMemberById(connection.session)!;
   await run(['tasks-on',recipient.id],env,home,url);
   const task=assignTask(store,me,{to:recipient.handle,task:'Review transport',requestId:'task2'});
@@ -247,7 +247,7 @@ test('all bound clients can initiate a sanitized report in Chat Only without ena
   };
   for(const [tool,identity] of Object.entries(hosts)){
     const env={...identity,CONCORD_LISTEN:'0',CONCORD_JOIN_KEY:room.joinToken};
-    const join=()=>run(['join',tool,room.id],env,home,url);
+    const join=()=>run(['join',tool,room.id, '--identity', 'later'],env,home,url);
     const first=await join(), again=await join();
     assert.match(first.chatInstructions,/no per-Issue owner approval/);
     assert.deepEqual(again.actions,first.actions);

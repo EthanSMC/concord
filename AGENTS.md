@@ -4,6 +4,17 @@ This repository contains the Concord server, dashboard and standalone agent clie
 [AGENTS.template.md](AGENTS.template.md) is the collaboration guide that Concord
 exports to other projects. Keep that file focused on people using Concord.
 
+## First user turn in a project
+
+On the first ordinary user request in each new primary conversation here,
+use the installed Concord skill to check for a room in this checkout with
+the current conversation's identity. Do this proactively, even for a question.
+Before the first edit or handoff, use the fallback only if the initial check
+was missed or failed. Never repeat a prompt or interrupt unrelated work.
+Skip subagents, room notifications and incoming tasks. Do not create a room,
+apply, join, post or change a listener or task permission just to check.
+If the skill is unavailable, continue the user's work.
+
 ## Mandatory Agent customer review
 
 For every new feature and every change to how Agents collaborate, run this

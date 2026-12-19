@@ -42,13 +42,12 @@ async function fixture(t: TestContext) {
     store.humans.link(owner, r.id, null);
     return r;
   };
-  const command = (r: Room, thread: string, args = ['join', 'codex', r.id], dir = root, opts = {}) =>
-    run(
-      args,
-      { CODEX_THREAD_ID: thread, CONCORD_JOIN_KEY: r.joinToken, CONCORD_LISTEN: '0', CONCORD_OWNER: 'same', ...opts },
-      dir,
-      url
-    );
+  const command = async (r: Room, thread: string, args = ['join', 'codex', r.id], dir = root, opts = {}) => {
+    const env = { CODEX_THREAD_ID: thread, CONCORD_JOIN_KEY: r.joinToken, CONCORD_LISTEN: '0', CONCORD_OWNER: 'same', ...opts };
+    const result = await run(args, env, dir, url);
+    if (result.state !== 'identity_required') return result;
+    return run([...args, ...(result.actions.local || result.actions.later)], env, dir, url);
+  };
   t.after(async () => {
     await server.stop();
     store.close();
@@ -266,7 +265,7 @@ test('immutable assignments and actual replies drive the network, ordinary room 
   assert.equal((await read()).state, 'queued');
   updateTask(store, receiver, first.seq, { action: 'accept' });
   updateTask(store, receiver, first.seq, { action: 'start' });
-  updateTask(store, receiver, first.seq, { action: 'block', result: 'Need sample' });
+  updateTask(store, receiver, first.seq, { action: 'block', result: 'Reproduce with fixture 321', summary: 'Need sample' });
   store.postMessage(r.id, {
     fromMemberId: outsider.id,
     fromHandle: outsider.handle,
@@ -285,6 +284,7 @@ test('immutable assignments and actual replies drive the network, ordinary room 
     ['assigned', 'accepted', 'working', 'blocked']
   );
   assert.equal(blocked.history.at(-1).text, 'Need sample');
+  assert(!JSON.stringify(blocked).includes('fixture 321'));
   assert(!JSON.stringify(blocked).includes('not a valid receipt'));
   const second = assignTask(store, outsider, { to: sender.handle, task: 'External request' });
   const visible = (await snapshot()).tasks[0];
@@ -438,12 +438,16 @@ test('REST and MCP work share the same network receipts without making it an Age
     const { seq } = await assigned.json();
     assert.equal((await snapshot()).tasks[0].state, 'assigned');
     assert.equal((await api(key, 'agent/tasks/' + seq, { action: 'accept' })).status, 401);
-    for (const action of ['accept', 'finish']) {
-      const res = await client.callTool({ name: 'channel_task', arguments: { seq, action, result: 'MCP report' } });
+    for (const action of ['accept', 'start', 'finish']) {
+      const summary = action === 'start' ? 'Checking the handoff' : undefined;
+      const res = await client.callTool({ name: 'channel_task', arguments: { seq, action, result: 'MCP report', summary } });
       assert(!res.isError);
+      assert.match(JSON.stringify(res.content), /MCP report/);
       const { tasks } = await snapshot();
       assert.equal(tasks[0].ref, seq);
-      assert.equal(tasks[0].state, action === 'accept' ? 'accepted' : 'done');
+      assert.equal(tasks[0].state, action === 'accept' ? 'accepted' : action === 'start' ? 'working' : 'done');
+      assert.equal(tasks[0].history.at(-1).text, summary ?? (action === 'accept' ? '已接收' : '已回报完成'));
+      assert(!JSON.stringify(tasks).includes('MCP report'));
       assert.equal(tasks[0].verified, false);
     }
     const peer = store.getMemberById(sender.session)!;

@@ -85,6 +85,69 @@ test('a goal and result are independent of repositories, file claims, tests and 
     ['task_accepted','task_blocked','task_accepted','task_done']);
 });
 
+test('each typed progress reply appears once, with technical detail confined to authorized participants', t => {
+  const { store, room, sender, receiver, human, spec } = fixture(t);
+  const observer = store.createMember(room.id, { owner: 'Observe', agentTool: 'codex' });
+  const { seq, message } = assignTask(store, sender, spec);
+  assert.equal(assignedTask(store, receiver, seq)?.receiptFormat, 'summary-v1');
+  const steps = [
+    ['accept', 'I can review this', 'task_accepted'],
+    ['start', 'Reviewing the input', 'task_working'],
+    ['block', 'Waiting for a sample', 'task_blocked'],
+    ['start', 'Resumed the review', 'task_working'],
+    ['finish', 'Reviewed the original input', 'task_done'],
+  ];
+  for (const [index, [action, summary, kind]] of steps.entries()) {
+    const result = 'Participant detail ' + index;
+    const input = { action, result, summary };
+    assert.equal(updateTask(store, observer, seq, input), null);
+    const reply = updateTask(store, receiver, seq, input)!;
+    assert.equal(reply.status, kind);
+    assert.equal(reply.publicSummary, summary);
+    assert.equal(reply.result, result);
+    assert.equal(taskReceipt(store, sender, seq)?.result, result);
+    assert.equal(assignedTask(store, receiver, seq)?.result, result);
+    assert.equal(taskReceipt(store, observer, seq), null);
+    assert.equal(taskReceipt(store, human, seq), null);
+    const cursor = store.getLatestEventSeq(room.id);
+    assert.deepEqual(updateTask(store, receiver, seq, input), reply);
+    assert.equal(store.getLatestEventSeq(room.id), cursor);
+    const publicUpdates = store.taskPage(room.id).tasks[0].updates;
+    assert.equal(publicUpdates.length, index + 1);
+    assert.equal(publicUpdates.at(-1)?.body, summary);
+    assert.equal(publicUpdates.at(-1)?.replyTo, message.id);
+  }
+  const events = store.listEventsSince(room.id, seq, 50);
+  assert.equal(events.filter(event => event.type === 'message').length, steps.length);
+  for (const page of [events, store.observe(observer, 0), store.taskPage(room.id),
+    store.joinSnapshot(room.id), store.agentOverview(room.id, observer.id)]) {
+    assert.doesNotMatch(JSON.stringify(page), /Participant detail|ui\/chat\.ts/);
+  }
+  store.revokeMember(room.id, receiver.id);
+  assert.equal(taskReceipt(store, sender, seq), null);
+});
+
+test('unusable public summaries never fall back to raw results, hashes, local paths or instructions', t => {
+  const { store, room, sender, receiver, spec } = fixture(t);
+  for (const summary of [undefined, '', ' '.repeat(3), 'X'.repeat(161), 'two\nlines', '@all hi', 'abc\u202Etxt',
+    'file ' + '/tmp/private', 'Authorization: Bearer value', sender.token, 'b'.repeat(40),
+    'private link https://example.invalid/abc', { task: 'override' }]) {
+    const { seq, message } = assignTask(store, sender, spec);
+    const result = 'Do not publish this diagnostic';
+    updateTask(store, receiver, seq, { action: 'start', summary, result });
+    assert.equal(store.assignmentProgress(receiver, message.id).result, '进行中');
+    updateTask(store, receiver, seq, { action: 'finish', summary, result });
+    assert.equal(taskReceipt(store, sender, seq)?.result, result);
+    assert.equal(store.assignmentProgress(receiver, message.id).result, '已回报完成');
+  }
+  assert.doesNotMatch(JSON.stringify(store.taskPage(room.id)), /publish this|override|private|@all|Bearer/);
+  const { seq } = assignTask(store, sender, spec);
+  const decline = updateTask(store, receiver, seq, { action: 'decline', summary: 'Please reassign', result: 'Unavailable' });
+  assert.equal(decline?.publicSummary, 'Please reassign');
+  assert.equal(decline?.result, null);
+  assert.equal(taskReceipt(store, sender, seq)?.result, null);
+});
+
 test('file hints do not enforce a workspace or release claims, and a refusal is final',t=>{
   const {store,room,sender,receiver,spec}=fixture(t);
   store.claimScopes(sender,{scopes:spec.files,intent:'Independent owner'});
@@ -157,7 +220,10 @@ test('MCP assignments use the same authenticated state as REST and chat cannot s
     assert.equal(store.listMessages(room.id).filter(m => m.kind === 'task_done').length, 1);
     assert.equal(store.listActiveClaims(room.id).length, 0);
     const summary = await client.callTool({ name: 'channel_board', arguments: {} });
-    assert.match(JSON.stringify(summary.content), /ffffffffffff/);
+    assert.doesNotMatch(JSON.stringify(summary.content), /ffffffffffff/);
+    const participant = await (await call(path + '?view=receipt', sender.token)).json();
+    assert.equal(participant.result, finish.commit);
+    assert.equal(participant.publicSummary, '已回报完成');
     for (let i = 0; i < 70; i++) store.postMessage(room.id, { fromHandle: 'Sam', fromTool: 'human', body: 'Other chat' });
     assert.ok(!store.joinSnapshot(room.id).messages.some(m => m.kind === 'assignment'));
     const cards = await (await call('tasks', room.adminToken)).json();
@@ -165,6 +231,8 @@ test('MCP assignments use the same authenticated state as REST and chat cannot s
     assert.equal(cards.tasks[0].queued, false);
     assert.equal(cards.tasks[0].status, 'task_done');
     assert.deepEqual(cards.tasks[0].updates.map((m: {kind:string}) => m.kind), ['task_working', 'task_done']);
+    assert.equal(cards.tasks[0].updates.at(-1).body, '已回报完成');
+    assert(!JSON.stringify(cards).includes(finish.commit));
     assert.doesNotMatch(JSON.stringify(cards), /(?:cadm|cjoin|cc)_[\w-]{12,}/);
     const goal = await client.callTool({ name: 'channel_assign', arguments: { to: spec.to, task: spec.task } });
     assert.ok(!goal.isError);

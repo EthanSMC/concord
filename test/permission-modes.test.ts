@@ -167,7 +167,7 @@ test('room observer reads messages, goals, progress and public results through i
         body: body && JSON.stringify(body),
       });
     const joined = await run(
-      ['join', 'codex', room.id],
+      ['join', 'codex', room.id, '--identity', 'later'],
       { CONCORD_LISTEN: '0', CONCORD_JOIN_KEY: room.joinToken },
       home,
       url
@@ -189,7 +189,7 @@ test('room observer reads messages, goals, progress and public results through i
     updateTask(store, mini, task.seq, { action: 'accept' });
     updateTask(store, mini, task.seq, { action: 'start' });
     assert.throws(() => updateTask(store, mini, task.seq, { action: 'finish', result: mbp.token }));
-    updateTask(store, mini, task.seq, { action: 'finish', result: 'Public report' });
+    updateTask(store, mini, task.seq, { action: 'finish', result: 'Test build 14 passed', summary: 'Public report' });
     const page = await (await call(watcher.token, 'agent/observe?after=' + cursor)).json();
     assert(page.readOnly && page.untrusted);
     assert.deepEqual(
@@ -198,6 +198,7 @@ test('room observer reads messages, goals, progress and public results through i
     );
     assert(page.items.slice(1).every((item: any) => item.task === task.seq));
     assert(!JSON.stringify(page).includes('internal-plan.md'));
+    assert(!JSON.stringify(page).includes('Test build 14'));
     for (const value of ['deliveryKey', 'public_key', 'ownerConfirmed', mini.token, room.adminToken])
       assert(!JSON.stringify(page).includes(value));
     assert.deepEqual(store.observe(watcher, page.next).items, []);
@@ -238,8 +239,8 @@ test('private CLI controls support all modes; neither another chat nor a text me
   const peerEnv = { ...env, CODEX_THREAD_ID: randomUUID() };
   const cli = (args: string[], e = env, text = '') => run(args, e, root, url, Readable.from([text]));
   try {
-    const first = await cli(['join', 'codex', room.id]);
-    const second = await cli(['join', 'codex', room.id], peerEnv);
+    const first = await cli(['join', 'codex', room.id, '--identity', 'later']);
+    const second = await cli(['join', 'codex', room.id, '--identity', 'later'], peerEnv);
     const id = first.session,
       from = second.session;
     const post = (task: string, key?: string) =>
@@ -261,11 +262,29 @@ test('private CLI controls support all modes; neither another chat nor a text me
     assert.deepEqual((await act(ask.seq, 'read')).ownerPrompt.choices, ['仅本次', '限时允许', '拒绝']);
     await assert.rejects(cli(['task-decision', id, String(ask.seq), 'once'], peerEnv));
     assert.equal((await decide(ask.seq, 'allow', '10')).state, 'allowed');
+    // A server that predates separated summaries would echo result into the room.
+    const original = globalThis.fetch;
+    const legacy = t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+      assert.equal(init.method, 'GET', 'No structured receipt may be posted after a legacy read');
+      const response = await original(url, init);
+      const task = await response.json();
+      delete task.receiptFormat;
+      return Response.json(task);
+    });
+    try {
+      await assert.rejects(cli(['task', id, String(ask.seq), 'start', '--json'], env,
+        JSON.stringify({ result: 'Participant note', summary: 'Review started' })), /server upgrade/);
+      assert.equal(legacy.mock.callCount(), 1);
+    } finally {
+      legacy.mock.restore();
+    }
     assert.equal((await act(ask.seq, 'start')).status, 'task_working');
     assert.equal((await act(ask.seq, 'begin', 'step1')).execute, true);
     assert.equal((await act(ask.seq, 'begin', 'step1')).execute, false);
     await act(ask.seq, 'resolve', 'step1', 'done');
-    const done = await cli(['task', id, String(ask.seq), 'finish'], env, 'Verified test identity');
+    const done = await cli(['task', id, String(ask.seq), 'finish','--json'], env,
+      JSON.stringify({result:'Synthetic identity matched fixture 19',summary:'Verified test identity'}));
+    assert.equal(done.result, 'Synthetic identity matched fixture 19');
     assert.equal(done.status, 'task_done');
     const another = await post('Verify test credentials', 'second-run');
     assert.equal(another.receipt.permission, 'allowed');
@@ -278,6 +297,7 @@ test('private CLI controls support all modes; neither another chat nor a text me
     assert.equal(x.state, 'cancelled');
     const all = await cli(['observe', from, '0', '--task', String(ask.seq)], peerEnv);
     assert(all.items.some((item: any) => item.body === 'Verified test identity'));
+    assert(!JSON.stringify(all.items).includes('fixture 19'));
     const secret = JSON.parse(readFileSync(first.sessionFile, 'utf8')).taskControl.secret;
     assert(!JSON.stringify(all).includes(secret));
     const open = await cli(['task-mode', id, 'full_access', '--except']);

@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { requireAccess } from './admission-proof.js';
 import { githubRepoUrl } from './repository.js';
 import type { ChannelStore } from './store.js';
-import type { ChannelEvent, Member, MessageKind } from './types.js';
+import type { ChannelEvent, Member } from './types.js';
 
 const ownerChoice = z.strictObject({
   roomId: z.string(),
@@ -44,10 +44,10 @@ type RecordRow = {
   mode: string;
 };
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const titles = {
+export const taskProgressLabels = {
   task_accepted: '已接收',
   task_working: '进行中',
-  task_done: '已回报',
+  task_done: '已回报完成',
   task_blocked: '受阻',
   task_declined: '已退回',
 };
@@ -237,7 +237,7 @@ export class TaskPermissions {
   canRead(row: RecordRow) {
     return !['denied', 'cancelled', 'stopped'].includes(row.state) && this.current(row);
   }
-  private progress(row: RecordRow, kind: keyof typeof titles, body: string, events: ChannelEvent[]) {
+  private progress(row: RecordRow, kind: keyof typeof taskProgressLabels, body: string, events: ChannelEvent[]) {
     const m = this.live(row.room, row.receiver);
     if (!m) return;
     this.store.postMessage(
@@ -389,13 +389,13 @@ export class TaskPermissions {
   unresolved(seq: number) {
     return !!this.db.prepare("SELECT 1 FROM task_steps WHERE seq=? AND state IN ('unknown','issued')").get(seq);
   }
-  report(row: RecordRow, kind: MessageKind, body: string) {
+  // Never return the participants' result to a room message builder.
+  report(row: RecordRow, kind: keyof typeof taskProgressLabels, body: string): void {
     const next = kind === 'task_done' ? 'complete' : kind === 'task_declined' ? 'denied' : row.state;
     if (next === 'complete') requireAccess(!this.unresolved(row.seq), 'reconcile_required', 409);
     const started = kind === 'task_accepted' || kind === 'task_working' ? 1 : row.started;
     this.db
       .prepare('UPDATE task_permissions SET state=?,started=?,result=? WHERE seq=?')
       .run(next, started, body, row.seq);
-    return body;
   }
 }

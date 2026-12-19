@@ -270,7 +270,7 @@ test('explicit @all reaches current members exactly once, including offline catc
 
 test('session-less clients stay unbound, stopping and revoking cancel live mention waits', async t => {
   const { store, home, room, url, api } = await setup(t);
-  const connection = await run(['join', 'codex', room.id], { CONCORD_JOIN_KEY: room.joinToken,
+  const connection = await run(['join', 'codex', room.id, '--identity', 'later'], { CONCORD_JOIN_KEY: room.joinToken,
     CODEX_SESSION_ID: randomUUID() }, home, url);
   const session = connection.session;
   assert.equal(connection.listener.state, 'unbound');
@@ -449,7 +449,7 @@ test('the client preserves an unrelated local skill and leaves the room accessib
   writeFileSync(skill, 'Unrelated skill');
   const env = { CONCORD_JOIN_KEY: room.joinToken, CODEX_THREAD_ID: randomUUID(),
     PATH: process.env.PATH, CODEX_APP_RUNTIME_CLI_PATH: cli };
-  const peer = await run(['join', 'codex', room.id], env, home, url);
+  const peer = await run(['join', 'codex', room.id, '--identity', 'later'], env, home, url);
   assert.equal(peer.listener.state, 'skill-conflict');
   assert.equal(readFileSync(skill, 'utf8'), 'Unrelated skill');
   assert.equal((await run(['board', peer.session], env, home, url)).room.id, room.id);
@@ -462,7 +462,7 @@ test('joining binds its own conversation, delivers once in the background and re
   const env = { CONCORD_INVITE: url + '/invite/' + room.joinToken, CODEX_THREAD_ID: randomUUID(),
     PATH: process.env.PATH, CODEX_APP_RUNTIME_CLI_PATH: cli };
   const other = { ...env, CODEX_THREAD_ID: randomUUID() };
-  const original = await run(['join', 'codex', room.id], env, home, url);
+  const original = await run(['join', 'codex', room.id, '--identity', 'later'], env, home, url);
   const id = original.session;
   const dir = dirname(original.sessionFile);
   const lock = join(dir, id + '.pid');
@@ -533,7 +533,7 @@ test('joining binds its own conversation, delivers once in the background and re
     // A listener from an older pinned client recorded a PID without a client path.
     const priorPid = JSON.parse(readFileSync(lock, 'utf8')).pid;
     writeFileSync(lock, JSON.stringify({ pid: priorPid }));
-    const upgraded = await run(['join', 'codex', room.id], env, home, url);
+    const upgraded = await run(['join', 'codex', room.id, '--identity', 'later'], env, home, url);
     assert.equal(upgraded.session, original.session);
     assert.equal(upgraded.listener.title, original.listener.title);
     await until(listening, 'resubscribed after client upgrade');
@@ -571,7 +571,7 @@ async function notificationFixture(t: TestContext) {
   const transport = fakeCodex(home);
   const env = { CONCORD_INVITE: url + '/invite/' + room.joinToken, CODEX_THREAD_ID: randomUUID(),
     PATH: process.env.PATH, CODEX_APP_RUNTIME_CLI_PATH: transport.cli };
-  const member = await run(['join', 'codex', room.id], env, home, url);
+  const member = await run(['join', 'codex', room.id, '--identity', 'later'], env, home, url);
   const me = store.getMemberById(member.session)!;
   const peer = store.createMember(room.id, { owner: 'qa', agentTool: 'codex' });
   const dir = dirname(member.sessionFile);
@@ -812,7 +812,7 @@ test('two conversations sharing a checkout receive only their own mentions and r
   const env = { CONCORD_JOIN_KEY: room.joinToken, PATH: process.env.PATH, CODEX_APP_RUNTIME_CLI_PATH: cli };
   const a = { ...env, CODEX_THREAD_ID: randomUUID() };
   const b = { ...env, CODEX_THREAD_ID: randomUUID() };
-  const joinRoom = (vars: object) => run(['join', 'codex', room.id], vars, home, url);
+  const joinRoom = (vars: object) => run(['join', 'codex', room.id, '--identity', 'later'], vars, home, url);
   const original = await joinRoom(a);
   const other = await joinRoom(b);
   const listeners = () => store.listPublicMembers(room.id).filter(m => m.listeningForMentions);
@@ -878,7 +878,7 @@ test('formal tasks deliver once without changing a checkout, reserving files or 
   const env = { CONCORD_JOIN_KEY: room.joinToken, CODEX_THREAD_ID: randomUUID(),
     PATH: process.env.PATH, CODEX_APP_RUNTIME_CLI_PATH: cli };
   store.updateRoom(room.id, { repoUrl: 'https://github.com/Example/demo' });
-  const receiver = await run(['join', 'codex', room.id], env, home, url);
+  const receiver = await run(['join', 'codex', room.id, '--identity', 'later'], env, home, url);
   const sender = await run(['join', 'other', room.id], { CONCORD_JOIN_KEY: room.joinToken }, home, url);
   const assign = (spec: string) => run(['assign', sender.session, receiver.handle, spec, 'sum.mjs'], {}, home, url);
   const member = store.getMemberById(receiver.session)!;
@@ -955,6 +955,17 @@ test('formal tasks deliver once without changing a checkout, reserving files or 
     assert.equal((await call('task-accept',source.seq)).status,'task_accepted');
     assert.equal(store.listMessages(room.id).filter(m=>m.kind==='task_accepted').length,1);
     assert.deepEqual(store.listActiveClaims(room.id),[]);
+    const start = (value: object) => run(['task-start',String(source.seq),'--json'],env,home,url,
+      Readable.from([JSON.stringify(value)]));
+    await assert.rejects(start({action:'finish',result:'Injected'}),/only a sanitized result/);
+    await assert.rejects(start({result:env.CODEX_THREAD_ID,summary:'Unsafe'}),/Private receipt/);
+    const progress = await start({result:'Fixture 92 selected',summary:'Reviewing the addition'});
+    assert.equal(progress.status,'task_working');
+    assert.equal(progress.publicSummary,'Reviewing the addition');
+    assert.equal(progress.result,'Fixture 92 selected');
+    assert.equal((await start({summary:'Second attempt'})).publicSummary,'Reviewing the addition');
+    assert.equal(store.listMessages(room.id).filter(m=>m.kind==='task_working').length,1);
+    assert(!JSON.stringify(await (await cards()).json()).includes('Fixture 92'));
     const finish = (text:string)=>run(['task-finish',String(source.seq)],env,home,url,Readable.from([text]));
     await assert.rejects(finish('cc_12345678901234567890'),/credentials/);
     assert.equal((await finish('Reviewed only')).status,'task_done');

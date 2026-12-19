@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createPublicKey, generateKeyPairSync, sign } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -114,8 +114,11 @@ test('private material is never followed through a link or loaded from a shared 
     const root=mkdtempSync(join(tmpdir(),'private-check-'));
     t.after(()=>rmSync(root,{recursive:true,force:true}));
     const file=join(root,'fixture');
-    writeFileSync(file,'test',{mode:0o644});
+    writeFileSync(file,'test',{mode:0o600});
+    // Apply the unsafe mode only to this mock file, independent of the runner's umask.
+    chmodSync(file,0o644);
     assert.throws(()=>readPrivate(file),/unsafe_private_file/);
+    chmodSync(file,0o600);
     symlinkSync(file,join(root,'key-link'));
     assert.throws(()=>readPrivate(join(root,'key-link')),/unsafe_private_file/);
     symlinkSync(root,join(root,'dir-link'));
