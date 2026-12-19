@@ -68,6 +68,33 @@ test('the version is shared by the service, standalone panel, lockfile and relea
   assert.equal(board.messages.at(-1).body.split('\n')[0], 'Concord 更新 · ' + version);
 });
 
+test('only fixed page and signed update responses qualify for gateway compression', async t => {
+  const { store, url } = await setup(t);
+  const config = readFileSync(new URL('../deploy/Caddyfile', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const routes = config.match(/@fixedDownloads\s*\{([^}]+)\}/)?.[1].trim().split(/\s+/);
+  assert.deepEqual(routes, ['method', 'GET', 'path', '/', '/index.html', '/api/client-update']);
+  assert.deepEqual(config.match(/^\s*encode\b[^\n]*/gm)?.map(line => line.trim()), ['encode @fixedDownloads gzip {']);
+  assert.match(config, /match\s*\{\s*status 200\s+header Content-Type text\/html\*\s+header Content-Type application\/json\*\s+header !Set-Cookie\s*\}/);
+
+  const room = store.createRoom('Private transfer fixture');
+  const agent = store.createMember(room.id, { owner: 'alice', agentTool: 'codex' });
+  const other = store.createMember(store.createRoom('Other fixture').id, { owner: 'bob', agentTool: 'codex' });
+  const read = async (path: string, token: string) => {
+    const response = await fetch(url + path, { headers: { Authorization: 'Bearer ' + token } });
+    assert.equal(response.headers.has('set-cookie'), false);
+    const bytes = await response.text();
+    assert.ok(!bytes.includes(token) && !bytes.includes(room.joinToken) && !bytes.includes(room.id));
+    return { status: response.status, bytes };
+  };
+  const page = await read('/', agent.token);
+  assert.equal(page.status, 200);
+  assert.deepEqual(await read('/index.html?example=abc', other.token), page);
+  assert.equal((await fetch(url + '/api/client-update')).status, 401);
+  const update = await read('/api/client-update', agent.token);
+  assert.ok(update.status === 200 || update.status === 503);
+  assert.deepEqual(await read('/api/client-update', other.token), update);
+});
+
 test('the public sign-in header links to the Concord repository', async t => {
   const { url } = await setup(t);
   const html = await (await fetch(url)).text();
