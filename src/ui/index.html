@@ -826,6 +826,7 @@
         background: var(--wash);
         box-shadow: inset 3px 0 var(--accent);
       }
+      .mentioned + .mentioned { margin-top: 6px }
       #unreadCount {
         font-size: 11px;
         min-width: 18px;
@@ -1112,9 +1113,6 @@
       }
       #kindMenu [aria-selected=true] code { color: var(--accent) }
       .kind-assignment .message-copy { padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px }
-      .kind-assignment .task-result { color: var(--muted); font-size: 12px; margin-top: 7px; overflow-wrap: anywhere }
-      .kind-assignment .task_done { color: var(--emerald) }
-      .kind-assignment .task_blocked { color: var(--rose, #c0445b) }
       #kindMenu small { color: var(--muted); line-height: 1.45; font-size: 12px }
       #kindMenu svg:last-child { margin-left: auto; width: 16px; stroke-width: 2.4 }
       #kindNote {
@@ -1378,9 +1376,14 @@
       .task-log li::before { content: ''; position: absolute; background: var(--lane,var(--dim)); width: 8px; height: 8px;
         border-radius: 50%; left: -19px; top: 7px; outline: 3px solid var(--bg) }
       .task-log time { margin-left: 8px; font-size: 12px; color: var(--dim) }
-      #taskInfo code { white-space: pre-wrap }
-      .task-jump { color: var(--accent); font-size: 12px; margin-top: 8px; font-weight: 550 }
+      .task-log p, #taskInfo code { white-space: pre-wrap }
+      .task-refs { border-top: 1px solid var(--border); display: grid; grid-template-columns: auto minmax(0,1fr);
+        gap: 8px 14px; padding-top: 14px; font-size: 13px; margin: 0 }
+      .task-refs dt { color: var(--muted) }
+      .task-refs dd { margin: 0 }
+      .task-jump:not(.kind-pill) { color: var(--accent); font-size: 12px; margin-top: 8px; font-weight: 550 }
       .task-jump:hover { text-decoration: underline }
+      .task-delivery { display: block; color: var(--muted); font-size: 13px; margin-top: 4px }
       @container (max-width: 855px) {
         .task-lanes { grid-template-columns: repeat(2,minmax(0,1fr)); align-content: start }
       }
@@ -3176,10 +3179,10 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         renderBoard();
         // Ordinary messages and presence updates must not refetch every task
         // page. Re-read after gaps in the event history as well as task events.
-        if (activePane === 'tasksView' && prior && (data.recentEvents[0]?.seq > prior.latestSeq ||
+        if ((activePane === 'tasksView' || taskOpenInChat()) && prior && (data.recentEvents[0]?.seq > prior.latestSeq ||
           data.recentEvents.some(ev => ev.seq > prior.latestSeq &&
             ['assignment', 'task_working', 'task_blocked', 'task_done'].includes(ev.payload?.message?.kind)))) {
-          void loadTasks();
+          void loadTasks(taskOpenInChat() ? taskFocus : undefined);
         }
         receiveMessages(data);
       }
@@ -3495,7 +3498,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         $('findBtn').hidden = pane !== 'chatView';
         $('toggleDecisionFormBtn').hidden = pane !== 'decisionsView';
         if (pane === 'tasksView') void loadTasks();
-        else taskTarget = '';
+        else taskRequest++;
         if (pane === 'chatView') {
           renderMessages();
           updateComposer();
@@ -4035,11 +4038,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       let loadingHistory = false;
       $('messageFeed').addEventListener('click', async (event) => {
         const jump = event.target.closest('[data-show-task]');
-        if (jump) {
-          taskTarget = jump.dataset.showTask;
-          $('taskFilter').value = '';
-          return switchView('tasksView');
-        }
+        if (jump) return loadTasks(jump.dataset.showTask);
         const button = event.target.closest('#olderBtn');
         const board = state.board;
         if (!button || loadingHistory || !board?.historyBefore) return;
@@ -4085,7 +4084,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         const firstVisible = Array.from(feed.querySelectorAll('[data-msg]')).find((el) => el.offsetTop >= oldTop);
         const anchor = firstVisible ? firstVisible.offsetTop - oldTop : 0;
         const messages = b.messages.filter(
-          (m) => !query || [m.fromHandle, m.body, m.toHandle, b.profiles?.[m.fromMemberId || 'owner']?.name].join(' ').toLowerCase().includes(query)
+          (m) => !query || [m.fromHandle, chatBody(m), m.toHandle, b.profiles?.[m.fromMemberId || 'owner']?.name].join(' ').toLowerCase().includes(query)
         );
         const now = new Date();
         const today = now.toDateString();
@@ -4096,6 +4095,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           task_working: t('Working', '执行中'), task_done: t('Completed', '已完成'), task_blocked: t('Blocked', '已阻塞') };
         const lastOwn = b.messages.findLast(mine);
         let lastDay = '';
+        let previousId = null;
         let content = '';
         for (const m of messages) {
           const stamp = new Date(m.createdAt);
@@ -4113,10 +4113,14 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           const card = m.fromTool === 'human' && b.profiles?.[m.fromMemberId || 'owner'];
           const who = escapeHtml(m.fromHandle);
           const source = m.replyTo && b.messages.find((item) => item.id === m.replyTo);
-          const quoted = source ? '<div class="reply-source">' + t('Reply to ', '回复 ') +
-            escapeHtml(source.fromHandle + ' · ' + source.body.slice(0, 100)) + '</div>' : '';
+          const quoted = source && !(source.kind === 'assignment' && source.id === previousId)
+            ? '<div class="reply-source">' + t('Reply to ', '回复 ') +
+            escapeHtml(source.fromHandle + ' · ' + chatBody(source).slice(0, 100)) + '</div>' : '';
+          previousId = m.id;
           const release = isRelease(m);
-          const mentions = release || m.kind === 'assignment' ? [] : parseMentions(m.body, b.members);
+          const taskId = m.kind === 'assignment' ? m.id : m.kind.startsWith('task_') ? m.replyTo : null;
+          const body = chatBody(m);
+          const mentions = release || taskId ? [] : parseMentions(body, b.members);
           const to = m.toHandle && m.toHandle !== 'all' && !mentions.some((item) => item.handle === m.toHandle)
             ? '<span class="mention">@' + escapeHtml(m.toHandle) + '</span>' : '';
           const progress = m.kind === 'assignment' && b.messages.findLast(item =>
@@ -4124,7 +4128,12 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           const type = m.kind === 'assignment'
             ? t('Task · ', '任务 · ') + (progress ? kinds[progress.kind] : m.queuedBy?.length ? t('Queued', '已排队') : t('Pending', '待接单'))
             : release ? t('Release notes', '更新公告') : kinds[m.kind];
-          const badge = type ? '<span class="kind-pill">' + type + '</span>' : '';
+          const detailsLabel = t('View task details', '查看任务详情');
+          const badge = m.kind === 'assignment'
+            ? '<button class="kind-pill task-jump" data-show-task="' + escapeHtml(taskId) +
+              '" title="' + detailsLabel + '">' + type + ' ↗</button>'
+            : type ? '<span class="kind-pill">' + type + '</span>' : '';
+          const showDetails = taskId && m.kind !== 'assignment' && (m.kind !== 'task_working' || !source);
           const reply = b.members.some((user) => user.handle === m.fromHandle)
             ? '<button class="tool reply" data-mention="' +
               who +
@@ -4137,7 +4146,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
               icon('reply') +
               '</button>'
             : '';
-          const scopes = (m.relatedScopes || [])
+          const scopes = (taskId ? [] : m.relatedScopes || [])
             .map((x) => '<span class="scope-chip">' + escapeHtml(x) + '</span>')
             .join('');
           content +=
@@ -4163,14 +4172,15 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             '</div>' +
             quoted +
             '<div class="msg-body">' +
-            messageHtml(m.body, mentions) +
+            (m.kind === 'task_done' && body.includes('\n')
+              ? escapeHtml(body.split('\n')[0]) + '<span class="task-delivery">' + escapeHtml(body.slice(body.indexOf('\n') + 1)) + '</span>'
+              : messageHtml(body, mentions)) +
             '</div>' +
             (release ? '<a class="release-link" href="https://github.com/EthanSMC/concord#connect-an-agent" target="_blank" rel="noopener noreferrer">' +
               t('Update your agent', '查看助手接入步骤') + icon('external') + '</a>' : '') +
             (scopes ? '<div class="msg-scopes">' + scopes + '</div>' : '') +
-            (progress ? '<div class="task-result ' + progress.kind + '">' + escapeHtml(progress.body) + '</div>' : '') +
-            (m.kind === 'assignment' ? '<button class="task-jump" data-show-task="' + escapeHtml(m.id) + '">' +
-              t('View on board', '在看板中查看') + ' ↗</button>' : '') +
+            (showDetails ? '<button class="task-jump" data-show-task="' + escapeHtml(taskId) + '">' +
+              detailsLabel + ' ↗</button>' : '') +
             '</div>' +
             reply +
             '</article>';
@@ -4357,11 +4367,14 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         pending: ['Pending', '待接单'], task_working: ['In progress', '进行中'],
         task_blocked: ['Blocked', '已阻塞'], task_done: ['Completed', '已完成'],
       };
-      let taskCards = [], taskRequest = 0, taskFocus = '', taskTarget = '', taskRepo = '';
+      let taskCards = [], taskRequest = 0, taskFocus = '', taskRepo = '';
+      function taskOpenInChat() {
+        return activePane === 'chatView' && $('taskDetailModal').classList.contains('open');
+      }
       function resetTasks() {
         taskRequest++;
         taskCards = [];
-        taskFocus = taskTarget = '';
+        taskFocus = '';
         $('taskLanes').replaceChildren();
         $('taskFilter').replaceChildren();
         $('taskInfo').replaceChildren();
@@ -4374,11 +4387,11 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       }
       // Fetch only the room's assignments, even if chat has not loaded the
       // original message. Never combine pages from two sessions or refreshes.
-      async function loadTasks() {
+      async function loadTasks(target) {
         const request = ++taskRequest, key = state.key;
-        const current = () => request === taskRequest && key === state.key && activePane === 'tasksView';
+        const current = () => request === taskRequest && key === state.key && activePane === (target ? 'chatView' : 'tasksView');
         const status = $('taskStatus');
-        if (!taskCards.length) {
+        if (!target && !taskCards.length) {
           status.textContent = t('Loading tasks…', '正在加载任务…');
           status.hidden = false;
         }
@@ -4388,24 +4401,44 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           do {
             const page = await api('/api/tasks' + (before ? '?before=' + before : ''));
             if (!current()) return;
-            cards.push(...page.tasks);
+            if (target) {
+              const card = page.tasks.find(c => c.message.id === target);
+              if (card) return showTask(target, card);
+            } else cards.push(...page.tasks);
             before = page.before;
           } while (before);
+          if (target) return showToast(t('Task unavailable.', '找不到这项任务。'));
           taskCards = cards;
           status.hidden = true;
           renderTasks();
-          if (taskTarget) {
-            const target = taskTarget;
-            taskTarget = '';
-            showTask(target);
-          }
         } catch {
           if (!current()) return;
+          if (target) return showToast(t('Could not load task details.', '无法加载任务详情。'));
           status.innerHTML = t('Could not load tasks. ', '任务加载失败。') +
             '<button class="key-link" id="retryTasks">' + t('Retry', '重试') + '</button>';
           status.hidden = false;
           $('retryTasks').onclick = loadTasks;
         }
+      }
+      // Old servers wrote the Git references directly into progress messages.
+      // Only interpret the old formats on typed task updates.
+      function taskRefs(item) {
+        if (item.taskDetails) return item.taskDetails;
+        if (item.kind === 'task_working' && item.body.startsWith('codex/concord-')) return { branch: item.body };
+        if (item.kind === 'task_done') {
+          const match = item.body.match(/^测试通过 · 本地提交 ([a-f0-9]{12}) · (codex\/concord-\S+) · 未推送$/);
+          if (match) return { branch: match[2], commit: match[1] };
+        }
+      }
+      function chatBody(item) {
+        if (item.taskDetails) return item.body;
+        if (item.kind === 'task_working' && taskRefs(item)) return t('Got it. I’m on it.', '收到，我来处理。');
+        if (item.kind === 'task_done' && taskRefs(item)) {
+          return t('Tests passed. I committed the changes locally for review and haven’t pushed them.',
+            '测试通过，改动已在本地提交，尚未推送。请审核。');
+        }
+        if (item.kind !== 'task_blocked') return item.body;
+        return legacyBlockReason(item.body);
       }
       function taskHint(card) {
         const m = card.message;
@@ -4421,12 +4454,14 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           if (!agent.listeningForMentions) return t('Waiting for listener', '等待接收方开启监听');
           return t('Waiting for agent to accept', '等待助手接单');
         }
-        const note = card.updates.at(-1).body;
+        const last = card.updates.at(-1);
         if (card.status === 'task_working') {
-          const n = card.updates.at(-1).relatedScopes.length;
+          const n = last.relatedScopes.length;
           return t('Working on ' + n + (n === 1 ? ' file' : ' files'), '正在处理 ' + n + ' 个文件');
         }
-        if (card.status === 'task_done') return t('Local commit · ', '本地提交 · ') + (note.match(/\b[0-9a-f]{12}\b/)?.[0] || t('Tests passed', '测试通过'));
+        return chatBody(last).split('\n')[0];
+      }
+      function legacyBlockReason(note) {
         const reasons = {
           '接收方已关闭自动接单': ['Ask the agent to enable auto-accept', '请接收方开启自动接单'],
           '本机仓库与文件中心不一致，或指派已失效': ['Check the checkout and assignment', '请核对本机仓库和指派信息'],
@@ -4478,26 +4513,27 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           showTask(taskFocus);
         }
       }
-      function showTask(id) {
-        const card = taskCards.find(c => c.message.id === id);
+      function showTask(id, card = taskCards.find(c => c.message.id === id)) {
         if (!card) return;
         const m = card.message, files = card.updates.at(-1)?.relatedScopes || m.relatedScopes;
         taskFocus = id;
         const events = [m, ...card.updates].map(item => {
           const initial = item === m;
-          let note = initial ? (card.status === 'pending' ? taskHint(card) : '') : item.body;
-          if (!chinese && item.kind === 'task_done') {
-            note = note.replace('测试通过 · 本地提交', 'Tests passed · Local commit').replace('未推送', 'Not pushed');
-          }
-          if (!chinese && item.kind === 'task_blocked') note = taskHint(card);
+          const note = initial ? (card.status === 'pending' ? taskHint(card) : '') : chatBody(item);
           return '<li data-stage="' + item.kind + '"><b>' + (initial ? t('Assigned', '已指派') : t(...stages[item.kind])) +
             '</b><time>' + new Date(item.createdAt).toLocaleString() + '</time><p>' + escapeHtml(note) + '</p></li>';
         });
+        const refs = card.updates.map(taskRefs).findLast(Boolean);
+        const details = [
+          [t('Branch', '分支'), refs?.branch],
+          [t('Local commit', '本地提交'), refs?.commit],
+          [t('Assigned files', '任务文件'), files.join('\n')],
+        ].filter(([, value]) => value).map(([label, value]) =>
+          '<dt>' + label + '</dt><dd><code>' + escapeHtml(value) + '</code></dd>').join('');
         $('taskInfo').innerHTML = '<div class="hint">#' + card.seq + ' · ' + escapeHtml(m.fromHandle) + ' → @' +
           escapeHtml(m.toHandle) + '</div><h3>' + escapeHtml(m.body) + '</h3>' +
-          (files.length ? '<code>' + escapeHtml(files.join('\n')) + '</code>' : '') +
           '<ol class="task-log">' + events.join('') + '</ol>' +
-          (chinese && card.status === 'task_blocked' ? '<p>' + escapeHtml(taskHint(card)) + '</p>' : '');
+          (details ? '<dl class="task-refs">' + details + '</dl>' : '');
         if (!$('taskDetailModal').classList.contains('open')) openDialog('taskDetailModal');
       }
       $('taskFilter').onchange = renderTasks;
@@ -5362,6 +5398,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       }
       function closeDialog(modal) {
         if (modal.id === 'ownerLinkModal') $('openOwnerLink').removeAttribute('href');
+        if (modal.id === 'taskDetailModal' && taskOpenInChat()) taskRequest++;
         modal.classList.remove('open');
         $('app').inert = false;
         if (modal.id === 'pairModal') $('pairNumber').textContent = '';

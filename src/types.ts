@@ -75,6 +75,8 @@ export interface Message {
   toHandle: string | null;
   kind: MessageKind;
   body: string;
+  /** Public Git references for a task. The body remains plain chat text. */
+  taskDetails?: { branch: string; commit?: string };
   replyTo: string | null;
   queuedBy?: string[];
   relatedScopes: string[];

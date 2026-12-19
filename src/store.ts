@@ -195,6 +195,7 @@ export class ChannelStore {
         to_handle TEXT,
         kind TEXT NOT NULL,
         body TEXT NOT NULL,
+        task_details_json TEXT,
         reply_to TEXT,
         related_scopes_json TEXT NOT NULL DEFAULT '[]',
         created_at TEXT NOT NULL,
@@ -255,6 +256,9 @@ export class ChannelStore {
       );
     `);
 
+    if (!this.db.prepare('PRAGMA table_info(messages)').all().some(c => c.name === 'task_details_json')) {
+      this.db.exec('ALTER TABLE messages ADD COLUMN task_details_json TEXT');
+    }
     // Migrate older SQLite databases created before join_token / allow_self_register
     const roomCols = this.db.prepare(`PRAGMA table_info(rooms)`).all() as Array<Record<string, unknown>>;
     const colNames = new Set(roomCols.map((c) => String(c.name)));
@@ -1041,6 +1045,7 @@ export class ChannelStore {
       toHandle?: string | null;
       kind?: MessageKind;
       body: string;
+      taskDetails?: Message['taskDetails'];
       replyTo?: string | null;
       relatedScopes?: string[];
       assignment?: { recipient: string; repoUrl: string; byAdmin?: true };
@@ -1081,8 +1086,8 @@ export class ChannelStore {
     const result = this.db
       .prepare(
         `INSERT INTO messages (
-          id, room_id, from_member_id, from_handle, from_tool, to_handle, kind, body, reply_to, related_scopes_json, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          id, room_id, from_member_id, from_handle, from_tool, to_handle, kind, body, task_details_json, reply_to, related_scopes_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         id,
@@ -1093,6 +1098,7 @@ export class ChannelStore {
         toHandle,
         kind,
         body,
+        input.taskDetails ? JSON.stringify(input.taskDetails) : null,
         replyTo,
         JSON.stringify(relatedScopes),
         createdAt
@@ -1108,6 +1114,7 @@ export class ChannelStore {
       toHandle,
       kind,
       body,
+      ...(input.taskDetails && { taskDetails: input.taskDetails }),
       replyTo,
       relatedScopes,
       createdAt,
@@ -1167,7 +1174,7 @@ export class ChannelStore {
     const safeLimit = Math.min(Math.max(limit, 1), 200);
     const rows = this.db
       .prepare(
-        `SELECT seq, id, room_id, from_member_id, from_handle, from_tool, to_handle, kind, body, reply_to, related_scopes_json, created_at
+        `SELECT seq, id, room_id, from_member_id, from_handle, from_tool, to_handle, kind, body, task_details_json, reply_to, related_scopes_json, created_at
          FROM messages
          WHERE room_id = ? AND seq < ?
          ORDER BY seq DESC
@@ -1541,6 +1548,7 @@ export class ChannelStore {
       toHandle: row.to_handle ? String(row.to_handle) : null,
       kind: String(row.kind) as MessageKind,
       body: String(row.body),
+      ...(row.task_details_json ? { taskDetails: JSON.parse(String(row.task_details_json)) } : {}),
       replyTo: row.reply_to ? String(row.reply_to) : null,
       relatedScopes: JSON.parse(String(row.related_scopes_json || '[]')) as string[],
       createdAt: String(row.created_at),

@@ -517,6 +517,12 @@ test('an assigned agent works in its own Git branch, tests real edits, commits l
     // Old listeners could answer @s but had no local task identity or checkout.
     await run(['pause', receiver.session], env, home, url);
     await until(() => !existsSync(lock), 'listener stopped before upgrade');
+    const handler = join(home, '.codex/skills/concord-task/SKILL.md');
+    const latestHandler = readFileSync(handler, 'utf8');
+    const previousHandler = latestHandler.replace(/Review the changes\. .*?Run (node .*? task-finish REF) --summary .*?The client checks scope/,
+      'Review the changes. Run $1. The client checks scope');
+    assert.doesNotMatch(previousHandler, /--summary/);
+    writeFileSync(handler, previousHandler);
     const config = join(dirname(receiver.sessionFile), receiver.session + '.listener.json');
     const legacy = JSON.parse(readFileSync(config, 'utf8'));
     for (const field of ['handle', 'checkout', 'cwd', 'codexHome', 'adapter']) delete legacy[field];
@@ -531,6 +537,7 @@ test('an assigned agent works in its own Git branch, tests real edits, commits l
     assert.deepEqual(JSON.parse(readFileSync(config, 'utf8')), legacy);
     await run(['listen', receiver.session], env, home, url);
     await until(() => store.listPublicMembers(room.id).some(m => m.id === member.id && m.listeningForMentions), 'upgraded listener');
+    assert.equal(readFileSync(handler, 'utf8'), latestHandler);
     const repaired = JSON.parse(readFileSync(config, 'utf8'));
     assert.equal(repaired.handle, receiver.handle);
     assert.equal(repaired.cursor, legacy.cursor);
@@ -555,7 +562,7 @@ test('an assigned agent works in its own Git branch, tests real edits, commits l
     assert.equal((await cards('?before=1&other=1')).status, 404);
     assert.equal(job.threadId, env.CODEX_THREAD_ID);
     assert.equal(job.input[1].name, 'concord-task');
-    assert.match(readFileSync(job.input[1].path, 'utf8'), /task-finish REF/);
+    assert.match(readFileSync(job.input[1].path, 'utf8'), /task-finish REF --summary/);
     assert.match(readFileSync(job.input[1].path, 'utf8'), /task-scope REF/);
     assert.doesNotMatch(job.input[0].text, /sum.mjs|accessKey|task-start|mem_/);
     assert.equal((await call('inbox', source.seq)).unavailable, true);
@@ -574,7 +581,10 @@ test('an assigned agent works in its own Git branch, tests real edits, commits l
     await assert.rejects(call('task-finish', source.seq), /outside/);
     rmSync(join(result.worktree, 'unexpected.txt'));
     writeFileSync(join(result.worktree, 'sum.mjs'), 'export const sum = (a, b) => a * b;\n');
-    assert.equal((await call('task-finish', source.seq)).status, 'tests_failed');
+    const finish = (summary: string) => run(['task-finish', String(source.seq), '--summary'], env, home, url,
+      Readable.from([summary + '\n']));
+    assert.equal((await finish('This failed change must stay private.')).status, 'tests_failed');
+    assert.doesNotMatch(JSON.stringify(store.listMessages(room.id)), /failed change/);
     assert.equal(git(result.worktree, 'rev-parse', 'HEAD'), initial);
     writeFileSync(join(result.worktree, 'sum.mjs'), 'export const sum = (a, b) => a + b;\n');
     // Lose the read-only recheck after tests, as when an idle socket closes.
@@ -587,7 +597,8 @@ test('an assigned agent works in its own Git branch, tests real edits, commits l
       return originalFetch(url, options);
     };
     let done;
-    try { done = await call('task-finish', source.seq); }
+    const summary = 'The calculator now adds both numbers instead of subtracting them.';
+    try { done = await finish(summary); }
     finally { globalThis.fetch = originalFetch; }
     assert.equal(reads, 3);
     assert.equal(done.status, 'task_done');
@@ -602,7 +613,11 @@ test('an assigned agent works in its own Git branch, tests real edits, commits l
     assert.equal((await call('task-finish', source.seq)).commit, done.commit);
     assert.equal(store.listActiveClaims(room.id).length, 0);
     assert.equal(store.listMessages(room.id).filter(m => m.kind === 'task_done').length, 1);
-    assert.equal(store.listMessages(room.id).at(-1)?.body.includes(done.commit.slice(0, 12)), true);
+    const report = store.listMessages(room.id).at(-1)!;
+    assert.equal(report.body.split('\n')[0], summary);
+    assert.match(report.body, /Tests passed.*locally/);
+    assert.ok(!report.body.includes(done.commit.slice(0, 12)));
+    assert.deepEqual(report.taskDetails, { branch: result.branch, commit: done.commit.slice(0, 12) });
     assert.equal((await (await localTasks('off')).json()).tasksEnabled, false);
     const declined = await assign('Do not run');
     await until(() => store.assignmentStatus(member, declined.message.id) === 'task_blocked', 'opt-out');
@@ -653,6 +668,7 @@ test('an assigned agent works in its own Git branch, tests real edits, commits l
     writeFileSync(join(started.worktree, 'sum.mjs'), 'export const sum = (a, b) => a + b;\n');
     const completed = await call('task-finish', goal.seq);
     assert.equal(completed.status, 'task_done');
+    assert.match(store.listMessages(room.id).at(-1)!.body, /^Tests passed\./);
     assert.equal(completed.pushed, false);
     assert.equal(git(main, 'rev-parse', 'HEAD'), initial);
     assert.equal(git(main, 'rev-parse', started.branch), completed.commit);
@@ -663,7 +679,7 @@ test('an assigned agent works in its own Git branch, tests real edits, commits l
     const unavailable = await assign('Check the failed submission');
     await until(() => store.assignmentStatus(member, unavailable.message.id) === 'task_blocked', 'delivery failed');
     const failed = store.taskPage(room.id).tasks[0];
-    assert.equal(failed.updates.at(-1)?.body, '未能送入助手对话');
+    assert.match(failed.updates.at(-1)!.body, /could not reach my conversation/);
     assert.equal(store.listActiveClaims(room.id).length, 0);
     assert.equal(attempts().length, 6);
     assert.equal(new Set(attempts().slice(-3)).size, 1);

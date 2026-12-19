@@ -77,7 +77,8 @@ async function setup(t: TestContext, git = false) {
       "if(prompt.includes('delay_reply')){setTimeout(()=>{},30000);return}",
       "const reply=prompt.includes('secret_output')?'cc_aaaaaaaaaaaaaaaaaaaa':'OK '+cli;",
       "const edit={path:prompt.includes('outside_scope')?'unrelated.mjs':'sum.mjs',find:'a - b',replace:prompt.includes('bad_test')?'a * b':'a + b'};",
-      "const answer=JSON.stringify(request.candidates?{ref,files:[prompt.includes('unsafe_files')?'.env':'sum.mjs']}:request.task?{ref,edits:[edit]}:{ref:prompt.includes('bad_ref')?'wrong':ref,reply});",
+      "const summary=request.candidates?undefined:request.task?.includes('verify it')?'cc_aaaaaaaaaaaaaaaaaaaa':'The calculator adds the two numbers correctly.';",
+      "const answer=JSON.stringify(request.candidates?{ref,files:[prompt.includes('unsafe_files')?'.env':'sum.mjs']}:request.task?{ref,edits:[edit],summary}:{ref:prompt.includes('bad_ref')?'wrong':ref,reply});",
       "const print=o=>console.log(JSON.stringify(o));",
       "if(cli==='opencode'){print({type:'step_start',sessionID:id});print({type:'text',sessionID:wrong,part:{text:answer}})}",
       "if(cli==='dsh'){print({type:'thinking',text:'private'});print({type:'final',sessionId:wrong,reason:{kind:'completed'},text:answer})}",
@@ -235,6 +236,10 @@ test('human assignments reach a native client, test in a real worktree and publi
   await until(() => ['task_done','task_blocked'].includes(status(first)), 'task result');
   assert.equal(status(first), 'task_done', replies(first.message.id).map(m => m.body).join(', '));
   const branch = 'codex/concord-' + room.id.slice(5) + '-' + first.seq;
+  const updates = replies(first.message.id);
+  assert.deepEqual(updates.map(m => m.kind), ['task_working', 'task_done']);
+  assert.match(updates[1].body, /The calculator adds the two numbers correctly\.\nTests passed/);
+  assert.equal(updates[1].taskDetails?.branch, branch);
   assert.match(git('show', branch + ':sum.mjs'), /a \+ b/);
   assert.equal(git('rev-parse', branch + '^'), head);
   assert.equal(git('branch', '-r'), '');
@@ -244,6 +249,8 @@ test('human assignments reach a native client, test in a real worktree and publi
   const goal = await assign('Fix the addition and verify it', true);
   await until(() => ['task_done', 'task_blocked'].includes(status(goal)), 'choose files and work');
   assert.equal(status(goal), 'task_done');
+  assert.match(replies(goal.message.id).at(-1)!.body, /^Tests passed\./);
+  assert.doesNotMatch(JSON.stringify(replies(goal.message.id)), /cc_aaaa/);
   assert.ok(calls()[2].request.candidates.includes('sum.mjs'));
   assert.equal(calls()[2].request.files, undefined);
   assert.deepEqual(calls()[3].request.files.map((f: any) => f.path), ['sum.mjs']);

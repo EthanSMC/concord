@@ -1,8 +1,13 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { assignTask, assignedTask, updateTask } from '../src/assignments.js';
+import { assignTask, assignedTask, publicTaskSummary, updateTask } from '../src/assignments.js';
+import { publicTaskSummary as clientSummary } from '../scripts/connect.mjs';
 import { createChannelServer } from '../src/server.js';
 import { ChannelStore } from '../src/store.js';
 
@@ -17,6 +22,80 @@ function fixture(t: TestContext) {
   t.after(() => store.close());
   return { store, room, sender, receiver, human, other, spec };
 }
+
+test('only short public prose goes into a completion reply, with identical client and server checks', () => {
+  for (const check of [clientSummary, publicTaskSummary]) {
+    for (const text of ['我调整了手机端的布局，登录按钮不再被遮挡。', 'The form keeps your draft after a failed save.',
+      'Feedback appears when you reset your password.', '好'.repeat(240)]) {
+      assert.equal(check('  ' + text + '\n'), text);
+    }
+    for (const text of [null, {}, ['ok'], ' ', '好'.repeat(241), 'first\nsecond', 'hello\u202e', '@all hello',
+      'cc_aaaaaaaaaaaaaaaaaaaa', 'sk-abcdefghijklmno', '/Users/name/project', 'sum.mjs', 'codex/concord-123',
+      'a3f21b98c012', '测试通过，已推送。', 'Tests passed.', 'I deployed it.', '<script>', 'x = 2']) {
+      assert.equal(check(text), undefined);
+    }
+  }
+});
+
+test('linked task messages separate the change from Git details and never trigger mentions', t => {
+  const { store, room, human, receiver, spec } = fixture(t);
+  const { seq, message } = assignTask(store, human, { ...spec, task: '修复手机登录页' });
+  const start = updateTask(store, receiver, seq, { action: 'start' })!;
+  const summary = '我调整了手机端的布局，登录按钮不再被遮挡。';
+  const finish = { action: 'finish', commit: 'b'.repeat(40), summary };
+  updateTask(store, receiver, seq, finish);
+  updateTask(store, receiver, seq, { ...finish, summary: '不得重复发布。' });
+  const responses = store.listMessages(room.id).filter(m => m.replyTo === message.id);
+  assert.equal(responses.length, 2);
+  assert.equal(responses[0].body, '收到，我来处理。');
+  assert.deepEqual(responses[0].taskDetails, { branch: start.branch });
+  assert.equal(responses[1].body.split('\n')[0], summary);
+  assert.match(responses[1].body, /测试通过.*本地提交.*尚未推送/);
+  assert.deepEqual(responses[1].taskDetails, { branch: start.branch, commit: 'b'.repeat(12) });
+  for (const response of responses) {
+    assert.doesNotMatch(response.body, /codex\/|bbbbbbbb|chat\.ts/);
+    assert.deepEqual(response.relatedScopes, spec.files);
+  }
+  assert.deepEqual(store.taskPage(room.id).tasks[0].updates, responses);
+  assert.equal(store.getMention(human, store.getLatestEventSeq(room.id) - 1), null);
+  const next = assignTask(store, human, spec);
+  updateTask(store, receiver, next.seq, { action: 'start' });
+  updateTask(store, receiver, next.seq, { ...finish, summary: 'chuman_' + 'x'.repeat(40) });
+  const safe = store.listMessages(room.id).at(-1)!;
+  assert.equal(safe.kind, 'task_done');
+  assert.match(safe.body, /^Tests passed\./);
+  assert.doesNotMatch(JSON.stringify(store.joinSnapshot(room.id)), /chuman_/);
+  assert.equal(store.listActiveClaims(room.id).length, 0);
+});
+
+test('upgrading an older room preserves history and persists task details across restarts', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'concord-replies-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'room.db');
+  let store = new ChannelStore(path);
+  const room = store.createRoom('Test', 'https://github.com/example/project');
+  const person = store.createMember(room.id, { owner: 'Alex', agentTool: 'human' });
+  const agent = store.createMember(room.id, { owner: 'Li', agentTool: 'codex' });
+  const old = store.postMessage(room.id, { fromHandle: 'Alex', fromTool: 'human', body: 'Hello' });
+  store.close();
+  const db = new DatabaseSync(path);
+  db.exec('ALTER TABLE messages DROP COLUMN task_details_json');
+  db.close();
+  store = new ChannelStore(path);
+  const { seq } = assignTask(store, person, { task: 'Update the form', to: agent.handle, files: ['form.ts'] });
+  updateTask(store, agent, seq, { action: 'start' });
+  updateTask(store, agent, seq, { action: 'finish', commit: 'a'.repeat(40), summary: 'Drafts are saved.' });
+  store.close();
+  store = new ChannelStore(path);
+  try {
+    const messages = store.listMessages(room.id);
+    assert.equal(messages[0].id, old.id);
+    assert.equal(messages[0].body, 'Hello');
+    assert.equal(messages[0].taskDetails, undefined);
+    assert.equal(messages.at(-1)?.taskDetails?.commit, 'aaaaaaaaaaaa');
+    assert.match(messages.at(-1)!.body, /^Drafts are saved\./);
+  } finally { store.close(); }
+});
 
 test('only a typed assignment to one other agent can enter the work queue', async t => {
   const { store, room, sender, receiver, human, other, spec } = fixture(t);
@@ -128,8 +207,11 @@ test('MCP assignments use the same authenticated state as REST and chat cannot s
     }
     const fake = await call('messages', sender.token, {
       body: 'Please review', kind: 'assignment', assignment: { recipient: receiver.id }, toHandle: receiver.handle,
+      taskDetails: { branch: 'fake', commit: 'a'.repeat(12) },
     });
-    assert.equal((await fake.json()).message.kind, 'update');
+    const regular = (await fake.json()).message;
+    assert.equal(regular.kind, 'update');
+    assert.equal(regular.taskDetails, undefined);
     assert.equal(assignedTask(store, receiver, store.getLatestEventSeq(room.id)), null);
     const reply = await client.callTool({ name: 'channel_assign', arguments: spec });
     const seq = store.getLatestEventSeq(room.id);
@@ -156,7 +238,7 @@ test('MCP assignments use the same authenticated state as REST and chat cannot s
     assert.deepEqual((await (await call('tasks', other.token)).json()).tasks, []);
     assert.equal((await call(path, receiver.token, { action: 'start' })).status, 200);
     assert.equal((await call(path, receiver.token, { action: 'finish', commit: 'bad' })).status, 400);
-    const finish = { action: 'finish', commit: 'f'.repeat(40) };
+    const finish = { action: 'finish', commit: 'f'.repeat(40), summary: 'Drafts now survive a failed save.' };
     for (let i = 0; i < 2; i++) {
       assert.equal((await (await call(path, receiver.token, finish)).json()).status, 'task_done');
     }
@@ -164,12 +246,15 @@ test('MCP assignments use the same authenticated state as REST and chat cannot s
     assert.equal(store.listActiveClaims(room.id).length, 0);
     const summary = await client.callTool({ name: 'channel_board', arguments: {} });
     assert.match(JSON.stringify(summary.content), /ffffffffffff/);
+    assert.match(JSON.stringify(summary.content), /Drafts now survive a failed save/);
     for (let i = 0; i < 70; i++) store.postMessage(room.id, { fromHandle: 'Sam', fromTool: 'human', body: 'Other chat' });
     assert.ok(!store.joinSnapshot(room.id).messages.some(m => m.kind === 'assignment'));
     const cards = await (await call('tasks', room.adminToken)).json();
     assert.equal(cards.tasks.length, 1);
     assert.equal(cards.tasks[0].queued, false);
     assert.equal(cards.tasks[0].status, 'task_done');
+    assert.match(cards.tasks[0].updates[1].body, /^Drafts now survive a failed save/);
+    assert.equal(cards.tasks[0].updates[1].taskDetails.commit, 'ffffffffffff');
     assert.deepEqual(cards.tasks[0].updates.map((m: {kind:string}) => m.kind), ['task_working', 'task_done']);
     assert.doesNotMatch(JSON.stringify(cards), /(?:cadm|cjoin|cc)_[\w-]{12,}/);
     const goal = await client.callTool({ name: 'channel_assign', arguments: { to: spec.to, task: spec.task } });

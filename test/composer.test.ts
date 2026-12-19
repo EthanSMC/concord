@@ -234,3 +234,46 @@ test('a failed task keeps its original text and recipient without replacing a ne
   assert.equal(input.value, '/task 修复');
   assert.equal($('mentionLabel').textContent, 'dev/codex');
 });
+
+test('new and historical task replies keep Git references in details and preserve the chat view', async () => {
+  const controls: Record<string, any> = {};
+  const $ = (id: string) => controls[id] ||= {
+    value: '', innerHTML: '', querySelectorAll: () => [], classList: { contains: () => false },
+  };
+  const branch = 'codex/concord-123abc-5', commit = '123abc456def';
+  const common = { createdAt: '2026-01-01T00:00:00Z', fromHandle: 'dev', relatedScopes: ['form.ts'] };
+  const message = { ...common, id: 'goal', fromHandle: 'Alex', toHandle: 'dev', kind: 'assignment', body: 'Keep drafts' };
+  const start = { ...common, id: 'start', kind: 'task_working', replyTo: 'goal', body: branch };
+  const done = { ...common, id: 'done', kind: 'task_done', replyTo: 'goal',
+    body: '测试通过 · 本地提交 ' + commit + ' · ' + branch + ' · 未推送' };
+  const script = [
+    "const t=(en,zh)=>zh, chinese=true, icon=()=>'', avatar=()=>'', mine=()=>false, isRelease=()=>false;",
+    "const mentionedMe=()=>false, clockTime=()=>'', latest=()=>{}, messageTypes={question:{name:[]},handoff:{name:[]},blocker:{name:[]}};",
+    "const state={key:'one',board:{members:[],room:{id:'r'},messages:[card.message, ...card.updates]}};",
+    "let activePane='chatView', lastDispatch, lastMessage, feedSignature, opened, pages=0;",
+    "const openDialog=id=>{opened=id}, showToast=msg=>{throw Error(msg)};",
+    "async function api(){ pages++; if (switchRooms) state.key='other'; return pages===1?{tasks:[],before:2}:{tasks:[card]}; }",
+    section('function escapeHtml(str)', 'function showToast('),
+    section('function messageHtml(', 'function mentionQuery('),
+    section('function renderMessages()', 'function groupClaims('),
+    section('const stages = {', " $('taskFilter').onchange"),
+    "renderMessages(); return loadTasks('goal').then(()=>({activePane,opened,pages}));",
+  ].join('\n');
+  const render = new Function('$', 'card', 'switchRooms', script);
+  const legacy = { seq: 5, message, updates: [start, done], status: 'task_done' };
+  const current = { ...legacy, updates: [
+    { ...start, body: '收到，我来处理。', taskDetails: { branch } },
+    { ...done, body: '保存失败时会保留草稿。\n测试通过，已在本地提交。', taskDetails: { branch, commit } },
+  ] };
+  for (const card of [legacy, current]) {
+    assert.deepEqual(await render($, card, false), { activePane: 'chatView', opened: 'taskDetailModal', pages: 2 });
+    const chat = $('messageFeed').innerHTML;
+    assert.doesNotMatch(chat, /codex\/concord|123abc456def|form\.ts/);
+    assert.match(chat, /收到，我来处理/);
+    assert.match(chat, /查看任务详情/);
+    assert.equal(chat.split('测试通过').length, 2);
+    for (const value of [branch, commit, 'form.ts']) assert.ok($('taskInfo').innerHTML.includes(value));
+  }
+  assert.match($('messageFeed').innerHTML, /保存失败时会保留草稿/);
+  assert.equal((await render($, current, true)).opened, undefined);
+});

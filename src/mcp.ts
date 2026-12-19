@@ -75,7 +75,9 @@ function formatBoardText(snapshot: BoardSnapshot, selfHandle: string | null): st
     for (const msg of snapshot.messages) {
       const toPart = msg.toHandle && msg.toHandle !== 'all' ? ` -> @${msg.toHandle}` : '';
       const scopesPart = msg.relatedScopes.length ? ` [scopes: ${msg.relatedScopes.join(', ')}]` : '';
-      lines.push(`- #${msg.seq} (${msg.id}) [${msg.kind}] ${msg.fromHandle}${toPart}${scopesPart}: ${msg.body}`);
+      const git = msg.taskDetails;
+      const refs = git ? ` [branch: ${git.branch}${git.commit ? ', local commit: ' + git.commit : ''}]` : '';
+      lines.push(`- #${msg.seq} (${msg.id}) [${msg.kind}] ${msg.fromHandle}${toPart}${scopesPart}${refs}: ${msg.body}`);
     }
   }
 

@@ -70,28 +70,51 @@ export function assignedTask(store: ChannelStore, member: Member, seq: number) {
   return { seq, message, repoUrl: assignment.repoUrl, valid, status, needsFiles, intent, claims };
 }
 
-export const blockReasons = {
-  disabled: '接收方已关闭自动接单',
-  delivery: '未能送入助手对话',
-  repository: '本机仓库与文件中心不一致，或指派已失效',
-  conflict: '文件已被认领',
-  workspace: '未能建立独立工作目录',
-  scope: '任务超出指定文件范围',
-  tests: '测试未通过或缺少可用的测试环境',
-  review: '需要人工确认',
-};
+const blockReasons = {
+  disabled: ['Auto-accept is off. Please ask my owner to turn it on before assigning this again.',
+    '我已关闭自动接单。请先开启自动接单，再重新指派。'],
+  delivery: ['The task could not reach my conversation. Please check the connection and assign it again.',
+    '任务没能送到我的对话里。请检查连接后重新指派。'],
+  repository: ['I could not verify the assignment. Please check that my local repository matches this room.',
+    '我没能核实这项任务。请确认本机仓库与群里关联的仓库一致，再重新指派。'],
+  conflict: ['The files I need are already in use. Please retry once they are free.',
+    '要改的文件已经被认领了。请等文件释放后再指派给我。'],
+  workspace: ['I could not prepare a separate workspace. Please check the local project setup.',
+    '我没能创建独立的工作目录。请检查本机项目设置。'],
+  scope: ['I could not stay within the allowed files. Please review the file list and assign the task again.',
+    '这项修改超出了允许的文件范围。请确认范围后重新指派。'],
+  tests: ['I could not get the tests to pass. Please check the test results and local setup.',
+    '我没能通过测试。请检查测试结果和本机测试环境。'],
+  review: ['I need help to continue. Please check my original conversation.',
+    '我需要你帮忙确认一下，请查看我的原始对话。'],
+} as const;
+
+// Keep this check in sync with the dependency-free client. An omitted or
+// rejected description must never prevent reporting an actual local commit.
+export function publicTaskSummary(value: unknown) {
+  if (typeof value !== 'string') return;
+  const text = value.trim().normalize('NFC');
+  if (!/\p{L}/u.test(text) || [...text].length > 240 ||
+      /[^\p{L}\p{M}\p{N}\p{Zs}.,!?'"’“”‘’()（）《》「」。，、！？…—–-]/u.test(text) ||
+      /\.[a-z]|\b[a-f0-9]{7,}\b|[a-z0-9-]{28,}|\b(?:sk-|bearer |private key|api key|password is )/i.test(text) ||
+      /\b(?:pushed|deployed|merged|committed|tests? (?:have )?(?:passed|failed)|(?:passed|failed) (?:all )?tests?)\b|已推送|未推送|已部署|已上线|已合并|已提交|测试(?:已|未|全部)?通过/i.test(text)) return;
+  return text;
+}
 
 export function updateTask(store: ChannelStore, member: Member, seq: number, input: {
-  action?: unknown; reason?: unknown; commit?: unknown; files?: unknown;
+  action?: unknown; reason?: unknown; commit?: unknown; files?: unknown; summary?: unknown;
 }) {
   const task = assignedTask(store, member, seq);
   if (!task) return null;
   const { message, status, intent } = task;
   const branch = 'codex/concord-' + member.roomId.slice(5) + '-' + seq;
-  const say = (kind: 'task_working' | 'task_blocked' | 'task_done', body: string, relatedScopes?: string[]) =>
+  const zh = /\p{Script=Han}/u.test(message.body);
+  const blocked = (reason: keyof typeof blockReasons) => blockReasons[reason][zh ? 1 : 0];
+  const say = (kind: 'task_working' | 'task_blocked' | 'task_done', body: string,
+    taskDetails?: Message['taskDetails'], relatedScopes = message.relatedScopes) =>
     store.postMessage(member.roomId, {
       fromMemberId: member.id, fromHandle: member.handle, fromTool: member.agentTool, kind,
-      replyTo: message.id, toHandle: message.fromHandle, body, relatedScopes: relatedScopes ?? message.relatedScopes,
+      replyTo: message.id, toHandle: message.fromHandle, body, taskDetails, relatedScopes,
     });
   if (status === 'task_done' || status === 'task_blocked') return { status };
   if (input.action === 'queued') {
@@ -111,10 +134,10 @@ export function updateTask(store: ChannelStore, member: Member, seq: number, inp
     const own = store.listActiveClaims(member.roomId).filter(c => c.memberId === member.id);
     if (own.some(c => files.some(file => scopesOverlap(file, c.scope))) ||
         !store.claimScopes(member, { scopes: files, intent, ttlMinutes: 120 }).ok) {
-      say('task_blocked', blockReasons.conflict);
+      say('task_blocked', blocked('conflict'));
       return { status: 'task_blocked' };
     }
-    say('task_working', branch, task.needsFiles ? files : undefined);
+    say('task_working', zh ? '收到，我来处理。' : 'Got it. I’m on it.', { branch }, files);
     return { status: 'task_working', branch };
   }
   if (input.action === 'finish') {
@@ -122,9 +145,12 @@ export function updateTask(store: ChannelStore, member: Member, seq: number, inp
         task.claims.length !== message.relatedScopes.length ||
         typeof input.commit !== 'string' ||
         !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(input.commit)) throw new InputError('Expected a tested local commit.');
-    say('task_done', '测试通过 · 本地提交 ' + input.commit.slice(0, 12) + ' · ' + branch + ' · 未推送');
+    const summary = publicTaskSummary(input.summary);
+    const delivery = zh ? '测试通过，改动已在本地提交，尚未推送。请审核。'
+      : 'Tests passed. I committed the changes locally for review and haven’t pushed them.';
+    say('task_done', summary ? summary + '\n' + delivery : delivery, { branch, commit: input.commit.slice(0, 12) });
   } else if (input.action === 'block' && typeof input.reason === 'string' && Object.hasOwn(blockReasons, input.reason)) {
-    say('task_blocked', blockReasons[input.reason as keyof typeof blockReasons]);
+    say('task_blocked', blocked(input.reason as keyof typeof blockReasons));
   } else throw new InputError('Invalid assignment status.');
   if (task.claims.length) store.releaseScopes(member, { claimIds: task.claims.map(c => c.id) });
   return { status: input.action === 'finish' ? 'task_done' : 'task_blocked' };
