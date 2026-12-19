@@ -5,6 +5,7 @@ import { matchingUpdate } from './mention-receipts.js';
 import { readBrief, redactCredentials, type BriefQuery } from './brief.js';
 import { agentWork } from './agent-work.js';
 import { Proposals, type IssuePublisher } from './proposals.js';
+import { feedbackRole } from './assignments.js';
 import { Delegations } from './signing/registry.js';
 import { TaskIntake } from './task-intake.js';
 import { TaskPermissions } from './task-permissions.js';
@@ -115,6 +116,7 @@ export class ChannelStore {
   private readonly notified = new WeakMap<ChannelEvent, Set<string>>();
   private readonly presence = new EventEmitter().setMaxListeners(250);
   private readonly queued = new Map<string, Set<string>>();
+  private readonly deliveryMethods = new Map<string, Map<string, 'steered'|'queued'|'unconfirmed'>>();
 
   onQueued(roomId: string, listener: (messageId: string, memberId: string) => void) {
     const key = 'queued:' + roomId;
@@ -278,6 +280,17 @@ export class ChannelStore {
         ON events (room_id, seq);
       CREATE INDEX IF NOT EXISTS idx_agent_report ON events(room_id, actor_handle, seq DESC)
         WHERE type = 'checkin';
+      CREATE INDEX IF NOT EXISTS idx_mention_source ON events(room_id, json_extract(payload_json,'$.message.id'))
+        WHERE type='message';
+      CREATE INDEX IF NOT EXISTS idx_mention_reply ON messages(room_id,from_member_id,reply_to)
+        WHERE reply_to IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS mention_answers (
+        member_id TEXT NOT NULL REFERENCES members(id),
+        original_id TEXT NOT NULL REFERENCES messages(id),
+        reply_id TEXT NOT NULL REFERENCES messages(id),
+        request_hash TEXT NOT NULL,
+        PRIMARY KEY(member_id,original_id)
+      );
       CREATE INDEX IF NOT EXISTS idx_assignment_events ON events (room_id, seq)
         WHERE type = 'message' AND json_extract(payload_json, '$.assignment.recipient') IS NOT NULL;
 
@@ -644,6 +657,10 @@ export class ChannelStore {
       )
       .all(roomId) as Array<Record<string, unknown>>;
     return rows.map(this.mapMember);
+  }
+
+  isListening(member: string) {
+    return this.mentionWaits.has(member);
   }
 
   listPublicMembers(roomId: string): PublicMember[] {
@@ -1057,10 +1074,132 @@ export class ChannelStore {
     if (event?.seq !== eventSeq) return null;
     const message = this.addressedMessage(member, event);
     if (!message) return null;
-    const reply = this.db.prepare(
-      'SELECT id FROM messages WHERE room_id = ? AND from_member_id = ? AND reply_to = ? LIMIT 1'
-    ).get(member.roomId, member.id, message.id);
-    return { message, replyId: reply ? String(reply.id) : null };
+    return { message, replyId: this.mentionReply(member, message.id) };
+  }
+
+  private mentionReply(member: Member, id: string) {
+    const reply = this.db.prepare(`
+      SELECT reply_id AS id FROM mention_answers WHERE member_id=? AND original_id=?
+      UNION ALL SELECT id FROM messages WHERE room_id=? AND from_member_id=? AND reply_to=? LIMIT 1
+    `).get(member.id, id, member.roomId, member.id, id);
+    return reply ? String(reply.id) : null;
+  }
+
+  // Only original event metadata can prove a direct, secondary or @all address.
+  // Never infer coverage from a sender, a board sequence or text in a post.
+  private addressedOriginals(member: Member, ids: string[]) {
+    const rows = this.db.prepare(`
+      SELECT * FROM events WHERE room_id=? AND type='message'
+        AND json_extract(payload_json,'$.message.id') IN (SELECT value FROM json_each(?))
+    `).all(member.roomId, JSON.stringify(ids));
+    const originals = new Map<string, Message>();
+    for (const row of rows) {
+      const message = this.addressedMessage(member, this.mapEvent(row));
+      if (message && message.kind !== 'system') originals.set(message.id, message);
+    }
+    return originals;
+  }
+
+  boardMentions(member: Member, messages: Message[]) {
+    return [...this.addressedOriginals(member, messages.map(m => m.id)).keys()]
+      .filter(id => !this.mentionReply(member, id));
+  }
+
+  // Commit the answer and ALL associations together before waking a listener.
+  respond(member: Member, ids: unknown, body: unknown) {
+    if (!Array.isArray(ids) || !ids.length || ids.length > 50 ||
+        ids.some(id => typeof id !== 'string' || !/^msg_[a-f0-9]{12}$/.test(id)) ||
+        typeof body !== 'string' || !body.trim() || body.length > 8000) {
+      throw new InputError('Supply original message IDs and one public answer.');
+    }
+    const selected = [...new Set<string>(ids)];
+    const digest = crypto.createHash('sha256').update(JSON.stringify([selected, body.trim()])).digest('hex');
+    const pending: ChannelEvent[] = [];
+    let result;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (member.agentTool === 'human' || this.getMemberByToken(member.token)?.id !== member.id) {
+        throw new InputError('Active agent required.');
+      }
+      const originals = this.addressedOriginals(member, selected);
+      const first = originals.get(selected[0]);
+      if (!first || originals.size !== selected.length || (selected.length > 1 && !first.fromMemberId) ||
+          [...originals.values()].some(m => m.fromMemberId !== first.fromMemberId)) {
+        throw new InputError('Select only your own mentions from one sender in this room.');
+      }
+      const prior = this.db.prepare('SELECT reply_id FROM mention_answers WHERE member_id=? AND original_id=? AND request_hash=?')
+        .get(member.id, first.id, digest);
+      if (prior) {
+        result = { id: String(prior.reply_id), duplicate: true };
+      } else {
+        if (selected.some(id => this.mentionReply(member, id))) throw new InputError('Already answered. Refresh the board.');
+        const answer = this.postMessage(member.roomId, {
+          fromMemberId: member.id, fromHandle: member.handle, fromTool: member.agentTool,
+          toHandle: first.fromMemberId ? first.fromHandle : null, body, replyTo: first.id,
+          answeredMentionIds: selected,
+        }, pending);
+        const link = this.db.prepare('INSERT INTO mention_answers(member_id,original_id,reply_id,request_hash) VALUES(?,?,?,?)');
+        for (const id of selected) link.run(member.id, id, answer.id, digest);
+        result = { id: answer.id, duplicate: false };
+      }
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+    for (const event of pending) this.events.emit(event);
+    return { ...result, answeredMentionIds: selected };
+  }
+
+  // An explicit answer may wake its original author for information only.
+  // It is never a new mention, even when its text includes an @ address.
+  private answerNotice(member:Member, event:ChannelEvent) {
+    if(event.type!=='message'||event.roomId!==member.roomId)return null;
+    const message=event.payload.message as Message|undefined;
+    if(!message?.replyTo || !message.fromMemberId || message.fromMemberId===member.id ||
+      !['update','question','blocker','handoff'].includes(message.kind))return null;
+    const source=this.db.prepare(`
+      SELECT 1 FROM messages m JOIN members s ON s.room_id=m.room_id
+      WHERE m.room_id=? AND m.id=? AND m.from_member_id=? AND m.reply_to IS NULL
+        AND m.kind NOT IN ('system','assignment') AND s.id=? AND s.handle=? AND s.agent_tool=?
+        AND s.agent_tool!='human' AND s.revoked_at IS NULL
+    `).get(member.roomId,message.replyTo,member.id,message.fromMemberId,message.fromHandle,message.fromTool);
+    return source ? message : null;
+  }
+
+  dialogNotice(member:Member, seq:number) {
+    const [ev]=this.listEventsSince(member.roomId,seq-1,1);
+    const answer=ev?.seq===seq && this.answerNotice(member,ev);
+    return answer ? {message:answer,readOnly:true,replyId:null} : this.mentionDelivery(member,seq);
+  }
+
+  reportDelivery(member:Member,seq:number,method:unknown) {
+    if(!['steered','queued','unconfirmed'].includes(String(method))||typeof method!=='string')
+      throw new InputError('Unknown delivery method.');
+    const item=this.dialogNotice(member,seq);
+    if(!item)return null;
+    const key=item.message.id;
+    const seen=this.deliveryMethods.get(key)??new Map();
+    const previous=seen.get(member.id);
+    if(!previous || previous==='unconfirmed')seen.set(member.id,method);
+    this.deliveryMethods.set(key,seen);
+    if(this.deliveryMethods.size>1000)this.deliveryMethods.delete(this.deliveryMethods.keys().next().value!);
+    if(seen.get(member.id)==='queued'&&!item.replyId)this.markQueued(member,key);
+    return {method:seen.get(member.id)};
+  }
+
+  deliveryReceipt(member:Member,id:string) {
+    const source=this.db.prepare('SELECT from_member_id FROM messages WHERE id=? AND room_id=?')
+      .get(id,member.roomId);
+    if(source?.from_member_id!==member.id || this.getMemberByToken(member.token)?.id!==member.id)return null;
+    const methods=this.deliveryMethods.get(id)??new Map();
+    const ids=new Set<string>([...methods.keys(),...this.queued.get(id)??[]]);
+    return {messageId:id,untrusted:true,transient:true,recipients:[...ids].flatMap(target=>{
+      const peer=this.getMemberById(target);
+      if(!peer||peer.revokedAt||peer.roomId!==member.roomId)return [];
+      return [{memberId:target,handle:peer.handle,method:methods.get(target)??'queued',
+        replied:!!this.mentionReply(peer,id)}];
+    })};
   }
 
   // This hint is local to the recipient's notification flow. It never alters
@@ -1122,6 +1261,7 @@ export class ChannelStore {
       kind?: MessageKind;
       body: string;
       replyTo?: string | null;
+      answeredMentionIds?: string[];
       relatedScopes?: string[];
       assignment?: { recipient: string; repoUrl: string | null; byAdmin?: true; protocol?: 'receipt-v1' | 'signing-v1'; deliveryKey?: string };
     },
@@ -1202,6 +1342,7 @@ export class ChannelStore {
       toHandle,
       `[${kind}] ${input.fromHandle}${targetLabel}: ${snippet}`,
       { message: msg, mentions: [...mentions], ...(mentionAllMemberIds && { mentionAllMemberIds }),
+        ...(input.answeredMentionIds && { answeredMentionIds: input.answeredMentionIds }),
         ...(input.assignment && { assignment: input.assignment }) }, pending
     );
 
@@ -1236,7 +1377,7 @@ export class ChannelStore {
       };
       const updates = progress.all(roomId, message.id, assignment.recipient).map(r => this.mapMessage(r));
       const rule=this.permissions.row(Number(row.seq));
-      return { seq: Number(row.seq), message, updates, status: updates.at(-1)?.kind ?? 'pending',
+      return { seq: Number(row.seq), recipientId: assignment.recipient, message, updates, status: updates.at(-1)?.kind ?? 'pending',
         ...(rule && {permission:this.permissions.state(rule),unresolved:this.permissions.unresolved(rule.seq)}),
         queued: !updates.length && this.queued.has(message.id) };
     });
@@ -1444,7 +1585,9 @@ export class ChannelStore {
       includeTextAssignments?: boolean;
       includeReceipts?: boolean;
       includeTaskPermissions?: boolean;
+      syncIntake?: boolean;
       includeOwnResponses?: boolean;
+      includeDialogReplies?: boolean;
       signal?: AbortSignal;
     }
   ): Promise<{ events: ChannelEvent[]; latestSeq: number; timedOut: boolean;
@@ -1467,6 +1610,8 @@ export class ChannelStore {
       if (ev.seq <= sinceSeq) return false;
       if (notice?.seq === ev.seq) return true;
       if (mentionsOnly) {
+        if (options.syncIntake && ev.type === 'room_updated' && ev.payload.memberId === member.id &&
+            typeof ev.payload.acceptsTasks === 'boolean') return true;
         if (options.includeTaskPermissions && ev.type==='room_updated' && ev.payload.recipient===member.id &&
             Number.isSafeInteger(ev.payload.authorizedTask)) return true;
         // A listener can retract one of its own pending notifications as
@@ -1488,7 +1633,8 @@ export class ChannelStore {
           const message = ev.payload.message as Message;
           return !!options.includeTextAssignments || message.relatedScopes.length > 0;
         }
-        return this.addressedMessage(member, ev) !== null;
+        return this.addressedMessage(member, ev) !== null ||
+          (!!options.includeDialogReplies && !!this.answerNotice(member,ev));
       }
       if (ev.type === 'message') {
         const message = ev.payload.message as Message | undefined;
@@ -1583,6 +1729,16 @@ export class ChannelStore {
       const live = this.getMemberByToken(member.token);
       return !!live && live.id === member.id && live.roomId === member.roomId && live.agentTool !== 'human';
     });
+  }
+
+  feedbackHistory(member: Member, seq: number) {
+    return feedbackRole(this,member,seq) ? this.proposals.history(seq) : [];
+  }
+
+  taskFeedback(member:Member, seq:number, input:unknown, publish?:IssuePublisher) {
+    const role=feedbackRole(this,member,seq);
+    if (!role) throw new InputError('Task participant required.');
+    return this.proposals.report(member,seq,role,input,publish,()=>feedbackRole(this,member,seq)===role);
   }
 
   agentOverview(roomId: string, agent?: string, snapshot?: BoardSnapshot) {

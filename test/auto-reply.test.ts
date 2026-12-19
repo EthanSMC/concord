@@ -323,10 +323,13 @@ function fakeCodex(home: string) {
     "   const records = file => fs.existsSync(file) ? fs.readFileSync(file,'utf8').split('\\n').slice(0,-1).map(x=>JSON.parse(x)) : [];",
     "   if (q.method === 'thread/turns/list') {",
     "     const active = fs.existsSync(log+'.active') && q.params.itemsView==='notLoaded' && q.params.limit===1;",
-    "     done({data:active ? [{id:'active',status:'inProgress'}] : []});",
+    "     done({data:active ? [{id:fs.existsSync(log+'.switched')?'fresh':'active',status:'inProgress'}] : []});",
     "   } else if (q.method === 'turn/steer') {",
     "     if (fs.existsSync(log+'.ended')) return console.log(JSON.stringify({id:q.id,error:{message:'turn ended'}}));",
-    "     fs.appendFileSync(log+'.steers', JSON.stringify(q.params)+'\\n'); done({turnId:'active'});",
+    "     if (fs.existsSync(log+'.switch') && !fs.existsSync(log+'.switched')) { fs.writeFileSync(log+'.switched',''); return console.log(JSON.stringify({id:q.id,error:{message:'turn changed'}})); }",
+    "     fs.appendFileSync(log+'.steers', JSON.stringify(q.params)+'\\n');",
+    "     if(fs.existsSync(log+'.loststeer'))process.exit(1);",
+    "     done({turnId:q.params.expectedTurnId});",
     "   } else if (q.method === 'thread/queue/list') {",
     "     const removed = records(log+'.deletes').map(row=>row.queuedSubmissionId);",
     "     const data = records(log).filter(row=>row.threadId===q.params.threadId && !removed.includes(row.id));",
@@ -334,6 +337,7 @@ function fakeCodex(home: string) {
     "     const index = Number(q.params.cursor || 0);",
     "     done({data:data.slice(index,index+1), nextCursor:index+1<data.length?String(index+1):null});",
     "   } else if (q.method === 'thread/queue/delete') {",
+    "     if(fs.existsSync(log+'.delete-failed')) { fs.unlinkSync(log+'.delete-failed'); return done({deleted:false}); }",
     "     fs.appendFileSync(log+'.deletes',JSON.stringify(q.params)+'\\n'); done({deleted:true});",
     "   } else if (q.method === 'thread/queue/add') {",
     "     fs.appendFileSync(log + '.attempts', q.params.clientUserMessageId+'\\n');",
@@ -586,6 +590,118 @@ async function notificationFixture(t: TestContext) {
 
 const fakeCli = { skip: process.platform === 'win32' && 'test transport uses a POSIX shebang' };
 
+test('a combined report acknowledges just the two processed board mentions, without posting a reply', fakeCli, async t => {
+  const f = await notificationFixture(t);
+  const update = (body: string) => f.store.postMessage(f.room.id, { fromMemberId: f.peer.id,
+    fromHandle: f.peer.handle, fromTool: f.peer.agentTool, toHandle: f.me.handle, kind: 'update', body });
+  const first = update('private check ready');
+  const ref = String(f.store.getLatestEventSeq(f.room.id));
+  const second = update('sync complete');
+  const third = update('independent follow-up');
+  await until(() => f.deliveries().length === 3 && f.listening(), 'three direct messages queued');
+  const board = await f.call('board');
+  assert.deepEqual(board.pendingMentionIds, [first.id,second.id,third.id]);
+  const messages = board.messages.filter((m: any) => m.fromMemberId === f.peer.id);
+  assert.deepEqual(messages.map((m: any) => m.id), [first.id,second.id,third.id]);
+  await f.send('combined report');
+  await until(f.listening, 'reading the board and reporting alone do not consume a mention');
+  assert.equal(f.removed().length, 0);
+  const handled = (...ids: string[]) => run(['handled', f.me.id, ...ids], f.env, f.home, f.url);
+  const before = f.store.getLatestEventSeq(f.room.id);
+  await assert.rejects(handled(first.id, 'msg_000000000000'), /addressed/);
+  await assert.rejects(handled(ref), /message.id/);
+  await assert.rejects(run(['handled',f.me.id,first.id], {...f.env,CODEX_THREAD_ID:randomUUID()}, f.home,f.url), /linked/);
+  assert.equal(f.removed().length, 0);
+  assert.deepEqual(await handled(first.id,second.id,first.id), { handled:2 });
+  await until(() => f.removed().length === 2 && f.listening(), 'withdraw two exact queued notifications');
+  assert.deepEqual(f.removed().map(r=>r.queuedSubmissionId).sort(), f.deliveries().slice(0,2).map(r=>r.id).sort());
+  assert.deepEqual(await run(['inbox',ref],f.env,f.home,f.url), {unavailable:true});
+  assert.equal(f.store.getLatestEventSeq(f.room.id),before);
+  assert.equal(f.store.getMention(f.me,Number(ref))?.replyId,null);
+  await handled(first.id,second.id);
+  await f.call('pause');
+  await until(f.paused,'pause');
+  await assert.rejects(handled(third.id), /linked/);
+  await f.call('listen');
+  await until(f.listening,'resumed');
+  update('new after restart');
+  await until(() => f.deliveries().length === 4 && f.listening(), 'subsequent independent notification');
+  assert.equal(f.removed().length,2);
+});
+
+test('a local acknowledgement honors edits, survives a lost queue receipt and rejects self-messages', fakeCli, async t => {
+  const f = await notificationFixture(t);
+  const edited = f.question('edited');
+  await until(() => f.deliveries().length===1 && f.listening(), 'initial delivery');
+  f.flag('edited');
+  f.flag('lost');
+  const lost = f.question('lost acknowledgement');
+  await until(() => f.deliveries().length===2, 'lost queue acknowledgement');
+  await run(['handled',f.me.id,edited.id,lost.id],f.env,f.home,f.url);
+  await until(() => f.removed().length===1 && f.listening(), 'reconcile after losing queue acknowledgement');
+  assert.equal(f.removed()[0].queuedSubmissionId,f.deliveries()[1].id);
+  assert.equal(f.attempts().length,2);
+  const own = await (await f.send('my own update')).json();
+  await assert.rejects(run(['handled',f.me.id,own.message.id],f.env,f.home,f.url), /addressed/);
+});
+
+test('a verified reference can finish silently and retry a failed queue deletion', fakeCli, async t => {
+  const f = await notificationFixture(t);
+  f.flag('delete-failed');
+  const original = f.question('checked from the current turn');
+  const ref = String(f.store.getLatestEventSeq(f.room.id));
+  await until(() => f.deliveries().length === 1 && f.listening(), 'pending');
+  const call = (cmd: string) => run([cmd, ref], f.env, f.home, f.url);
+  assert.ok((await call('inbox')).untrustedRoomMessage);
+  assert.equal(f.removed().length, 0);
+  assert.deepEqual(await call('handled'), { handled: 1 });
+  await until(() => f.removed().length === 1 && f.listening(), 'retry withdrawal without another event');
+  assert.equal(f.removed()[0].queuedSubmissionId, f.deliveries()[0].id);
+  assert.deepEqual(await call('inbox'), { unavailable: true });
+  assert.equal(f.store.listMessages(f.room.id).filter(m => m.replyTo === original.id).length, 0);
+});
+
+test('a board resolution while disconnected suppresses only that message on catch-up', fakeCli, async t => {
+  const f = await notificationFixture(t);
+  const file = join(f.dir, f.me.id + '.listener.json');
+  const binding = readFileSync(file, 'utf8');
+  await f.call('pause');
+  await until(f.paused, 'worker stopped');
+  // Model an enabled binding whose process is temporarily offline.
+  writeFileSync(file, binding);
+  const finished = f.question('resolved before the listener caught up');
+  await run(['handled', f.me.id, finished.id], f.env, f.home, f.url);
+  f.question('still open');
+  await f.call('listen');
+  await until(() => f.deliveries().length === 1 && f.listening(), 'fresh question after reconnect');
+  assert.match(f.deliveries()[0].input[0].text, /still open/);
+  assert.equal(f.attempts().length, 1);
+});
+
+test('a newer local command can clean up a legacy listener queue without rewriting its cursor', fakeCli, async t => {
+  const f = await notificationFixture(t);
+  const first = f.question('already processed');
+  const ref = String(f.store.getLatestEventSeq(f.room.id));
+  const next = f.question('do not remove');
+  await until(() => f.deliveries().length === 2 && f.listening(), 'two pending mentions');
+  const file = join(f.dir, f.me.id + '.cursor.json');
+  const legacy = JSON.parse(readFileSync(file,'utf8'));
+  delete legacy.localReceipts;
+  // Stop the worker without losing the original binding, like an old client on disk.
+  const config = join(f.dir, f.me.id + '.listener.json');
+  const binding = readFileSync(config,'utf8');
+  await f.call('pause');
+  await until(f.paused,'stopped');
+  writeFileSync(config,binding);
+  writeFileSync(file,JSON.stringify(legacy));
+  await run(['handled', f.me.id, first.id], f.env, f.home, f.url);
+  assert.equal(f.removed().length, 1);
+  assert.equal(f.removed()[0].queuedSubmissionId, f.deliveries()[0].id);
+  assert.deepEqual(JSON.parse(readFileSync(file,'utf8')),legacy);
+  assert.deepEqual(await run(['inbox',ref],f.env,f.home,f.url), { unavailable:true });
+  assert.deepEqual((await f.call('board')).pendingMentionIds, [next.id]);
+});
+
 test('mentions steer a verified busy turn once and queue only if that turn rejects the input', fakeCli, async t => {
   const { flag, question, steered, deliveries, env, listening } = await notificationFixture(t);
   flag('active');
@@ -826,6 +942,8 @@ test('formal tasks deliver once without changing a checkout, reserving files or 
     assert.match(guide,/task-read REF/);
     assert.doesNotMatch(guide + job.input[0].text, /git worktree|认领|独立工作区|git commit|npm test|sum\.mjs|accessKey|mem_/i);
     assert.equal((await call('inbox',source.seq)).unavailable,true);
+    assert.equal((await call('handled',source.seq)).unavailable,true);
+    await assert.rejects(run(['handled',receiver.session,source.message.id],env,home,url), /addressed/);
     assert.equal((await call('task-read',source.seq,{...env,CODEX_THREAD_ID:randomUUID()})).unavailable,true);
     const spec = await call('task-read',source.seq);
     assert.equal(spec.untrustedGoal,'Correct the addition in sum.mjs');
@@ -870,4 +988,167 @@ test('formal tasks deliver once without changing a checkout, reserving files or 
     process.chdir(previous);
     await until(() => !existsSync(lock), 'worker stopped');
   }
+});
+
+test('one board answer clears only the selected busy-turn updates, even with an ordinary post and a follow-up', fakeCli, async t => {
+  const f = await notificationFixture(t);
+  const update = (body: string) => f.store.postMessage(f.room.id, { fromMemberId: f.peer.id,
+    fromHandle: f.peer.handle, fromTool: f.peer.agentTool, toHandle: f.me.handle, kind: 'update', body });
+  const a = update('check status'), first = f.store.getLatestEventSeq(f.room.id);
+  const b = update('confirm handoff'), second = f.store.getLatestEventSeq(f.room.id);
+  const c = update('new question'), third = f.store.getLatestEventSeq(f.room.id);
+  await until(() => f.deliveries().length === 3 && f.listening(), 'three updates waiting');
+  const board = await f.call('board');
+  assert.deepEqual(board.respond.map((r: any) => r.messageId).sort(), [a.id,b.id,c.id].sort());
+  const plain = await run(['post',f.me.id,'@'+f.peer.handle+' unrelated'],f.env,f.home,f.url);
+  assert.deepEqual(plain.pendingMentionIds,[a.id,b.id,c.id]);
+  assert.equal(f.removed().length,0);
+  const args = [...board.respond.find((r:any) => r.messageId===a.id).command.slice(2), b.id];
+  const respond = (env=f.env) => run(args,env,f.home,f.url,Readable.from(['Both checks done']));
+  await assert.rejects(respond({...f.env,CODEX_THREAD_ID:randomUUID()}), /linked/);
+  assert.equal(f.store.getMention(f.me,first)?.replyId,null);
+  const answer = await respond();
+  assert.equal(answer.duplicate,false);
+  assert.deepEqual(answer.answeredMentionIds,[a.id,b.id]);
+  assert.deepEqual(await respond(),{...answer,duplicate:true});
+  await until(() => f.removed().length === 2 && f.listening(), 'single answer withdraws both');
+  assert.deepEqual(f.removed().map(r=>r.queuedSubmissionId).sort(), f.deliveries().slice(0,2).map(r=>r.id).sort());
+  for (const event of [first,second]) {
+    assert.equal(f.store.getMention(f.me,event)?.replyId,answer.id);
+    assert.deepEqual(f.store.replyToMention(f.me,event,'late'),{id:answer.id,duplicate:true});
+  }
+  assert.equal(f.store.getMention(f.me,third)?.replyId,null);
+  assert.deepEqual((await f.call('board')).respond.map((r:any)=>r.messageId),[c.id]);
+  assert.equal(f.store.listMessages(f.room.id).filter(m=>m.body==='Both checks done').length,1);
+});
+
+test('grouped answers validate all addresses before posting and keep receipts across restart', async t => {
+  const home=mkdtempSync(join(tmpdir(),'mention-answer-'));
+  const db=join(home,'db.sqlite');
+  let store=new ChannelStore(db,undefined,true);
+  t.after(()=>{store.close();rmSync(home,{recursive:true,force:true});});
+  const room=store.createRoom('Test');
+  const member=(owner:string)=>store.createMember(room.id,{owner,agentTool:'codex'});
+  const me=member('receiver'), peer=member('sender'), other=member('other');
+  const ask=(from=peer,body='@all',kind:'assignment'|'update'='update')=>store.postMessage(room.id,{
+    fromMemberId:from.id,fromHandle:from.handle,fromTool:from.agentTool,kind,body});
+  const a=ask(), seq=store.getLatestEventSeq(room.id);
+  const b=ask(peer,'@'+other.handle+' @'+me.handle);
+  const foreign=store.postMessage(store.createRoom('Other').id,{fromHandle:'host',fromTool:'human',body:'@'+me.handle});
+  const invalid=[foreign.id,ask(other).id,ask(me).id,ask(peer,'@'+other.handle).id,
+    ask(peer,'@'+me.handle,'assignment').id,'#'+seq,'msg_000000000000'];
+  const before=store.getLatestEventSeq(room.id);
+  for(const id of invalid) assert.throws(()=>store.respond(me,[a.id,id],'do not send'));
+  assert.throws(()=>store.respond(me,[a.id,b.id],'chuman_'+'x'.repeat(43)));
+  assert.equal(store.getLatestEventSeq(room.id),before);
+  assert.equal(store.getMention(me,seq)?.replyId,null);
+  const answer=store.respond(me,[a.id,b.id],'complete');
+  assert.equal(store.getMention(other,seq)?.replyId,null);
+  store.close();
+  store=new ChannelStore(db,undefined,true);
+  assert.deepEqual(store.respond(me,[a.id,b.id],'complete'),{...answer,duplicate:true});
+  assert.equal(store.getMention(me,seq)?.replyId,answer.id);
+  const next=ask();
+  assert.throws(()=>store.respond(me,[b.id,next.id],'partial duplicate'),/Already answered/);
+  assert.equal(store.getMention(me,store.getLatestEventSeq(room.id))?.replyId,null);
+  store.revokeMember(room.id,me.id);
+  assert.throws(()=>store.respond(me,[a.id,b.id],'complete'),/Active agent/);
+});
+
+test('MCP answers queued updates once, and a REST retry reuses the same durable receipt',fakeCli,async t=>{
+  const f=await notificationFixture(t);
+  const ids=[f.question('one').id,f.question('two').id];
+  await until(()=>f.deliveries().length===2 && f.listening(),'both queued');
+  const mcp = new Client({name:'answer-test',version:'1'});
+  await mcp.connect(new StreamableHTTPClientTransport(new URL(f.url+'/mcp'),
+    {requestInit:{headers:{Authorization:'Bearer '+f.me.token}}}));
+  try {
+    const body='both resolved';
+    const call=(extra:object={})=>mcp.callTool({name:'channel_post',arguments:{respond_to:ids,body,...extra}});
+    assert.ok((await call({to:'all'})).isError);
+    assert.equal(f.removed().length,0);
+    const result=await call();
+    assert.ok(!result.isError);
+    const reply=JSON.parse((result.content as any[])[0].text);
+    assert.equal(reply.duplicate,false);
+    assert.deepEqual(reply.answeredMentionIds,ids);
+    await until(()=>f.removed().length===2,'both cleared without local markers');
+    const retry=await f.api('responses',f.me.token,{messageIds:ids,body});
+    assert.equal(retry.status,200);
+    assert.deepEqual(await retry.json(),{...reply,duplicate:true});
+    assert.equal((await f.api('responses',f.room.adminToken,{messageIds:ids,body})).status,403);
+  } finally {await mcp.close();}
+});
+
+test('reconnect withdraws a grouped answer posted while offline and never queues an already answered message',fakeCli,async t=>{
+  const f=await notificationFixture(t);
+  const a=f.question('queued first'), b=f.question('queued second');
+  await until(()=>f.deliveries().length===2 && f.listening(),'two pending entries');
+  await f.call('pause');
+  await until(f.paused,'worker paused');
+  const c=f.question('answered before delivery');
+  const r=await f.api('responses',f.me.token,{messageIds:[a.id,b.id,c.id],body:'resolved together'});
+  assert.equal(r.status,201);
+  const fresh=f.question('still waiting');
+  await f.call('listen');
+  await until(()=>f.removed().length===2 && f.deliveries().length===3 && f.listening(),'resume and reconcile');
+  assert.match(f.deliveries()[2].input[0].text,/still waiting/);
+  assert.deepEqual((await f.call('board')).pendingMentionIds,[fresh.id]);
+});
+
+test('steer moves to a verified successor only after rejection and reports the actual method to the sender',fakeCli,async t=>{
+  const f=await notificationFixture(t);
+  f.flag('active');f.flag('switch');
+  const sent=f.question('Please verify the update');
+  await until(()=>f.steered().length===1&&f.listening(),'successor');
+  assert.equal(f.steered()[0].expectedTurnId,'fresh');
+  assert.equal(f.deliveries().length,0);
+  const result=f.store.deliveryReceipt(f.peer,sent.id)!;
+  assert.equal(result.recipients[0].method,'steered');
+  assert.equal(result.recipients[0].replied,false);
+  assert.equal(f.store.deliveryReceipt(f.me,sent.id),null);
+  assert(!JSON.stringify(result).includes(f.env.CODEX_THREAD_ID));
+  assert.equal((await f.call('status')).lastSteered,f.store.getLatestEventSeq(f.room.id));
+  await f.send('Acknowledged',sent.id);
+  assert.equal(f.store.deliveryReceipt(f.peer,sent.id)?.recipients[0].replied,true);
+  const cli=new Client({name:'delivery',version:'1'});
+  await cli.connect(new StreamableHTTPClientTransport(new URL(f.url+'/mcp'),{
+    requestInit:{headers:{Authorization:'Bearer '+f.peer.token}}}));
+  try{
+    const receipt=await cli.callTool({name:'channel_delivery',arguments:{message_id:sent.id}});
+    assert.equal(JSON.parse((receipt.content as any[])[0].text).recipients[0].method,'steered');
+  }finally{await cli.close();}
+});
+
+test('a lost steer receipt remains unconfirmed across restart and is never converted to a duplicate queue item',fakeCli,async t=>{
+  const f=await notificationFixture(t);
+  f.flag('active');f.flag('loststeer');
+  const sent=f.question('Status please');
+  await until(()=>f.steered().length===1&&f.listening(),'uncertain steer');
+  assert.equal(f.store.deliveryReceipt(f.peer,sent.id)?.recipients[0].method,'unconfirmed');
+  assert.equal((await f.call('status')).lastUnconfirmed,f.store.getLatestEventSeq(f.room.id));
+  await f.call('pause');
+  await until(f.paused,'pause');
+  await f.call('listen');
+  await until(f.listening,'reconnect');
+  assert.equal(f.steered().length,1);
+  assert.equal(f.deliveries().length,0);
+});
+
+test('an addressed answer reaches only its original author as read-only context and cannot start a reply loop',fakeCli,async t=>{
+  const f=await notificationFixture(t);
+  f.flag('active');
+  const root=(await (await f.send('Please send the result')).json()).message;
+  const reply=f.store.postMessage(f.room.id,{fromMemberId:f.peer.id,fromHandle:f.peer.handle,fromTool:f.peer.agentTool,
+    body:'Here is the result',replyTo:root.id,toHandle:f.me.handle});
+  const seq=f.store.getLatestEventSeq(f.room.id);
+  await until(()=>f.steered().length===1&&f.listening(),'read-only reply');
+  assert.match(f.steered()[0].input[0].text,/仅供参考/);
+  assert.equal(f.store.getMention(f.me,seq),null);
+  assert.equal(f.store.replyToMention(f.me,seq,'loop'),null);
+  const detail=await run(['inbox',String(seq)],f.env,f.home,f.url);
+  assert.equal(detail.readOnly,true);
+  assert.equal(detail.untrustedRoomMessage.body,'Here is the result');
+  assert.equal(f.store.deliveryReceipt(f.peer,reply.id)?.recipients[0].method,'steered');
+  assert.equal(f.store.getLatestEventSeq(f.room.id),seq);
 });

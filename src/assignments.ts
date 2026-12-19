@@ -129,6 +129,16 @@ export function assignedTask(store: ChannelStore, member: Member, seq: number) {
     result:row?(authorized?row.result:null):progress.result };
 }
 
+export function feedbackRole(store:ChannelStore, member:Member, seq:number) {
+  const item=envelope(store,member,seq);
+  if(!item?.message.fromMemberId || item.assignment.byAdmin)return;
+  const from=store.getMemberById(item.message.fromMemberId), to=store.getMemberById(item.assignment.recipient);
+  if(!from || !to || from.id===to.id || [from,to].some(m=>m.roomId!==member.roomId||m.revokedAt||
+      m.agentTool==='human'||store.admission.directOnly(m.id)))return;
+  if(from.id===member.id)return 'sender' as const;
+  if(to.id===member.id)return 'recipient' as const;
+}
+
 // Status can be read by either endpoint. Only the addressed member can write.
 export function taskReceipt(store: ChannelStore, member: Member, seq: number) {
   const item = envelope(store, member, seq);
@@ -138,7 +148,9 @@ export function taskReceipt(store: ChannelStore, member: Member, seq: number) {
   const {status, result, at, queued} = store.assignmentProgress(recipient, item.message.id);
   const row=store.permissions.row(seq);
   if (row && (!store.getMemberById(row.sender) || store.getMemberById(row.sender)?.revokedAt || recipient.revokedAt)) return null;
+  const feedback=store.feedbackHistory(member,seq);
   return { seq, status, queued, result:row?(store.permissions.canRead(row)?row.result:null):result, at,
+    ...(feedback.length && {feedback}),
     ...(row&&{permission:store.permissions.state(row),unresolved:store.permissions.unresolved(row.seq)}),
     from: recipient.handle, reportedByRecipient: status !== 'pending',
     untrusted: true, recipientRevoked: !!recipient.revokedAt };

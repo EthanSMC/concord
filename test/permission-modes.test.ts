@@ -280,6 +280,15 @@ test('private CLI controls support all modes; neither another chat nor a text me
     assert(all.items.some((item: any) => item.body === 'Verified test identity'));
     const secret = JSON.parse(readFileSync(first.sessionFile, 'utf8')).taskControl.secret;
     assert(!JSON.stringify(all).includes(secret));
+    const open = await cli(['task-mode', id, 'full_access', '--except']);
+    assert.deepEqual(open.excluded, []);
+    const anotherRequest = await post('Room-wide test', 'room-open');
+    assert.equal(anotherRequest.receipt.permission, 'allowed');
+    assert.equal((await act(anotherRequest.seq, 'accept')).status, 'task_accepted');
+    const deny = await cli(['task-mode', id, 'full_access', '--except', from]);
+    assert.deepEqual(deny.excluded, [from]);
+    await assert.rejects(post('Blocked test', 'blocked-after-mode'));
+    assert.equal(taskReceipt(store, store.getMemberById(from)!, anotherRequest.seq)?.permission, 'stopped');
     assert.equal((await cli(['task-mode', id, 'chat_only'])).tasksEnabled, false);
   } finally {
     await server.stop();
@@ -327,4 +336,59 @@ test('MCP checks and cancels respect the exact task actor, including a lost subm
     for (const c of clients) await c.close();
     await server.stop();
   }
+});
+
+test('room-wide Full Access lets new full members assign, blocks listed identities and never widens an old policy', t => {
+  const { store, mini, mbp, watcher, device, room, send, create } = setup(t);
+  const visitor = store.createMember(room.id, { owner: 'person', agentTool: 'human' });
+  const outside = store.createMember(store.createRoom('Other').id, { owner: 'peer', agentTool: 'codex' });
+  device.mode('full_access', [mbp]);
+  const later = create('later');
+  assert.throws(() => send('new', 'Review', later), /sender_not_trusted/);
+  assert.equal(store.intake.status(mini).excluded, undefined);
+  assert.throws(() => device.except([outside]), /invalid_trusted_senders/);
+  assert.throws(() => device.except([visitor]), /invalid_trusted_senders/);
+  assert.throws(() => device.except([mini]), /invalid_trusted_senders/);
+  assert.throws(() => device.except([mbp, mbp]), /invalid_trusted_senders/);
+  const open = device.except([watcher]);
+  assert.deepEqual(open.excluded, [watcher.id]);
+  assert.deepEqual(open.trusted, []);
+  assert.throws(() => send('blocked', 'Review', watcher), /sender_not_trusted/);
+  const current = send('new', 'Review', later);
+  assert.equal(current.receipt?.permission, 'allowed');
+  const future = create('future');
+  const task = send('future', 'New request', future);
+  assert.equal(task.receipt?.permission, 'allowed');
+  updateTask(store, mini, task.seq, { action: 'accept' });
+  device.except([future]);
+  assert.throws(() => store.permissions.check(mini, task.seq, 'begin', 'test'));
+  assert.throws(() => send('blocked-future', 'New request', future), /sender_not_trusted/);
+  const status = store.intake.policy(room.id, mini.id);
+  assert(!store.intake.permits(room.id, mini.id, visitor.id, status));
+  assert(!store.intake.permits(room.id, mini.id, outside.id, status));
+  assert(!store.intake.permits(room.id, mini.id, mini.id, status));
+  device.except();
+  assert.equal(taskReceipt(store, future, task.seq)?.permission, 'stopped');
+  assert.equal(send('newer', 'New request', future).receipt?.permission, 'allowed');
+  device.mode('chat_only');
+  assert.equal(store.intake.status(mini).excluded, undefined);
+  assert.throws(() => send('closed'), /not_accepting_tasks/);
+});
+
+test('a blocked sender cannot route work through an eligible peer', t => {
+  const { store, room, mbp, mini, watcher, device } = setup(t);
+  const middle = controller(store, mbp);
+  middle.except();
+  device.except([watcher]);
+  const original = assignTask(store, watcher, { to: mbp.handle, task: 'Run tests', requestId: 'first' });
+  updateTask(store, mbp, original.seq, { action: 'start' });
+  const forward = () =>
+    assignTask(store, mbp, { to: mini.handle, task: 'Run tests', requestId: 'second', forwardOf: original.seq });
+  assert.throws(forward, /sender_not_trusted/);
+  device.except();
+  const child = forward();
+  assert.equal(child.receipt?.permission, 'allowed');
+  assert(store.intake.allowed(room.id, mini.id, child.seq));
+  device.except([watcher]);
+  assert.throws(() => store.permissions.check(mini, child.seq, 'check'));
 });

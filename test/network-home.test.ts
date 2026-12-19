@@ -5,8 +5,8 @@ import { ChannelStore } from '../src/store.js';
 import { createChannelServer } from '../src/server.js';
 
 const source = readFileSync(new URL('../src/ui/network-home.js', import.meta.url), 'utf8');
-const { networkModel, networkFrame, networkPositions } = new Function(
-  source + '\nreturn {networkModel,networkFrame,networkPositions};'
+const { networkModel, networkColumns, focusedHandoff } = new Function(
+  source + '\nreturn {networkModel,networkColumns,focusedHandoff};'
 )();
 
 function graph(size: number, dense = false, isolated = false) {
@@ -71,57 +71,60 @@ test('a central position is based on distinct partners, never name, duplicate tr
   assert.equal(result.blocked.length, 1);
   assert.equal(result.order.length, 5);
   assert.equal(new Set(result.order.map((x: any) => x.name)).size, 5);
-  assert.equal(networkFrame(result, 0).edges.length, 5);
+  assert.equal(result.tasks.size, data.tasks.length + 2);
   assert.equal(networkModel(graph(4, false, true)).center, null);
   assert.equal(networkModel(graph(2)).center, null);
 });
 
-test('all pages preserve distinct card positions, including one leftover peer and small phones', () => {
+test('the combined view keeps every session and each public handoff reachable for dense and isolated rooms', () => {
   for (const n of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 25]) {
     for (const kind of ['star', 'dense', 'isolated']) {
-      const model = networkModel(graph(n, kind === 'dense', kind === 'isolated'));
-      const pages = networkFrame(model, 0).pages;
-      const visited = new Set<string>();
-      for (let page = 0; page < pages; page++) {
-        const frame = networkFrame(model, page);
-        assert(frame.nodes.length <= 5);
-        assert.equal(frame.page, page);
-        frame.nodes.forEach((a: any) => visited.add(a.id));
-        for (const [w, h, cw, ch] of [
-          [270, 468, 110, 63],
-          [352, 468, 111, 63],
-          [429, 468, 119, 63],
-          [560, 420, 135, 74],
-          [785, 500, 157, 74],
-        ]) {
-          const { positions } = networkPositions(frame, w, h, cw, ch);
-          const boxes: number[][] = [...positions.values()];
-          assert.equal(boxes.length, frame.nodes.length);
-          for (const [i, [x, y]] of boxes.entries()) {
-            assert(x >= cw / 2 && x <= w - cw / 2 && y >= ch / 2 && y <= h - ch / 2);
-            for (const [x2, y2] of boxes.slice(i + 1)) {
-              assert(
-                Math.abs(x - x2) >= cw + 2 || Math.abs(y - y2) >= ch + 4,
-                kind + ' ' + n + ' ' + w + ' page ' + page
-              );
-            }
-          }
-        }
+      const example = graph(n, kind === 'dense', kind === 'isolated');
+      const view = networkModel(example);
+      const { left, right, rooms } = networkColumns(view);
+      assert.equal(rooms.length, 1);
+      const ids = [...left, ...right].map(a => a.id);
+      assert.equal(ids.length, n);
+      assert.equal(new Set(ids).size, n);
+      for (const a of view.order) {
+        const focus = focusedHandoff(view, a.id);
+        if (a.tasks.length) assert([focus.from.agentId, focus.to.agentId].includes(a.id));
+        else assert.equal(focus, null);
       }
-      assert.equal(visited.size, n);
-      // All entries remain reachable from the list and the handoff log,
-      // including cross-page endpoints and a diagonal of the perimeter.
-      for (const a of model.order) {
-        const focused = networkFrame(model, 0, null, a.id);
-        assert(focused.nodes.includes(a));
-      }
-      for (const j of model.tasks.values()) {
-        const chosen = networkFrame(model, 0, j);
-        assert(
-          chosen.edges.some((e: any) => e.job.ref === j.ref),
-          kind + ' ' + n + ' #' + j.ref
-        );
+      for (const job of example.tasks) {
+        const found = view.tasks.get(job.ref);
+        assert(ids.includes(found.from.agentId) && ids.includes(found.to.agentId));
+        assert(view.agents.get(found.from.agentId).tasks.includes(found));
+        assert(view.agents.get(found.to.agentId).tasks.includes(found));
       }
     }
   }
+});
+
+test('only my sessions have owner controls, and member IDs and live routes must match the same authorized room', () => {
+  const own = graph(1);
+  const peers = [
+    { memberId: 'b', handle: 'peer/codex', roomId: 'r', tool: 'codex' },
+    { memberId: 'c', handle: 'peer/codex', roomId: 'r2', tool: 'codex' },
+  ];
+  const model = networkModel({
+    ...own,
+    rooms: [...own.rooms, { id: 'r2', name: 'Test' }],
+    peers,
+    traffic: {
+      items: [
+        { seq: 5, from: 'm0', to: ['b', 'c'], roomId: 'r', kind: 'message' },
+        { seq: 4, from: 'b', to: ['c'], roomId: 'r2' },
+      ],
+    },
+  });
+  assert.equal(model.traffic.length, 1);
+  assert.equal(model.traffic[0].to.length, 1);
+  assert.equal(model.agents.get(model.traffic[0].from).mine, true);
+  assert.equal(model.agents.get(model.traffic[0].to[0]).mine, false);
+  const { left, right } = networkColumns(model);
+  assert.equal(left.length, 1);
+  assert.equal(right.length, 2);
+  assert.notEqual(right[0].id, right[1].id);
+  assert.equal(model.watermark, 5);
 });

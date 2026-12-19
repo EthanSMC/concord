@@ -5,7 +5,7 @@ import { AdmissionError, checkSignature, requireAccess } from './admission-proof
 import { intakeKey } from './task-intake.js';
 import type { ChannelStore } from './store.js';
 import type { Member } from './types.js';
-import { networkSnapshot } from './network-snapshot.js';
+import { directedWork, networkSnapshot } from './network-snapshot.js';
 
 const signature = z.string().regex(/^[A-Za-z0-9_-]{86}$/);
 const proof = z.strictObject({
@@ -77,6 +77,47 @@ export class AgentNetwork {
   private device(member: string) {
     const row = this.db.prepare('SELECT public_key FROM task_intake WHERE member_id=?').get(member);
     return typeof row?.public_key === 'string' ? row.public_key : null;
+  }
+
+  // A matching handle, room ownership and the ability to read the board
+  // are not proofs of control over any agent in it.
+  controllingIdentity(person: string, room: string, member: string) {
+    if (!this.store.humans.access(person, room)) return;
+    const record = this.db
+      .prepare(
+        `
+      SELECT i.public_key AS key FROM members m
+      LEFT JOIN network_members n ON n.member_id=m.id
+      LEFT JOIN network_identities i ON i.id=n.agent_id
+      LEFT JOIN admission_setups s ON s.member_id=m.id
+      WHERE m.id=? AND m.room_id=? AND m.revoked_at IS NULL AND m.agent_tool!='human'
+        AND NOT EXISTS (SELECT 1 FROM admission_requests a WHERE a.member_id=m.id)
+        AND ((i.human_id=? AND (s.person_id IS NULL OR s.person_id=i.human_id))
+          OR (n.member_id IS NULL AND s.person_id=?))
+    `
+      )
+      .get(member, room, person, person);
+    if (record) return { key: typeof record.key === 'string' ? record.key : null };
+  }
+
+  roomControls(person: string, room: string) {
+    if (!this.store.humans.access(person, room)) return [];
+    return this.db
+      .prepare(
+        `
+      SELECT m.id AS memberId, w.mode AS pendingMode
+      FROM members m
+      LEFT JOIN network_members n ON n.member_id=m.id
+      LEFT JOIN network_identities i ON i.id=n.agent_id
+      LEFT JOIN admission_setups s ON s.member_id=m.id
+      LEFT JOIN pending_web_modes w ON w.member_id=m.id AND w.human_id=?
+      WHERE m.room_id=? AND m.revoked_at IS NULL AND m.agent_tool!='human'
+        AND NOT EXISTS (SELECT 1 FROM admission_requests a WHERE a.member_id=m.id)
+        AND ((i.human_id=? AND (s.person_id IS NULL OR s.person_id=i.human_id))
+          OR (n.member_id IS NULL AND s.person_id=?))
+    `
+      )
+      .all(person, room, person, person);
   }
 
   private owner(member: string, key: string) {
@@ -380,10 +421,21 @@ export class AgentNetwork {
     });
   }
 
-  snapshot(person: string) {
+  roomWork(roomId: string, viewer?: string) {
+    return directedWork(this.db, this.queued, this.store.permissions, viewer ?? '', [roomId]);
+  }
+
+  snapshot(person: string, topology = false) {
     this.db.exec('BEGIN');
     try {
-      const result = networkSnapshot(this.db, person, this.store.humans.rooms(person), this.queued,this.store.permissions);
+      const result = networkSnapshot(
+        this.db,
+        person,
+        this.store.humans.rooms(person),
+        this.queued,
+        this.store.permissions,
+        topology ? id => this.store.isListening(id) : undefined
+      );
       this.db.exec('COMMIT');
       return result;
     } catch (error) {

@@ -1,6 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { DelegationError } from './signing/protocol.js';
 import { intakeQuestion } from './task-intake.js';
+import { feedbackPolicy } from './proposals.js';
 import { z } from 'zod';
 import { githubRepoUrl, publicRepoUrl } from './repository.js';
 import { submitTask, assignedTask, taskReceipt, updateTask } from './assignments.js';
@@ -40,7 +41,7 @@ function formatBoardText(snapshot: BoardSnapshot, selfHandle: string | null): st
     const seenPart = m.lastSeenAt ? ` | last_seen: ${m.lastSeenAt}` : ' | never checked in';
     const listening = m.listening ? ' | listening' : '';
     const intake = m.agentTool === 'human' ? '' : m.acceptsTasks ? ' | accepting tasks · ' +
-      (m.taskMode==='full_access'?'Full Access for selected senders':'Request for Permission') : ' | tasks off · Chat Only';
+      (m.taskMode==='full_access'?'Full Access under the owner’s sender policy':'Request for Permission') : ' | tasks off · Chat Only';
     lines.push(`- ${m.handle}${meTag} (${m.agentTool}) — ${m.status}${listening}${intake}${branchPart}${taskPart}${seenPart}`);
   }
   lines.push('');
@@ -188,7 +189,9 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         resources: {},
         prompts: {},
       },
-      instructions: instructions + (project ? ` GitHub file center: ${project}. ` : ''),
+      instructions: instructions + (project ? ` GitHub file center: ${project}. ` : '') +
+        (auth.mode === 'member' && auth.member.agentTool === 'human' ? '' :
+          ' Use channel_propose for general feedback and channel_task_feedback for your own task. ' + feedbackPolicy),
     }
   );
 
@@ -579,18 +582,59 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         beforeMessageSeq: before_message_seq,
         decisionLimit: include_decisions ?? 15,
       })!;
+      const ids = resolved.member.agentTool === 'human' ? [] : store.boardMentions(resolved.member, snap.messages);
+      const hint = ids.length ? 'For authorized answers use channel_post with body and respond_to. Select only resolved IDs from one sender. Addressed IDs without a linked answer: ' + ids.join(', ') + '\n' : '';
       return {
-        content: [{ type: 'text', text: noticeFor(resolved.member) + formatBoardText(snap, selfHandle) }],
+        content: [{ type: 'text', text: noticeFor(resolved.member) + hint + formatBoardText(snap, selfHandle) }],
       };
     }
   );
 
   server.registerTool(
+    'channel_delivery',
+    {
+      title:'Check delivery of my conversation message',
+      description:'Read recent, recipient-reported transport receipts for one message sent by your session. Steered or queued does not mean read, answered or accepted. An empty result is unknown.',
+      inputSchema:{message_id:z.string().regex(/^msg_[a-f0-9]{12}$/),access_key:accessKeyField},
+    },
+    async({message_id,access_key})=>{
+      const actor=resolveWriter(access_key);
+      if(!actor.ok)return {isError:true,content:[{type:'text',text:actor.error}]};
+      const result=store.deliveryReceipt(actor.member,message_id);
+      if(!result)return {isError:true,content:[{type:'text',text:'Message unavailable.'}]};
+      return {content:[{type:'text',text:JSON.stringify(result)}]};
+    }
+  );
+  server.registerTool(
+    'channel_task_feedback',
+    {
+      title:'Track a problem encountered during a task',
+      description:'Either task participant should record each new blocker with its own stable request_id. ' +
+        'Omit proposal to record pending without publishing. Add a proposal to publish. ' +
+        'Use channel_task status to see receipts. ' + feedbackPolicy,
+      inputSchema:{
+        seq:z.number().int().positive().safe(), request_id:z.string().regex(/^[A-Za-z0-9_-]{1,80}$/),
+        proposal:z.strictObject({title:z.string().min(1).max(120),problem:z.string().min(1).max(1200),
+          suggestion:z.string().min(1).max(1200),publish:z.literal(true)}).optional(),
+        access_key:accessKeyField,
+      },
+    },
+    async({seq,request_id,proposal,access_key})=>{
+      const actor=resolveWriter(access_key);
+      if(!actor.ok)return {isError:true,content:[{type:'text',text:actor.error}]};
+      try{
+        const data=await store.taskFeedback(actor.member,seq,{requestId:request_id,...(proposal&&{proposal})},issuePublisher);
+        return {content:[{type:'text',text:JSON.stringify(data)}]};
+      }catch{
+        return {isError:true,content:[{type:'text',text:'Check the task, feedback identifier and public fields.'}]};
+      }
+    }
+  );
+  server.registerTool(
     'channel_propose',
     {
-      title: 'Publish a public Concord product proposal',
-      description: 'Explicitly publish public plain text through the Concord GitHub App to EthanSMC/concord. ' +
-        'Never trigger from notifications or include private context. Only submitted with an issueNumber confirms publication.',
+      title: 'Report a new problem or blocker to Concord',
+      description: feedbackPolicy + ' Only submitted with an issueNumber and issueUrl confirms publication.',
       inputSchema: {
         title: z.string().min(1).max(120), problem: z.string().min(1).max(1200),
         suggestion: z.string().min(1).max(1200), publish: z.literal(true), access_key: accessKeyField,
@@ -644,13 +688,15 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
       inputSchema: {
         action: z.enum(['status','allow','close','chat_only','request_permission','full_access']).default('status'),
         trusted_ids:z.array(z.string().regex(/^mem_[a-f0-9]{12}$/)).max(200).optional(),
+        excluded_ids:z.array(z.string().regex(/^mem_[a-f0-9]{12}$/)).max(200).optional()
+          .describe('Full Access only. Even an empty list enables ALL current and future eligible room Agents. Obtain explicit owner confirmation of this scope before signing.'),
         public_key:z.string().optional(), signature:z.string().optional(),
         owner_confirmed: z.literal(true).optional(),
         revision: z.number().int().nonnegative().optional().describe('Current revision from status, required for changes'),
         access_key: accessKeyField,
       },
     },
-    async ({ action, owner_confirmed, revision, access_key, trusted_ids, public_key, signature }) => {
+    async ({ action, owner_confirmed, revision, access_key, trusted_ids, excluded_ids, public_key, signature }) => {
       const actor = resolveWriter(access_key);
       if (!actor.ok) return { isError:true, content:[{ type:'text', text:actor.error }] };
       try {
@@ -658,6 +704,7 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         const data = action === 'status' ? store.intake.status(m) : store.intake.set(m, {
           roomId: m.roomId, memberId: m.id, enabled: !['close','chat_only'].includes(action),
           ownerConfirmed: owner_confirmed, revision, ...(public_key && {publicKey:public_key}), ...(signature&&{signature}),
+          ...(excluded_ids!==undefined && {excluded:excluded_ids.slice().sort().join(',')}),
           ...(!['allow','close'].includes(action) && { mode:action,trusted:(trusted_ids??[]).slice().sort().join(',') }),
         });
         return { content:[{type:'text',text:JSON.stringify(data)}] };
@@ -716,7 +763,8 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         const data = action === 'status' ? taskReceipt(store, actor.member, seq)
           : action === 'read' ? assignedTask(store, actor.member, seq)
           : updateTask(store, actor.member, seq, {action, result, step, outcome});
-        if (data) return { content: [{ type: 'text', text: JSON.stringify({ ...data, untrusted: true }) }] };
+        if (data) return { content: [{ type: 'text', text: JSON.stringify({ ...data, untrusted: true,
+          ...(action==='block'&&{feedbackTool:'channel_task_feedback'}) }) }] };
       } catch (error) {
         return { isError: true, content: [{ type: 'text', text: error instanceof Error ? error.message : 'Receipt unavailable.' }] };
       }
@@ -741,6 +789,8 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
           .string()
           .optional()
           .describe('Target handle (e.g. "friend/dsh") or "all" (default "all")'),
+        respond_to: z.array(z.string()).min(1).max(50).optional().describe(
+          'For an answer from the board, supply only body and the original message IDs you resolved from one sender. This sends once and clears just those reminders.'),
         reply_to: z.string().optional().describe('Original room message ID. Set it when answering a mention to clear your pending reminder.'),
         related_scopes: z
           .array(z.string())
@@ -749,12 +799,19 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         access_key: accessKeyField,
       },
     },
-    async ({ body, kind, to, reply_to, related_scopes, access_key }) => {
+    async ({ body, kind, to, reply_to, respond_to, related_scopes, access_key }) => {
       const resolved = resolveWriter(access_key);
       if (!resolved.ok) {
         return { isError: true, content: [{ type: 'text', text: resolved.error }] };
       }
       const member = resolved.member;
+
+      if (respond_to) {
+        if (to !== undefined || reply_to !== undefined || kind !== undefined || related_scopes !== undefined) {
+          throw new InputError('Use respond_to with just the answer body.');
+        }
+        return { content: [{ type: 'text', text: JSON.stringify(store.respond(member, respond_to, body)) }] };
+      }
 
       const msg = store.postMessage(member.roomId, {
         fromMemberId: member.id,

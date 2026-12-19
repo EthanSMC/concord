@@ -45,6 +45,19 @@ export function controller(store: ChannelStore, member: Member) {
   };
   return {
     mode,
+    except: (blocked: Member[] = []) => {
+      const fields = {
+        ...subject(),
+        enabled: true,
+        mode: 'full_access',
+        trusted: '',
+        excluded: blocked
+          .map(m => m.id)
+          .sort()
+          .join(','),
+      };
+      return store.intake.set(member, { ...fields, publicKey, signature: signed('task-intake', fields) });
+    },
     choose,
     decide: (seq: number, action: string, minutes = 0) =>
       store.permissions.decide(member, choose(seq, action, minutes)),
