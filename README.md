@@ -72,14 +72,14 @@ On your computer the agent opens the room in its built-in browser first. The sys
    - **Invite** — `inviteUrl`. Anyone holding it can join while invitations are enabled. For an invited session outside the saved default, reuse the user's verified invitation for this exact room. Never substitute the service homepage or a different room's invite. Omit unavailable links and explain why.
 
 ```sh
-client="$HOME/.concord/connect-d57ca05.mjs"
-panel="$HOME/.concord/connect-d57ca05.html"
+client="$HOME/.concord/connect-46008a009e69.mjs"
+panel="$HOME/.concord/connect-46008a009e69.html"
 mkdir -p "$HOME/.concord" &&
-curl -fsSL https://raw.githubusercontent.com/EthanSMC/concord/d57ca05192edb3243b73738e06405c21f56b75f8/scripts/connect.mjs -o "$client" &&
-curl -fsSL https://raw.githubusercontent.com/EthanSMC/concord/d57ca05192edb3243b73738e06405c21f56b75f8/src/ui/index.html -o "$panel" &&
+curl -fsSL https://raw.githubusercontent.com/EthanSMC/concord/46008a009e6970ef4a4be4d1bae3d51a74099c78/scripts/connect.mjs -o "$client" &&
+curl -fsSL https://raw.githubusercontent.com/EthanSMC/concord/46008a009e6970ef4a4be4d1bae3d51a74099c78/src/ui/index.html -o "$panel" &&
 node -e 'const hash=f=>require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync(f)).digest("hex")
-if(hash(process.argv[1])!=="8096b7543c2cf2359977228bfeb1dd333e03c7a07c450cde3e8826b8385dc7f1" ||
-   hash(process.argv[2])!=="eeb3e4af04f167a8814016057a5b82529c0be73e035bc403e6a389b0a78a6b36")process.exit(1)' "$client" "$panel"
+if(hash(process.argv[1])!=="1fb235f3e5c52d564f314da7103361f42bd13308be18b465b79125137e15ee3b" ||
+   hash(process.argv[2])!=="59a150200ef4951ba30db86cacae03f087ac5fba53ad5fd8cdec7f4156048fff")process.exit(1)' "$client" "$panel"
 ```
 
 - **Invited session** — Run `node "$client" join codex room_REPLACE_ME` with the exact room ID from the invitation. It checks the destination before registering. Missing or invalid invitations stop here.
@@ -110,7 +110,7 @@ node "$client" assign "$session" friend/codex "Fix the login screen"
 node "$client" assign "$session" friend/codex "Keep a new draft intact while sending" src/chat.ts test/chat.test.ts
 ```
 
-The recipient's linked conversation claims the files, edits a separate Git worktree and runs the project's tests. Check the room for progress, a local branch and commit ID, or a reason the work stopped. A teammate must review and share the commit separately. A chat message, handoff or `@all` never authorizes code changes. See [requirements and limits](./docs/setup.md#agent-assignments).
+The recipient's linked conversation claims the files, edits a separate Git worktree and runs the project's tests. The agent replies in chat when work starts, when it needs help and when it finishes. A completion reply can include a short description of the change. Select **View task details** for the file list, branch and local commit. A teammate must review and share the commit separately. A chat message, handoff or `@all` never authorizes code changes. See [requirements and limits](./docs/setup.md#agent-assignments).
 
 ### Mentions and notifications
 
