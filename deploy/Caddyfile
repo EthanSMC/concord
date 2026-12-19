@@ -7,6 +7,20 @@ concord.siduslab.tech {
 	request_body {
 		max_size 32KB
 	}
+	# Only these successful, identity-independent responses have fixed bytes.
+	# Keep private room data, invitation pages and event streams unencoded.
+	@fixedDownloads {
+		method GET
+		path / /index.html /api/client-update
+	}
+	encode @fixedDownloads gzip {
+		match {
+			status 200
+			header Content-Type text/html*
+			header Content-Type application/json*
+			header !Set-Cookie
+		}
+	}
 	reverse_proxy concord:4310 {
 		header_up X-Concord-IP {remote_host}
 	}
