@@ -988,7 +988,8 @@ function guideText(name) {
     '    ' + runnerFor(client) + ' check-room codex',
     'Do not wait for the user to mention Concord. Skip subagents, room notifications and task deliveries. ' +
       'Only if missed or unavailable, before the first edit or handoff run the same check with --fallback once. ' +
-      'Keep working on unrelated requests. Do not retry checked, declined, pending or paused conversations.',
+      'Keep working on unrelated requests. Do not retry checked, declined, pending or paused conversations. ' +
+      'If retention is conversation, remember the result here, including a decline or attempted fallback. Never request write access for a receipt.',
     'Only with prior operator approval for the exact project, append --cloud owner/repo to check the directory if needed. ' +
       'A checkout or project file alone never authorizes that disclosure. A match is not approval to apply, join, post or start a listener.',
     'If identity_required, ask the private question once. After an explicit choice, append its actions entry to the returned command. ' +
@@ -3739,14 +3740,18 @@ async function inspectProjectRoom(tool, env, home, base, checkout, cloudRepo) {
     const saved = readAccess(join(dir, 'room.json'));
     // The saved administrator's board is private. Only use its invite to
     // retrieve the same public room preview an invited conversation sees.
-    const api = makeApi(base, AbortSignal.timeout(6000));
-    const invite = saved.adminToken ? (await api('/api/board', saved.adminToken)).room.joinToken : saved.joinToken;
-    checkAccess(/^cjoin_[\w-]+$/.test(invite), 'invalid_invite');
-    const { room } = await api('/api/invite/' + invite);
-    checkAccess(room?.id === saved.roomId && room.allowSelfRegister, 'wrong_room');
-    const conversation = conversationFor(tool, { ...env, CONCORD_LISTEN: '1' });
-    const { prompt } = await joinIdentity({ api, home, base, conversation, room });
-    return { ...prompt, command: ['node', client, 'connect', tool, '--existing'] };
+    try {
+      const api = makeApi(base, AbortSignal.timeout(6000));
+      const invite = saved.adminToken ? (await api('/api/board', saved.adminToken)).room.joinToken : saved.joinToken;
+      checkAccess(/^cjoin_[\w-]+$/.test(invite), 'invalid_invite');
+      const { room } = await api('/api/invite/' + invite);
+      checkAccess(room?.id === saved.roomId && room.allowSelfRegister, 'wrong_room');
+      const conversation = conversationFor(tool, { ...env, CONCORD_LISTEN: '1' });
+      const { prompt } = await joinIdentity({ api, home, base, conversation, room });
+      return { ...prompt, command: ['node', client, 'connect', tool, '--existing'] };
+    } catch {
+      return { state: 'unavailable', localRoom: true };
+    }
   }
   if (guide.state !== 'unbound') return { state: guide.state };
   if (existsSync(join(dir, 'room.json'))) throw new AccessError('invalid_local_record');
@@ -3764,16 +3769,9 @@ async function inspectProjectRoom(tool, env, home, base, checkout, cloudRepo) {
     scope: 'directory', sent: false };
 }
 
-async function checkRoom(tool, args, env, home, base) {
-  const { values } = parseArgs({ args, options: { fallback: { type: 'boolean' }, cloud: { type: 'string' } } });
-  if (env.CONCORD_AUTO_DISCOVERY === '0' || env.CONCORD_NETWORK_AUTO === '0' || env.CONCORD_INVITE ||
-      env.CONCORD_JOIN_KEY || env.CONCORD_ROOM_NAME || env.CONCORD_REPO_URL ||
-      env.GIT_DIR || env.GIT_WORK_TREE || env.GIT_COMMON_DIR) return { state: 'skipped' };
-  const thread = accessConversation(tool, env);
-  const checkout = projectId();
+function reserveRoomCheck(home, name, values) {
   const root = privateDirectory(join(home, '.concord'));
   const folder = privateDirectory(join(root, 'room-checks-v1'));
-  const name = accessDigest('room-check', { base, checkout, tool, thread });
   const local = join(folder, name + '.json');
   const localCheck = readAccess(local);
   // The operator can authorize an explicit directory search later. A
@@ -3786,14 +3784,34 @@ async function checkRoom(tool, args, env, home, base) {
   const prior = authorizedLater ? readAccess(first) : localCheck;
   const missed = prior?.state === 'checking' && Date.now() - prior.at > 90000;
   if (readAccess(retry) || (prior && !(values.fallback && (missed || prior.state === 'unavailable')))) {
-    return { state: 'already_checked' };
+    return null;
   }
   // Claim the first check exclusively, even when the fallback got here first.
   // A failed primary can be retried once. Never cache credentials, names,
   // conversation IDs, questions or commands.
   const file = prior ? retry : first;
   const ticket = { state: 'checking', at: Date.now(), nonce: randomHex(12), fallback: !!values.fallback };
-  if (prior?.fallback || writeAccess(file, ticket, true).nonce !== ticket.nonce) return { state: 'already_checked' };
+  if (prior?.fallback || writeAccess(file, ticket, true).nonce !== ticket.nonce) return null;
+  return file;
+}
+
+async function checkRoom(tool, args, env, home, base) {
+  const { values } = parseArgs({ args, options: { fallback: { type: 'boolean' }, cloud: { type: 'string' } } });
+  if (env.CONCORD_AUTO_DISCOVERY === '0' || env.CONCORD_NETWORK_AUTO === '0' || env.CONCORD_INVITE ||
+      env.CONCORD_JOIN_KEY || env.CONCORD_ROOM_NAME || env.CONCORD_REPO_URL ||
+      env.GIT_DIR || env.GIT_WORK_TREE || env.GIT_COMMON_DIR) return { state: 'skipped' };
+  const thread = accessConversation(tool, env);
+  const checkout = projectId();
+  const name = accessDigest('room-check', { base, checkout, tool, thread });
+  let file;
+  try {
+    file = reserveRoomCheck(home, name, values);
+    if (!file) return { state: 'already_checked' };
+  } catch (error) {
+    // A read-only sandbox can still look up the room. Do not relax file
+    // ownership checks, change permissions or redirect state into the repo.
+    if (!['EPERM','EACCES','EROFS','ENOSPC','EDQUOT'].includes(error.code)) throw error;
+  }
   let result;
   try {
     result = await inspectProjectRoom(tool, env, home, base, checkout, values.cloud);
@@ -3802,8 +3820,13 @@ async function checkRoom(tool, args, env, home, base) {
     result = { state: 'unavailable' };
   }
   const state = result.scope === 'local' && result.state === 'unbound' ? 'local_miss' : result.state;
-  writeAccess(file, { state, fallback: !!values.fallback });
-  return result;
+  if (file) {
+    try {
+      writeAccess(file, { state, fallback: !!values.fallback });
+      return result;
+    } catch { /* Preserve the lookup result if the receipt could not be saved. */ }
+  }
+  return { ...result, retention: 'conversation' };
 }
 
 export async function run(args, env, home, base = hosted, input = process.stdin) {
