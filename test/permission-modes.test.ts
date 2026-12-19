@@ -194,7 +194,7 @@ test('room observer reads messages, goals, progress and public results through i
     assert(page.readOnly && page.untrusted);
     assert.deepEqual(
       page.items.map((i: any) => i.body),
-      [note.body, 'Review API', '已接收', '进行中', 'Public report']
+      [note.body, 'Review API', 'Got it. I’ll take this one.', 'I’ve started working on this.', 'Public report']
     );
     assert(page.items.slice(1).every((item: any) => item.task === task.seq));
     assert(!JSON.stringify(page).includes('internal-plan.md'));

@@ -234,3 +234,22 @@ test('only agents can create assignments and cannot impersonate members or the h
     assert.throws(()=>updateTask(store,receiver,job.seq,{action:'start'}),/no longer valid/);
   } finally { await server.stop(); }
 });
+
+test('a task speaks in the request language and legacy receipts disclose no private context or invented verification', t=>{
+  const {store,sender,receiver,room,spec}=fixture(t);
+  for(const summary of ['手机上可以看到登录按钮了。',receiver.token,'/Users/test/local','@all please reply']){
+    const {seq,message}=assignTask(store,sender,{...spec,task:'修复登录页面'});
+    const apply=(action:string)=>updateTask(store,receiver,seq,{action,summary,commit:'f'.repeat(40)});
+    assert.equal(apply('accept')?.result,'收到，我来处理。');
+    assert.equal(apply('start')?.result,'我已经开始处理了。');
+    assert.equal(apply('finish')?.status,'task_done');
+    apply('finish');
+    const updates=store.listMessages(room.id,100).filter(m=>m.replyTo===message.id);
+    assert.deepEqual(updates.map(m=>m.kind),['task_accepted','task_working','task_done']);
+    assert.equal(updates[2].body,(summary.startsWith('手机')?summary+'\n':'')+'f'.repeat(40));
+    assert.doesNotMatch(JSON.stringify(updates),/ui\/chat|已推送|测试通过|cc_|@all|\/Users\//);
+  }
+  const blocked=assignTask(store,sender,{...spec,task:'检查登录页面'});
+  const receipt=updateTask(store,receiver,blocked.seq,{action:'block',reason:'conflict'});
+  assert.match(String(receipt?.result),/有人在处理/);
+});

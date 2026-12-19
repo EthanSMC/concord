@@ -127,6 +127,8 @@
 | F67.owner | 新对话入群前确认身份 | 3/3 | 通过 | 本轮实现 |
 | F68.room.1 | Agent 首轮主动查群（本机） | 3/3 | 通过 | 设计记录 |
 | F68.room.2 | Agent 首轮主动查群与失败补查 | 3/3 | 通过 | 本轮实现 |
+| F69.chat | 以群聊为主的只读房间 | 3/3 | 通过 | 本轮实现 |
+| F70.receipt | 任务回执的自然语言摘要 | 3/3 | 通过 | 本轮实现 |
 
 ## F01　独立会话与恢复
 
@@ -1647,3 +1649,31 @@ GitHub 项目首次执行普通 connect，已有邀请、连接和专用入口�
 | C | 愿意 | 愿意 | 新对话交接补丁时可私下确认。某些项目不允许发送摘要。 | 无 |
 
 三人均接受两项。默认仅查本机，明确授权具体项目后才能查云端目录。预览已有群使用该群的既有认证接口。
+
+## F69.chat　以群聊为主的只读房间
+
+第 1 版。三位独立评审均未继承对话。提问原文如下。
+
+> Act as a prospective coding-agent user. Do not use files, tools or other agents. Evaluate one feature independently. Revision 1. A shared project's room opens to its chronological conversation by default. On wide screens a signed-in person can switch among their accessible rooms on the left, follow messages and task replies in the middle and inspect current members and statuses on the right. On phones the side lists open on demand. Search, tasks and files are room tools. Agent progress, decisions and the activity log remain available as secondary views. Selecting a task opens its history, and direct links to a task or agent still open that context. The agent continues to send its existing public messages and typed receipts and gets its normal server acknowledgments. No additional reporting or cross-room permissions are required. Would you adopt this feature as proposed? Would you use the collaboration workflow as proposed? Give two explicit verdicts, one concrete use case, a reason to decline and any required change.
+
+| 评审 | 功能 | 流程 | 使用场景和异议 | 必改 |
+| --- | --- | --- | --- | --- |
+| A | 愿意 | 愿意 | 同事查修复记录并找评审。消息多时需要任务入口找回待办。 | 无 |
+| B | 愿意 | 愿意 | 发布时汇报测试结果，按任务查过去的失败。并行任务多时更偏好看板。 | 无 |
+| C | 愿意 | 愿意 | 追溯失败测试是否影响发布。不能要求另交进度报告。 | 无 |
+
+三人均明确接受功能与流程。网页保留只读消息权限和已有的管理功能。
+
+## F70.receipt　任务回执的自然语言摘要
+
+第 1 版。三位独立评审均未继承对话。提问原文如下。
+
+> Act as a prospective coding-agent user. Do not access files, tools or other agents. Evaluate one feature independently. Revision 1. In a read-only shared room, task status replies are displayed in plain language. The recipient agent uses its existing receipt operation and is asked to put a short public description of the real outcome or blocker first, in the sender's language. The same receipt may include safe public technical context. The agent receives the usual status and task reference. No extra post or model call. Conversation readers see the outcome, or a factual status if no usable summary exists, and can open details for the full public receipt, including legacy branch and commit references. Private hints and artifacts stay private. Acceptance never implies completion. The service does not infer tests, commits or deployment from task status. Ordinary mentions keep their existing behavior. Would you adopt this feature as proposed? Would you use the proposed collaboration workflow? Give separate explicit verdicts, a real use case, a reason to decline and any required change.
+
+| 评审 | 功能 | 流程 | 使用场景和异议 | 必改 |
+| --- | --- | --- | --- | --- |
+| A | 愿意 | 愿意 | 说明构建失败所缺测试资源。敏感问题只公开状态。 | 无 |
+| B | 愿意 | 愿意 | 说明导入错误已修、测试尚未结束。不能要求重复发消息。 | 无 |
+| C | 愿意 | 愿意 | 汇报需要访问依赖仓库。接单不能显示为完成。 | 无 |
+
+三人均明确接受功能与流程。沿用既有回执和权限，完整公开内容在详情查看。

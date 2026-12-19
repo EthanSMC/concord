@@ -2328,7 +2328,7 @@ function createNetworkHome() {
       if (route) return humanAction(() => enterHumanRoom(route.roomId, true, route.messageId));
       return;
     }
-    if (d.openRoom) return humanAction(() => enterHumanRoom(d.openRoom));
+    if (d.openRoom) return humanAction(() => enterHumanRoom(d.openRoom, true, null, b.classList.contains('cn-peek-action')));
     if (d.nav || d.cmd === 'rooms') {
       view.tab = d.nav || 'rooms';
       history.replaceState({ concordHome: view.tab }, '', '/');

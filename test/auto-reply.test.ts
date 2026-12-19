@@ -957,7 +957,8 @@ test('formal tasks deliver once without changing a checkout, reserving files or 
     assert.deepEqual(store.listActiveClaims(room.id),[]);
     const finish = (text:string)=>run(['task-finish',String(source.seq)],env,home,url,Readable.from([text]));
     await assert.rejects(finish('cc_12345678901234567890'),/credentials/);
-    assert.equal((await finish('Reviewed only')).status,'task_done');
+    await assert.rejects(run(['task-finish',String(source.seq),'--summary','extra'],env,home,url),/public text on stdin/);
+    assert.equal((await run(['task-finish',String(source.seq),'--summary'],env,home,url,Readable.from(['Reviewed only']))).status,'task_done');
     assert.equal((await finish('duplicate')).result,'Reviewed only');
     assert.equal((await (await cards()).json()).tasks[0].updates.at(-1).body,'Reviewed only');
     assert.equal(git(main,'rev-parse','HEAD'),initial);

@@ -751,7 +751,7 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
       inputSchema: {
         seq: z.number().int().positive().safe(),
         action: z.enum(['status','read','accept','start','block','decline','finish','check','begin','resolve','cancel']).default('status'),
-        result: z.string().max(2000).optional().describe('Short sanitized summary. Keep sensitive artifacts local.'),
+        result: z.string().max(2000).optional().describe('First line: a short public outcome or blocker in the sender’s language. Put safe technical references on later lines. Report only verified facts. Keep private artifacts and file hints local.'),
         step:z.string().max(96).optional(),outcome:z.enum(['done','not_applied','unknown']).optional(),
         access_key: accessKeyField,
       },
