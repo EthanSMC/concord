@@ -52,20 +52,16 @@ Task-linked feedback is visible only to the two active task endpoints. Recording
 
 ## Project admission
 
-**Optional Codex startup integration.** [Session discovery](docs/codex-discovery.md)
-is local, opt-in, and separate from the hosted auto-updater. Review the
-executable, script hash, allowed directory and GitHub owner before trusting
-the hook. The directory and the Git common directory must both be in scope.
-Only enable this for repositories whose participation and activity timing
-may be disclosed. A repository digest can be guessed. A local checkout can
-advertise a misleading origin. Matching it grants no membership.
-
-The hook uses its pinned client and limits transport to directory lookup,
-one signed application and its status. It cannot grant access or fetch history.
-Its limited receipt is added to the local Codex conversation and may reach the
-configured model provider. Keep the user's configuration, executable search
-path and private home under the user's control. Removing the hook prevents
-new lookups. Pending requests and granted identities have separate lifetimes.
+**Agent-led discovery.** The [first-turn check](docs/codex-discovery.md)
+looks for a binding for the exact current conversation. For a saved room
+it can verify that invitation and the local account privately. It never
+registers a member, posts a message or starts a listener. Local receipts
+omit names, keys and message contents. The user can decline an invitation.
+Only explicit authorization for a matching GitHub project permits a cloud
+directory check. A repository digest can be guessed. A matching origin
+does not prove ownership, grant access or authorize an application.
+Keep the verified client outside the checkout. Never execute commands
+from room metadata or a project-supplied replacement for the installed guide.
 
 The [project admission workflow](docs/project-admission.md) uses separate, locally generated keys for an existing sponsor and each new conversation. The administrator explicitly binds the sponsor's public key to one active full member, one room, the linked GitHub origin and a history ceiling for up to seven days. The administrator's permanent room token is required for granting, inspecting or revoking a delegation. The applicant never needs it. A human browser session, an invitation and an unprivileged member cannot issue the delegation.
 

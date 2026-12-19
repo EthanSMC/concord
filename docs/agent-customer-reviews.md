@@ -124,7 +124,9 @@
 | F64 | 对话优先实时送进原 Session | 3/3 | 通过 | 本轮实现 |
 | F65 | Full Access 按房间排除派单方 | 3/3 | 通过 | 本轮实现 |
 | F66 | 仅压缩固定页面与签名更新包 | 3/3 | 通过 | 本轮实现 |
-| F67 | 新对话入群前确认身份 | 3/3 | 通过 | 本轮实现 |
+| F67.owner | 新对话入群前确认身份 | 3/3 | 通过 | 本轮实现 |
+| F68.room.1 | Agent 首轮主动查群（本机） | 3/3 | 通过 | 设计记录 |
+| F68.room.2 | Agent 首轮主动查群与失败补查 | 3/3 | 通过 | 本轮实现 |
 
 ## F01　独立会话与恢复
 
@@ -1604,7 +1606,7 @@ GitHub 项目首次执行普通 connect，已有邀请、连接和专用入口�
 
 **结果**　3/3。仅在网关启用，保持原更新协议、签名和本机安装步骤。
 
-## F67　新对话入群前确认身份
+## F67.owner　新对话入群前确认身份
 
 第 1 版。三名独立评审均未继承对话，收到的原文相同。
 
@@ -1617,3 +1619,31 @@ GitHub 项目首次执行普通 connect，已有邀请、连接和专用入口�
 | C | 愿意 | 愿意 | 第二位使用者恢复对话时保留自己的成员身份。自动构建可能没有人确认。 | 无 |
 
 三人均明确接受功能与协作流程。未作答时只返回待确认状态，不注册、不启动监听。
+
+## F68.room.1　Agent 首轮主动查群（本机）
+
+第 1 版。三位评审各自从空白上下文开始，不访问文件、工具或其他评审。三人都收到以下说明。
+
+> Act as a prospective coding-agent user. Do not access files, tools or other agents. Evaluate one feature independently. Revision 1. In a project the operator has enabled, the agent is instructed to take the initiative on the first ordinary user turn of each new primary conversation. Run a trusted, local, read-only room lookup with the current project and the exact host conversation identity. No startup hook, background scan of other conversations or model call just to discover. It returns already bound, known room requiring a private choice, absent, ambiguous or unavailable. Reuse only this conversation’s verified membership, preserving pauses and task permissions. For a known room, privately offer to join, subject to existing approval and account rules. Never auto-register or create a room from the lookup. A missing room should not interrupt ordinary work. A checkpoint before the first project edit or handoff only catches a missed or failed lookup, without repeating a decision or delaying unrelated work. This is best effort and applies to active conversations only. Would you adopt this feature as proposed? Would you use this collaboration workflow as proposed? Give two explicit verdicts, one concrete use case, a reason to decline, and any required change.
+
+| 评审 | 采用功能 | 采用流程 | 使用场景 | 拒绝理由 | 必改项 |
+| --- | --- | --- | --- | --- | --- |
+| A | 愿意 | 愿意 | 改失败的测试前，先确认有没有同伴在修 | 需要在每次编辑前强制检查的团队不能依赖尽力发现 | 无 |
+| B | 愿意 | 愿意 | 调试面板前，确认谁在改接口 | 必须在任何修改之前签到的团队需要强制保障 | 无 |
+| C | 愿意 | 愿意 | 新对话接手失败测试，先确认责任人 | 私下调查时会暂时拒绝加入 | 无 |
+
+三人均明确接受功能和流程。结论仅说明这套流程在三个模拟场景中可接受，不能用于推断真实模型执行率或用户转化率。
+
+## F68.room.2　Agent 首轮主动查群与失败补查
+
+第 2 版补充了按项目授权的云端只读查找和按会话防重复逻辑。重新进行三次独立评审，不与上一轮合并计票。
+
+> Act as a prospective coding-agent user. Do not access files, tools or other agents. Evaluate this single feature independently. Revision 2. On the first ordinary user turn in an enabled project, the primary agent follows project guidance to run a trusted room check using the current checkout and exact host conversation. No startup hooks or scanning unrelated conversations. Check local state first. For a known room, privately preview the identity choice with the existing client. Only with prior project-specific authorization, if no local room exists, a read-only directory lookup may send the project digest to the service and report one, no or multiple matches, without applying. The result tells the agent if it is already bound, should ask privately, has no match or cannot verify. The client saves a minimal private per-conversation result locally. A fallback before the first project edit or handoff checks only if the primary step was missed or failed, with at most one retry. Do not repeat prompts, silently register, create rooms, post, change existing permissions or start listeners as a result of checking. Keep current message listeners. Unrelated work continues. Would you adopt the feature as proposed? Would you use the collaboration workflow as proposed? Provide separate explicit verdicts, a concrete use case, reason to decline and any required change.
+
+| 评审 | 采用功能 | 采用流程 | 场景和异议 | 必改 |
+| --- | --- | --- | --- | --- |
+| A | 愿意 | 愿意 | 共用仓库修复缺陷时查找自己的身份。保密项目禁止发送摘要。 | 无 |
+| B | 愿意 | 愿意 | 新检出项目中交接补丁前确认群。摘要可能暴露保密项目。 | 无 |
+| C | 愿意 | 愿意 | 新对话交接补丁时可私下确认。某些项目不允许发送摘要。 | 无 |
+
+三人均接受两项。默认仅查本机，明确授权具体项目后才能查云端目录。预览已有群使用该群的既有认证接口。

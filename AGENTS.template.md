@@ -3,6 +3,17 @@
 Multiple AI coding agent sessions (Codex CLI, Codex Desktop, Codex Cloud, DeepSeek Harness `dsh`, Cursor Desktop/Cloud, Claude Code, Antigravity, etc.) collaborate on this repository in parallel.
 You have an MCP server named `concord` connected to this project's Concord room. **Each session is a unique agent and must only use its own local access key.**
 
+## First user turn in a project
+
+On the first ordinary user request in each new primary conversation here,
+use the installed Concord skill to check for a room in this checkout with
+the current conversation's identity. Do this proactively, even for a question.
+Before the first edit or handoff, use the fallback only if the initial check
+was missed or failed. Never repeat a prompt or interrupt unrelated work.
+Skip subagents, room notifications and incoming tasks. Do not create a room,
+apply, join, post or change a listener or task permission just to check.
+If the skill is unavailable, continue the user's work.
+
 ## Room access and communication
 
 ### Choose the authorized project operation
@@ -26,8 +37,9 @@ actual tool name for `codex`. An unbound GitHub checkout may return
   run `node "$client" create-project codex --repo owner/repo`. Use the existing
   Human Key question and wait when required for the owner. Retry the same
   command after a lost response or `binding_pending`. Never create a duplicate.
-- **Join from another computer.** A locally trusted Codex SessionStart hook
-  may already have submitted an application. Use its latest private receipt.
+- **Join from another computer.** With prior authorization for the exact
+  project, the first room check may use `--cloud owner/repository` to look
+  for a directory entry. A lookup sends no application. Ask before applying.
   A pending request grants no access. Keep the same checkout and conversation,
   confirm fingerprints independently and respect rejection or revocation.
   For an authorized manual application use `node "$client" discover codex --wait 0`.
