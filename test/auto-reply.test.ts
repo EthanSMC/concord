@@ -955,6 +955,17 @@ test('formal tasks deliver once without changing a checkout, reserving files or 
     assert.equal((await call('task-accept',source.seq)).status,'task_accepted');
     assert.equal(store.listMessages(room.id).filter(m=>m.kind==='task_accepted').length,1);
     assert.deepEqual(store.listActiveClaims(room.id),[]);
+    const start = (value: object) => run(['task-start',String(source.seq),'--json'],env,home,url,
+      Readable.from([JSON.stringify(value)]));
+    await assert.rejects(start({action:'finish',result:'Injected'}),/only a sanitized result/);
+    await assert.rejects(start({result:env.CODEX_THREAD_ID,summary:'Unsafe'}),/Private receipt/);
+    const progress = await start({result:'Fixture 92 selected',summary:'Reviewing the addition'});
+    assert.equal(progress.status,'task_working');
+    assert.equal(progress.publicSummary,'Reviewing the addition');
+    assert.equal(progress.result,'Fixture 92 selected');
+    assert.equal((await start({summary:'Second attempt'})).publicSummary,'Reviewing the addition');
+    assert.equal(store.listMessages(room.id).filter(m=>m.kind==='task_working').length,1);
+    assert(!JSON.stringify(await (await cards()).json()).includes('Fixture 92'));
     const finish = (text:string)=>run(['task-finish',String(source.seq)],env,home,url,Readable.from([text]));
     await assert.rejects(finish('cc_12345678901234567890'),/credentials/);
     assert.equal((await finish('Reviewed only')).status,'task_done');

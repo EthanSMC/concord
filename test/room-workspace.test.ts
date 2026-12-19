@@ -102,8 +102,8 @@ test('a task, its referenced discussion and actual receipts form one record, unr
   assert.equal((await board()).handoffs.tasks[0].state, 'waiting');
   device.decide(task.seq, 'once');
   updateTask(store, b, task.seq, { action: 'accept' });
-  updateTask(store, b, task.seq, { action: 'start', result: 'Tests started' });
-  updateTask(store, b, task.seq, { action: 'block', result: 'Device unavailable' });
+  updateTask(store, b, task.seq, { action: 'start', result: 'Test rack 7 in use', summary: 'Tests started' });
+  updateTask(store, b, task.seq, { action: 'block', result: 'Test rack 7 offline', summary: 'Device unavailable' });
   const unrelated = store.postMessage(room.id, {
     fromMemberId: a.id,
     fromHandle: a.handle,
@@ -129,6 +129,7 @@ test('a task, its referenced discussion and actual receipts form one record, unr
   assert.equal(snap.handoffs.tasks[0].from.agentId, null);
   assert.equal(snap.myTaskModes, undefined);
   assert(!JSON.stringify(snap).includes('secret in B'));
+  assert(!JSON.stringify(snap).includes('Test rack 7'));
   const data = roomProgress(snap);
   assert.equal(data.list[0].id, b.id);
   assert.equal(data.list[0].focus.state, 'blocked');

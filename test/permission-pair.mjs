@@ -188,7 +188,7 @@ async function host() {
     const grant = await receive('grant');
     assert.equal((await call(b, 'task-decision', grant)).state, 'allowed');
     await task(first.seq, 'start');
-    await task(first.seq, 'finish', { result: 'Test ownership checked' });
+    await task(first.seq, 'finish', { result: 'Test ownership checked', summary: 'Test ownership checked' });
     const repeat = await sendTask('second', check),
       changed = await sendTask('changed', check + ' modified');
     send('granted', {
@@ -229,7 +229,7 @@ async function host() {
     assert(valid);
     await task(request.seq, 'resolve', { step: 'sign', outcome: 'done' });
     const prior = await task(request.seq, 'begin', { step: 'sign' });
-    await task(request.seq, 'finish', { result: 'Temporary signature verified' });
+    await task(request.seq, 'finish', { result: 'Test proof matched the local sample', summary: 'Temporary signature verified' });
     const replay = await sendTask('third', goal);
     const seen = await call(c, 'observe?after=0');
     await call(c, 'tasks/' + request.seq, { action: 'accept' }, 404);
