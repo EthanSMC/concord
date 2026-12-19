@@ -14,8 +14,8 @@ import { isDeepStrictEqual, parseArgs } from 'node:util';
 
 const service = 'https://concord.siduslab.tech';
 const source = fileURLToPath(import.meta.url);
-const clientFile = 'connect-78597b96d32f.mjs';
-const clientHash = '1591078ec44bfed8060d3c067e4de532687f71ab9e4cde9894b9d2addff169b4';
+const clientFile = 'connect-50a5498b680a.mjs';
+const clientHash = '10543f2583b83bb34ba1ff2c9fb0cedff1ff6e788ddafecc8864553bc6732fb0';
 // Pre-release scopes omitted the pin. Only reconstruct their old command
 // for removal, never accept those bytes for a new installation.
 const legacyScopeHash = 'f2272a7fbec7a504e7149f786248f8f0d102c7562c19b3a045926a6f327ae763';
@@ -164,13 +164,16 @@ function projectAt(cwd, policy) {
 const names = path => existsSync(path) ? readdirSync(path) : [];
 const entryFile = /^entry_[a-f0-9]{48}\.json$/;
 const cloudFile = /^cloud_[a-f0-9]{48}\.json$/;
-function existing(home, repo, session) {
-  const full = join(home, '.concord', 'hosted', repo.checkout);
-  if (names(full).some(n => /^(?:room\.json(?:\.lock)?|project-setup\.json|mem_[a-f0-9]+.*)$/.test(n))) return true;
+function dedicatedEntry(home, repo, session) {
   if (existsSync(join(repo.top, '.github', 'concord.json'))) return true;
   const drop = join(home, '.concord-agent-inbox-v1');
   if (names(drop).some(n => entryFile.test(n) && json(join(drop, n))?.entry?.project === repo.project)) return true;
   return names(session).some(n => entryFile.test(n));
+}
+function existing(home, repo, session) {
+  const full = join(home, '.concord', 'hosted', repo.checkout);
+  return names(full).some(n => /^(?:room\.json(?:\.lock)?|project-setup\.json|mem_[a-f0-9]+.*)$/.test(n)) ||
+    dedicatedEntry(home, repo, session);
 }
 
 const errors = new Set(['ambiguous', 'declined', 'closed', 'expired', 'revoked', 'project_mismatch', 'clock_skew']);
@@ -224,7 +227,19 @@ export async function sessionStart(event, id, {
     const current = projectAt(directory, policy);
     return current?.checkout === checkout && current.project === project && !existing(home, repo, session);
   };
-  if (existing(home, repo, session)) return nothing;
+  if (existing(home, repo, session)) {
+    // A room saved by another conversation is a reason to ask privately.
+    // No remote lookup, room data or account credentials enter hook stdout.
+    const full = join(home, '.concord', 'hosted', checkout);
+    if (!existsSync(join(full, 'room.json')) || existsSync(join(full, 'room.json.lock')) ||
+        existsSync(join(full, 'project-setup.json')) || names(session).some(n => cloudFile.test(n)) ||
+        dedicatedEntry(home, repo, session) || env.CONCORD_NETWORK_AUTO === '0') return nothing;
+    pinned(source, policy.scriptHash);
+    pinned(paths.client, clientHash);
+    const { localGuidance } = await import(pathToFileURL(paths.client).href);
+    const guide = localGuidance('codex', { CODEX_THREAD_ID:event.session_id }, home, base, directory);
+    return guide.state === 'other_session' ? { state: 'identity_required' } : nothing;
+  }
   if (names(session).some(n => cloudFile.test(n)) && !existsSync(journal)) return { state: 'existing_application' };
   pinned(source, policy.scriptHash);
   pinned(paths.client, clientHash);
@@ -277,6 +292,13 @@ export async function sessionStart(event, id, {
 
 function context(result) {
   if (result.state === 'skipped') return;
+  if (result.state === 'identity_required') {
+    return { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext:
+      'Concord found a saved room for this project. Use actions.previewJoin from the installed concord guide. ' +
+      'If that action is unavailable, use the verified ' + clientFile + ' from this hook installation to run connect codex --existing. ' +
+      'Ask privately whether to join as the displayed person, use a Human Key for this join only, link later or cancel. ' +
+      'Do not register without an explicit answer. No access was granted.' } };
+  }
   const summary = 'Concord project discovery at ' + new Date().toISOString() + ' (private): ' + JSON.stringify(result);
   const verify = result.requestId ? ' Verify both public fingerprints independently before joining.' : '';
   return { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: summary +
@@ -286,7 +308,7 @@ function context(result) {
 async function main() {
   const [action, ...argv] = process.argv.slice(2);
   if (action === '--help' || action === '-h') {
-    console.log('install --root <absolute-directory> --owner <GitHub-owner> [--client <verified-2.0.0-client>]\nuninstall');
+    console.log('install --root <absolute-directory> --owner <GitHub-owner> [--client <matching-verified-client>]\nuninstall');
     return;
   }
   if (action === 'start') {

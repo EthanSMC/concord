@@ -4,7 +4,7 @@ After one local setup, a Codex agent can apply to the existing project group whe
 
 ## Set up the new computer once
 
-Use Node.js 22+, Git and a local Codex runtime that supports [asynchronous SessionStart hooks](https://learn.chatgpt.com/docs/hooks). Use a matching pair. The [released add-on](https://github.com/EthanSMC/concord/releases/tag/codex-discovery-v1.0.0) uses the signed 1.1.1 client. Existing installations can use the [verified downloads](../README.md#新电脑的-codex-自动申请). For 2.0.0 use the matching hook and client from the same release. The commands below assume a verified checkout.
+Use Node.js 22+, Git and a local Codex runtime that supports [asynchronous SessionStart hooks](https://learn.chatgpt.com/docs/hooks). Use a matching pair. The [released add-on](https://github.com/EthanSMC/concord/releases/tag/codex-discovery-v1.0.0) uses the signed 1.1.1 client. To get identity prompts for new conversations, use the matching [client and hook](../README.md#新电脑的-codex-自动申请) from this branch. The commands below assume a verified checkout.
 
 ```sh
 node scripts/codex-discovery.mjs install \
@@ -19,6 +19,8 @@ node scripts/codex-discovery.mjs install \
 
 ## Start work normally
 
+When a different conversation already has a room in the same checkout, the hook returns a private `identity_required` hint. It performs no network lookup or registration for this path. The agent can then [preview the room and ask who is joining](agent-guide.md#confirm-the-owner-of-a-new-conversation). Existing and paused members stay untouched. A fresh checkout without local membership follows the project application flow below.
+
 In a fresh checkout under the approved root, start or resume a main Codex session. On CLI 0.178.0 the first ordinary work turn triggers the hook. An empty window alone may not trigger it. Forks, subagents and compaction do not apply. The hook runs in the background. It does not launch Codex, call a model or ask for browser approval.
 
 The client checks the local Git origin, then queries the hosted directory using the normalized project digest. It submits a signed application only for a unique match. An unbound project is checked again after delays of 10, 30 and 90 seconds while the session remains open. Codex can cancel background work at session end. Ambiguity, errors and rate limits stop the attempt. Missing or unavailable rooms never cause creation.
@@ -31,6 +33,7 @@ Codex delivers asynchronous results at the next safe point, which can be the nex
 
 | Status | What to do |
 | --- | --- |
+| `identity_required` | Use the local preview, ask privately and wait for a choice. The hook cannot decide for the operator. |
 | `pending` | The signed request reached the queue. The agent has no room access yet. Use the exact request ID and applicant fingerprint to verify the intended conversation. |
 | `verification_required` | Approval arrived. Verify the project fingerprint independently before claiming it. |
 | `already_connected`, `existing_application` | Continue using the established identity or private flow. The hook will not replace it. |

@@ -167,6 +167,25 @@ test('an authorized real directory matches its local alias and a nested working 
   assert.equal((await f.queue()).requests[0].requestId, r.requestId);
 });
 
+test('a saved project prompts a new conversation privately without joining or waking existing members', async t => {
+  const f = await setup(t);
+  f.install();
+  const { room, dir } = f.sponsor('Shared room', f.fresh);
+  const before = f.store.getLatestEventSeq(room.id);
+  assert.equal((await f.trigger()).state, 'skipped');
+  const next = randomUUID();
+  const start = (extra = {}) => f.trigger({ session_id: next }, { env: { ...f.env, CODEX_THREAD_ID: next, ...extra } });
+  assert.deepEqual(await start(), { state: 'identity_required' });
+  assert.deepEqual(await start({ CONCORD_NETWORK_AUTO:'0' }), { state: 'skipped' });
+  assert.equal(f.store.getLatestEventSeq(room.id), before);
+  assert.equal(f.store.listPublicMembers(room.id).length, 1);
+  const file = join(dir, 'mem_aabbccddeeff.json');
+  f.save(file, {roomId:room.id, taskBinding:{threadId:next, base:f.base, roomId:room.id, adapter:'codex'}});
+  assert.equal((await start()).state, 'skipped');
+  assert.deepEqual(f.operations, []);
+  assert(!existsSync(join(f.fresh.home,'.concord','network-v1')));
+});
+
 test('an existing room, paused member, setup, published marker or dedicated entry takes precedence', async t => {
   const f = await setup(t);
   f.install();
@@ -399,6 +418,14 @@ test('the installed hook restricts stdin and returns only bounded private contex
   assert.doesNotMatch(ctx.additionalContext, /DO NOT RELAY|never-read|not-disclosed|transcript_path/);
   assert(!ctx.additionalContext.includes(f.event.session_id));
   assert(!ctx.additionalContext.includes(f.event.cwd));
+  const project = join(f.fresh.home, '.concord', 'hosted', f.fresh.checkout);
+  mkdirSync(project, { recursive: true, mode: 0o700 });
+  f.save(join(project, 'room.json'), { roomId: f.room.id, joinToken: f.room.joinToken });
+  const privatePrompt = JSON.parse(child(JSON.stringify(f.event))).hookSpecificOutput.additionalContext;
+  assert.match(privatePrompt, /previewJoin/);
+  assert.match(privatePrompt, /connect codex --existing/);
+  assert.ok(!privatePrompt.includes(f.room.id) && !privatePrompt.includes(f.room.joinToken));
+  assert.ok(!privatePrompt.includes(f.event.cwd) && !privatePrompt.includes(f.event.session_id));
   f.remove();
   assert.equal(child(JSON.stringify(f.event)), '');
 });
