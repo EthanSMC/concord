@@ -1,6 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { run } from '../scripts/connect.mjs';
@@ -88,6 +89,29 @@ test('two simultaneous checks from the same conversation produce at most one pro
   assert.equal(f.ops.filter(op=>op==='invite').length,1);
 });
 
+test('a read-only host can still discover a saved room without creating a new member', async t => {
+  const f = await setup(t);
+  const records = join(f.old.home, '.concord', 'room-checks-v1');
+  mkdirSync(records, { mode: 0o700 });
+  const original = fs.writeFileSync;
+  const blocked = t.mock.method(fs, 'writeFileSync', (file: string, ...args: any[]) => {
+    if (String(file).startsWith(records)) throw Object.assign(Error('read only'), { code: 'EPERM' });
+    return Reflect.apply(original, fs, [file, ...args]);
+  });
+  syncBuiltinESMExports();
+  try {
+    const result = await f.check(f.old, [], freshThread());
+    assert.equal(result.state, 'identity_required');
+    assert.equal(result.retention, 'conversation');
+    assert.equal(f.store.listPublicMembers(f.room.id).length, 1);
+    assert.deepEqual(readdirSync(records), []);
+    assert.deepEqual(f.old.git('status','--porcelain'), '');
+  } finally {
+    blocked.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
 test('a missed first check can run at the checkpoint, including from a subdirectory',async t=>{
   const f=await setup(t);
   const thread=freshThread(), sub=join(f.old.cwd,'nested');
@@ -101,7 +125,7 @@ test('a missed first check can run at the checkpoint, including from a subdirect
 test('one fallback after an outage, no polling or duplicate invitation after another failure',async t=>{
   const f=await setup(t), thread=freshThread();
   f.outage(true);
-  assert.equal((await f.check(f.old,[],thread)).state,'unavailable');
+  assert.deepEqual(await f.check(f.old,[],thread), {state:'unavailable',localRoom:true});
   assert.equal((await f.check(f.old,[],thread)).state,'already_checked');
   f.outage(false);
   assert.equal((await f.check(f.old,retry,thread)).state,'identity_required');
