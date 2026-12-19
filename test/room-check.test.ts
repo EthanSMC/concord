@@ -8,9 +8,11 @@ import { run } from '../scripts/connect.mjs';
 import { fixture, machine, origin } from './access-fixture.js';
 
 async function setup(t: TestContext) {
-  const f = await fixture(t);
   const cwd = process.cwd();
+  // Node runs after hooks in registration order. Windows cannot remove a
+  // project while it is still the current directory of the test process.
   t.after(() => process.chdir(cwd));
+  const f = await fixture(t);
   const ops: string[] = [];
   const fetcher = globalThis.fetch;
   let offline = false;
