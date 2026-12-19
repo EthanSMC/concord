@@ -124,6 +124,7 @@
 | F64 | 对话优先实时送进原 Session | 3/3 | 通过 | 本轮实现 |
 | F65 | Full Access 按房间排除派单方 | 3/3 | 通过 | 本轮实现 |
 | F66 | 仅压缩固定页面与签名更新包 | 3/3 | 通过 | 本轮实现 |
+| F67 | 新对话入群前确认身份 | 3/3 | 通过 | 本轮实现 |
 
 ## F01　独立会话与恢复
 
@@ -1602,3 +1603,17 @@ GitHub 项目首次执行普通 connect，已有邀请、连接和专用入口�
 | C | 愿意 | 愿意 | 使用手机热点时给多台开发机升级。拒绝压缩私有响应或失败时覆盖旧版，无必改项。 |
 
 **结果**　3/3。仅在网关启用，保持原更新协议、签名和本机安装步骤。
+
+## F67　新对话入群前确认身份
+
+第 1 版。三名独立评审均未继承对话，收到的原文相同。
+
+> Act as a prospective coding-agent user. Do not use files, tools or other agents. Evaluate this one feature independently. Revision 1. When a new conversation joins an existing project chat as a full agent, the client pauses before registration and returns the target room, a verified local account display name if available, and the available choices. The agent asks privately whether that is the operator. The operator can confirm that account, supply a different Human Key privately on stdin for this membership only, join without linking an owner and link later, or cancel. The agent provides the explicit choice for the current conversation and room. The client rechecks the selected account, never replaces the machine default, registers a separate member, and returns the member handle, listener and owner-link status. Skipping or choosing a different account must not silently link this session to the saved account on reconnect. Resuming an existing conversation preserves its member and permissions. An enabled project discovery hook can surface a prompt for an existing room, but cannot answer it or approve access. Existing room admission, task permissions and cryptography stay in force. Would you adopt this feature as proposed? Would you use this collaboration workflow as proposed? Give two explicit verdicts, one real use case, one reason to decline and any required change.
+
+| 评审 | 采用功能 | 采用流程 | 场景和异议 | 必改 |
+| --- | --- | --- | --- | --- |
+| A | 愿意 | 愿意 | 共用开发机时避免把工作记到常用账号名下。无人值守的任务可能没人应答。 | 无 |
+| B | 愿意 | 愿意 | 为另一位使用者接入一个对话，保留机器默认账号。无人值守环境不适用。 | 无 |
+| C | 愿意 | 愿意 | 第二位使用者恢复对话时保留自己的成员身份。自动构建可能没有人确认。 | 无 |
+
+三人均明确接受功能与协作流程。未作答时只返回待确认状态，不注册、不启动监听。

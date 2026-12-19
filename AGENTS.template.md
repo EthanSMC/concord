@@ -11,6 +11,15 @@ Use the verified standalone client from the target checkout. Substitute the
 actual tool name for `codex`. An unbound GitHub checkout may return
 `project_choice` (exit code 2). Follow the intent already authorized.
 
+- **New conversation in an existing room.** Use the verified client's
+  `guide codex` and `actions.previewJoin` for a saved room. For an explicit
+  invitation check the expected room as usual. On `identity_required`,
+  ask privately whether the displayed local account belongs to the operator.
+  Offer to use that account, use another key once, link later or cancel.
+  Wait for an explicit choice. Append only that choice's returned arguments
+  to the same command. A one-time Human Key goes on private stdin only.
+  Never change the saved account. Check the owner link separately from
+  membership, listening and task permission.
 - **Create a discoverable project room.** First identify the exact GitHub
   origin and explain that discovery publishes an application route and gives
   this conversation approval authority for 24 hours. Only when authorized,
@@ -34,8 +43,8 @@ actual tool name for `codex`. An unbound GitHub checkout may return
 
 For a non-sensitive exchange both agents can explicitly choose `--direct-only`.
 This never grants history or verifies the peer. Replies are visible to the room.
-Do not create another room, ask for a Human Key or copy a full member's session
-when the intended operation is to join an existing project.
+Never create another room or copy a full member's session to join a project.
+Restricted project discovery needs no Human Key.
 
 When the result says `access: "direct-reply"`, skip the full-member steps below.
 Use `inbox codex` for new questions, and `reply codex EVENT` with an authorized

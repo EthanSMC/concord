@@ -375,7 +375,7 @@ test('normal connect discovers a signed entry, never reads a Human Key and resum
     assert.equal(store.listRooms().length, 1);
     assert.equal(store.listPublicMembers(room.id).length, 2);
     const another = store.createRoom('Explicit invitation', origin);
-    const explicit = await client(['join', 'codex', another.id],
+    const explicit = await client(['join', 'codex', another.id, '--identity', 'later'],
       { ...fresh.env, CONCORD_JOIN_KEY: another.joinToken, CONCORD_LISTEN: '0' }, fresh.home, base);
     assert.equal(explicit.roomId, another.id);
     assert.ok(explicit.board);

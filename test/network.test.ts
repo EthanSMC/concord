@@ -42,13 +42,12 @@ async function fixture(t: TestContext) {
     store.humans.link(owner, r.id, null);
     return r;
   };
-  const command = (r: Room, thread: string, args = ['join', 'codex', r.id], dir = root, opts = {}) =>
-    run(
-      args,
-      { CODEX_THREAD_ID: thread, CONCORD_JOIN_KEY: r.joinToken, CONCORD_LISTEN: '0', CONCORD_OWNER: 'same', ...opts },
-      dir,
-      url
-    );
+  const command = async (r: Room, thread: string, args = ['join', 'codex', r.id], dir = root, opts = {}) => {
+    const env = { CODEX_THREAD_ID: thread, CONCORD_JOIN_KEY: r.joinToken, CONCORD_LISTEN: '0', CONCORD_OWNER: 'same', ...opts };
+    const result = await run(args, env, dir, url);
+    if (result.state !== 'identity_required') return result;
+    return run([...args, ...(result.actions.local || result.actions.later)], env, dir, url);
+  };
   t.after(async () => {
     await server.stop();
     store.close();

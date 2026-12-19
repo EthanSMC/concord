@@ -167,7 +167,7 @@ test('room observer reads messages, goals, progress and public results through i
         body: body && JSON.stringify(body),
       });
     const joined = await run(
-      ['join', 'codex', room.id],
+      ['join', 'codex', room.id, '--identity', 'later'],
       { CONCORD_LISTEN: '0', CONCORD_JOIN_KEY: room.joinToken },
       home,
       url
@@ -238,8 +238,8 @@ test('private CLI controls support all modes; neither another chat nor a text me
   const peerEnv = { ...env, CODEX_THREAD_ID: randomUUID() };
   const cli = (args: string[], e = env, text = '') => run(args, e, root, url, Readable.from([text]));
   try {
-    const first = await cli(['join', 'codex', room.id]);
-    const second = await cli(['join', 'codex', room.id], peerEnv);
+    const first = await cli(['join', 'codex', room.id, '--identity', 'later']);
+    const second = await cli(['join', 'codex', room.id, '--identity', 'later'], peerEnv);
     const id = first.session,
       from = second.session;
     const post = (task: string, key?: string) =>

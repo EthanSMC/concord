@@ -47,7 +47,7 @@ async function setup(t: TestContext, git = false) {
   const replies = (id: string) => store.listMessages(room.id, 100).filter(m => m.replyTo === id);
   const env = { PATH: home + delimiter + process.env.PATH, HOME: home, CONCORD_JOIN_KEY: room.joinToken };
   const connect = async (tool: string, vars = {}) => {
-    const result = await run(['join', tool, room.id], { ...env, ...vars }, home, url);
+    const result = await run(['join', tool, room.id, '--identity', 'later'], { ...env, ...vars }, home, url);
     pool.push(result);
     return result;
   };
