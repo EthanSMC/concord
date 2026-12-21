@@ -102,8 +102,8 @@ test('a task, its referenced discussion and actual receipts form one record, unr
   assert.equal((await board()).handoffs.tasks[0].state, 'waiting');
   device.decide(task.seq, 'once');
   updateTask(store, b, task.seq, { action: 'accept' });
-  updateTask(store, b, task.seq, { action: 'start', result: 'Tests started' });
-  updateTask(store, b, task.seq, { action: 'block', result: 'Device unavailable' });
+  updateTask(store, b, task.seq, { action: 'start', result: 'Test rack 7 in use', summary: 'Tests started' });
+  updateTask(store, b, task.seq, { action: 'block', result: 'Test rack 7 offline', summary: 'Device unavailable' });
   const unrelated = store.postMessage(room.id, {
     fromMemberId: a.id,
     fromHandle: a.handle,
@@ -129,6 +129,7 @@ test('a task, its referenced discussion and actual receipts form one record, unr
   assert.equal(snap.handoffs.tasks[0].from.agentId, null);
   assert.equal(snap.myTaskModes, undefined);
   assert(!JSON.stringify(snap).includes('secret in B'));
+  assert(!JSON.stringify(snap).includes('Test rack 7'));
   const data = roomProgress(snap);
   assert.equal(data.list[0].id, b.id);
   assert.equal(data.list[0].focus.state, 'blocked');
@@ -298,4 +299,27 @@ test('a room without my agents contributes public work and routes but never priv
   assert.equal(revoked.traffic?.items.length, 0);
   assert.equal(revoked.peers?.length, 0);
   assert.equal(revoked.tasks.length, 0);
+});
+
+test('first member click in chat loads the current roster and reveals only a member of this room', () => {
+  const start = workspace.indexOf('function inspectMember(id)');
+  const end = workspace.indexOf('return { render, enter, clear', start);
+  assert.ok(start >= 0 && end > start);
+  const select = new Function('board', 'member', `
+    const state = { board }, calls = [];
+    let active = null, focusId, ref, filter, query;
+    const ui = { query: {}, detail: {
+      focus() { calls.push('focus') }, scrollIntoView() { calls.push('scroll') }
+    }};
+    const root = { classList: { remove(name) { calls.push(name) } } };
+    function switchView(view) { calls.push(view) }
+    function render(current) { active = { people: new Set(current.members) } }
+    function paint() { calls.push(focusId) }
+    ${workspace.slice(start, end)}
+    inspectMember(member);
+    return calls;
+  `);
+  assert.deepEqual(select(null, 'other'), []);
+  assert.deepEqual(select({ members: ['a'] }, 'other'), []);
+  assert.deepEqual(select({ members: ['a', 'b'] }, 'b'), ['agentsView', 'rw-closed', 'b', 'scroll', 'focus']);
 });

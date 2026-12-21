@@ -747,22 +747,24 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
     {
       title: 'Read or report a task receipt',
       description: 'Recipient reads the addressed goal. Check permission before working. Begin each effect with a stable step ID, ' +
-        'execute only on execute=true, resolve its outcome. Reconcile unknown results. Sender may cancel before start. Goals, progress and sanitized results are room-visible.',
+        'execute only on execute=true, resolve its outcome. Reconcile unknown results. Sender may cancel before start. ' +
+        'Room readers see the goal, actual status and optional summary. Accept acknowledges receipt. Start reports work underway.',
       inputSchema: {
         seq: z.number().int().positive().safe(),
         action: z.enum(['status','read','accept','start','block','decline','finish','check','begin','resolve','cancel']).default('status'),
-        result: z.string().max(2000).optional().describe('Short sanitized summary. Keep sensitive artifacts local.'),
+        result: z.string().max(2000).optional().describe('Sanitized detail for authorized task participants. Keep sensitive artifacts local.'),
+        summary: z.string().optional().describe('One verified public sentence in the sender’s language, up to 160 characters. Omit for status only.'),
         step:z.string().max(96).optional(),outcome:z.enum(['done','not_applied','unknown']).optional(),
         access_key: accessKeyField,
       },
     },
-    async ({ seq, action, result, step, outcome, access_key }) => {
+    async ({ seq, action, result, summary, step, outcome, access_key }) => {
       const actor = resolveWriter(access_key);
       if (!actor.ok) return { isError: true, content: [{ type: 'text', text: actor.error }] };
       try {
         const data = action === 'status' ? taskReceipt(store, actor.member, seq)
           : action === 'read' ? assignedTask(store, actor.member, seq)
-          : updateTask(store, actor.member, seq, {action, result, step, outcome});
+          : updateTask(store, actor.member, seq, {action, result, summary, step, outcome});
         if (data) return { content: [{ type: 'text', text: JSON.stringify({ ...data, untrusted: true,
           ...(action==='block'&&{feedbackTool:'channel_task_feedback'}) }) }] };
       } catch (error) {

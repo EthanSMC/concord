@@ -33,10 +33,12 @@ test('a busy event stream cannot postpone board refresh, and a delayed board ski
   assert.deepEqual(api.pendingMessages(board, 1).map((m: any) => m.id), ['pending', 'other']);
 });
 
-test('the room opens on agent progress and keeps observation and administration without a composer', () => {
+test('the room opens on chronological chat and keeps observation and administration without a composer', () => {
   new Function(html.split('<script>')[1].split('</script>')[0]);
-  assert.match(html,/data-pane="agentsView" class="nav-btn active"/);
-  assert.match(html,/let activePane = 'agentsView'/);
+  assert.match(html,/data-pane="chatView" class="tool active"/);
+  assert.match(html,/let activePane = 'chatView'/);
+  assert.doesNotMatch(html,/last-room:/);
+  assert.match(section('async function afterSignIn()', 'async function openHumanGate'), /else humanHome\(\)/);
   for (const id of ['workSearch','workFilters','workRows','messageFeed','searchInput','tasksView','decisionsView',
     'activityView','manageMembers','inviteBtn','peopleBtn','taskInChat']) assert.ok(html.includes('id="' + id + '"'),id);
   assert.doesNotMatch(html,/messageForm|taskForm|decisionForm|data-mention=|mentionMenu|msgBodyInput|pairCode|\/local\/|newTaskModal/);
@@ -116,4 +118,65 @@ test('offline agents retain valid claims, expired paths are hidden and room text
   const result=$('workRows').innerHTML;
   assert.match(result,/离线/);assert.match(result,/safe\.ts/);assert.match(result,/剩余/);
   assert.doesNotMatch(result,/old\.ts|<img/);assert.match(result,/&lt;img/);
+});
+
+test('chat uses public prose, preserves ordinary messages and keeps raw references in task details', () => {
+  const chat = new Function('t', section('function chatBody(item)', 'function taskOpenInChat()') +
+    '\nreturn (kind,body)=>chatBody({kind,body});')((en:string,zh:string)=>zh);
+  const branch = 'codex/concord-1821abcd-2';
+  const commit = 'a'.repeat(40);
+  const legacy = '测试通过 · 本地提交 a12345678901 · ' + branch + ' · 未推送';
+  assert.equal(chat('update',legacy),legacy);
+  assert.equal(chat('task_accepted','已接收'),'收到，我来处理。');
+  assert.equal(chat('task_done','已回报完成'),'我已回报任务完成。');
+  assert.equal(chat('task_working',branch),'我已经开始处理了。');
+  assert.match(chat('task_done',legacy),/测试已通过.*尚未推送/);
+  assert.doesNotMatch(chat('task_done',legacy),/codex|a123456/);
+  assert.doesNotMatch(chat('task_done',commit),/测试|已推送|aaaaaaa/);
+  assert.equal(chat('task_done','草稿不再丢失。\n'+commit),'草稿不再丢失。');
+  assert.equal(chat('task_done','草稿不再丢失 · 提交号 abcdef00999'),'草稿不再丢失');
+  assert.equal(chat('task_done','草稿不再丢失。\n测试通过，尚未推送。\n分支 '+branch),'草稿不再丢失。\n测试通过，尚未推送。');
+  assert.doesNotMatch(chat('task_blocked','src/index.ts'),/index\.ts/);
+  assert.equal(chat('handoff','src/index.ts'),'src/index.ts');
+});
+
+test('messages remain chronological, with no repeated task results or injected markup', () => {
+  const nodes:Record<string,any>={};
+  const $=(id:string)=>nodes[id]||={value:'',hidden:true,querySelectorAll:()=>[]};
+  const task={id:'goal',fromHandle:'sender',toHandle:'peer',body:'Review the changes',roomId:'r',
+    kind:'assignment',relatedScopes:['notes.ts'],createdAt:new Date().toISOString()};
+  const done={...task,kind:'task_done',id:'result',fromHandle:'peer',toHandle:'sender',
+    replyTo:'goal',body:'The draft is safe.\nBranch: codex/concord-abc-1'};
+  const board={room:{id:'r'},members:[],messages:[task,{...task,id:'plain',kind:'update',body:'<img onerror=bad>',relatedScopes:[]},done]};
+  const js=[
+    "let activePane='chatView',chinese=false,feedSignature='',lastMessage='';",
+    "const t=(en,zh)=>en, icon=()=>'',isRelease=()=>false,mentionedMe=()=>false,clockTime=()=>'',avatar=()=>'',latest=()=>{};",
+    section('function escapeHtml(str)','function showToast('),
+    section('function parseMentions(text, members)','function connectedListener('),
+    section('function chatBody(item)','function groupClaims('),
+    'renderMessages();',
+  ].join('\n');
+  new Function('$','state',js)($,{board});
+  const feed=$('messageFeed').innerHTML;
+  assert.ok(feed.indexOf('data-msg="goal"')<feed.indexOf('data-msg="plain"'));
+  assert.ok(feed.indexOf('data-msg="plain"')<feed.indexOf('data-msg="result"'));
+  assert.equal(feed.split('The draft is safe.').length,2);
+  assert.doesNotMatch(feed,/codex\/concord|notes\.ts|<img/);
+  assert.match(feed,/&lt;img onerror=bad&gt;/);
+  assert.match(feed,/data-show-task="goal"/);
+});
+
+test('task detail lookup pages in place and ignores a late response from a previous room',async()=>{
+  const nodes:Record<string,any>={};
+  const $=(id:string)=>nodes[id]||={value:'',hidden:true,classList:{contains:()=>false}};
+  const script=[
+    "let taskRequest=0,taskCards=[],activePane='chatView',opened;",
+    "const state={key:'first',board:{room:{id:'r'}}},t=(en,zh)=>en,showToast=msg=>{throw Error(msg)},showTask=(id,card)=>{opened=card.seq};",
+    "let calls=0;async function api(){calls++; if(change)state.key='second'; return calls===1?{tasks:[{seq:1,message:{id:'a',roomId:'other'}}],before:2}:{tasks:[{seq:9,message:{id:'a',roomId:'r'}}]};}",
+    section('async function loadTasks(target)','function taskHint(card)'),
+    "return loadTasks('a').then(()=>({calls,opened,activePane}));",
+  ].join('\n');
+  const check=new Function('$','change',script);
+  assert.deepEqual(await check($,false),{calls:2,opened:9,activePane:'chatView'});
+  assert.deepEqual(await check($,true),{calls:1,opened:undefined,activePane:'chatView'});
 });

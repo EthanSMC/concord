@@ -555,6 +555,9 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         }
         const id = session?.id ?? people.resolve(bearer);
         if (!id) return sendJson(res, 401, { error: 'Sign in with a human key.' });
+        if (req.method === 'GET' && pathname === '/api/human/rooms') {
+          return sendJson(res, 200, { id, rooms: people.rooms(id, true) });
+        }
         if (post && pathname === '/api/human/owner-claim') {
           if (session && (origin !== expectedOrigin || req.headers['content-type']?.split(';')[0].trim() !== 'application/json')) {
             return sendJson(res, 403, {error:'human_session_required'});

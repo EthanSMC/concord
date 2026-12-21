@@ -89,7 +89,7 @@ try {
   env.CODEX_THREAD_ID = thread.id;
   stage = 'listener';
   const room = store.createRoom('Test transport');
-  const join = await run(['join', 'codex', room.id], { ...env, CONCORD_JOIN_KEY: room.joinToken }, home, url);
+  const join = await run(['join', 'codex', room.id, '--identity', 'later'], { ...env, CONCORD_JOIN_KEY: room.joinToken }, home, url);
   member = store.getMemberById(join.session);
   await until(() => store.isListening(member.id));
   const sender = store.createMember(room.id, { owner: 'peer', agentTool: 'codex' });

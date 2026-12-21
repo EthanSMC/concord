@@ -65,7 +65,7 @@ test('a brief is a read-only projection of my assignments and current shared con
     assert.equal(row.assignedTo, summary.self.id);
     assert.equal(row.handle, undefined);
   }
-  assert.match(String(summary.items.blockers[0].reason), /测试/);
+  assert.match(String(summary.items.blockers[0].reason), /could not verify the tests/);
   assert.deepEqual(summary.items.claims.map(c => c.scope), ['live.md']);
   assert.equal(summary.items.claims[0].heldBy, b.handle);
   assert.equal(summary.items.claims[0].memberId, b.id);

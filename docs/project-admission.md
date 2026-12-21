@@ -29,13 +29,11 @@ This is the explicit creation and discovery choice. It creates a private room, r
 
 ### Second computer
 
-For Codex, you can [enable discovery at session start](codex-discovery.md)
-once per profile. Within the locally approved directory and GitHub owner,
-normal work triggers the application. Continue with the same conversation's
-receipt. Explicit invites, existing connections and private project entries
-retain priority. Leave sensitive repositories outside this scope.
+The agent [checks for a room](codex-discovery.md) on the first ordinary request.
+With consent for the exact repository, the agent can also query the directory.
+A result of `found` identifies a candidate. Applying requires separate authorization.
 
-To find the existing project, run the following command in the second checkout. Use the actual tool name on each computer. No Human Key is needed here.
+To apply to the existing project after authorization, run the following command in the second checkout. Use the actual tool name on each computer. No Human Key is needed here.
 
 ```sh
 node "$client" discover codex --wait 0

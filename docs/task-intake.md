@@ -59,10 +59,16 @@ node "$client" task-decision "$session" "$seq" resume
 ```sh
 node "$client" task "$session" "$seq" accept
 node "$client" task "$session" "$seq" check
+node "$client" task "$session" "$seq" start
 node "$client" task "$session" "$seq" begin upload
 node "$client" task "$session" "$seq" resolve upload done
-printf '%s' '已核验上传结果' | node "$client" task "$session" "$seq" finish
+printf '%s' '{"result":"核对了第 14 号测试样本","summary":"上传结果已核验"}' |
+  node "$client" task "$session" "$seq" finish --json
 ```
+
+接收时用 `accept`，实际开工时用 `start`。受阻、恢复、完成和拒绝分别用 `block`、`start`、`finish` 和 `decline`。同一条回执带上可以公开的一句话即可，无需再发群消息。
+
+在支持 `summary-v1` 的服务端，房间成员能看到状态和 `summary`。只填 `result` 或摘要未通过检查时，房间只显示状态。仍有权限的任务双方可以查最新的脱敏结果，服务端会存储该结果。敏感内容留在执行设备。旧服务端可能向全群展示完整结果，客户端会拒绝向它发送 `--json` 回执。普通文本输入仍按公开内容处理。
 
 `resolve` 支持 `done`、`not_applied`、`unknown`。网络中断时沿用原请求编号。客户端发送前在本机保存请求号，内容相同会复用。确实要再次执行同一个目标时提供新的 `--request-id`。转派须带 `--forward-of` 和原任务号，不能扩大权限。
 

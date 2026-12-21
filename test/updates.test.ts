@@ -94,7 +94,7 @@ async function fixture(t: TestContext, opts: { native?: boolean; auto?: boolean 
     "const text=JSON.stringify({ref,reply:'OK'});",
     "setTimeout(()=>console.log(JSON.stringify({type:'text',sessionID:id,part:{text}})),input.includes('slow')?350:0);",
   ].join('\n'), { mode: 0o700 });
-  const result = await client.run(['join', opts.native ? 'opencode' : 'other', room.id], env, home, url);
+  const result = await client.run(['join', opts.native ? 'opencode' : 'other', room.id, '--identity', 'later'], env, home, url);
   const id = result.session;
   const dir = dirname(result.sessionFile), prefix = join(dir, id);
   const run = (action: string) => client.run([action, id], env, home, url);
@@ -172,6 +172,10 @@ test('signed listener handoff restores the network without another connect or a 
   const {home,store,url,client,room,prefix,id,result,feed,announce,listening,calls}=await fixture(t,{native:true});
   await until(listening,'old listener');
   const pid=read(prefix+'.pid').pid;
+  // Simulate the pre-confirmation member record used by the old listener.
+  const legacy = read(result.sessionFile);
+  delete legacy.ownerChoice;
+  writeFileSync(result.sessionFile, JSON.stringify(legacy));
   const before=readFileSync(result.sessionFile,'utf8');
   const {humanKey}=await client.run(['human','new'],{},home,url);
   const person=store.humans.resolve(humanKey)!;

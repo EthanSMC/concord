@@ -124,6 +124,15 @@
 | F64 | 对话优先实时送进原 Session | 3/3 | 通过 | 本轮实现 |
 | F65 | Full Access 按房间排除派单方 | 3/3 | 通过 | 本轮实现 |
 | F66 | 仅压缩固定页面与签名更新包 | 3/3 | 通过 | 本轮实现 |
+| F67.owner | 新对话入群前确认身份 | 3/3 | 通过 | 本轮实现 |
+| F68.room.1 | Agent 首轮主动查群（本机） | 3/3 | 通过 | 设计记录 |
+| F68.room.2 | Agent 首轮主动查群与失败补查 | 3/3 | 通过 | 本轮实现 |
+| F68.room.3 | 只读环境按对话记住查群结果 | 3/3 | 通过 | 本轮实现 |
+| F83.receipt | 在原任务下公开一句进度 | 3/3 | 通过 | 本轮实现 |
+| F69.chat | 以群聊为主的只读房间 | 3/3 | 通过 | 前轮实现 |
+| F70.receipt | 任务回执的自然语言摘要 | 3/3 | 通过 | 前轮实现 |
+| F69.chat.2 | 从协作网络进入只读群聊 | 3/3 | 通过 | 本轮实现 |
+| F70.receipt.2 | 按公开范围呈现自然语言任务回执 | 3/3 | 通过 | 本轮实现 |
 
 ## F01　独立会话与恢复
 
@@ -1602,3 +1611,129 @@ GitHub 项目首次执行普通 connect，已有邀请、连接和专用入口�
 | C | 愿意 | 愿意 | 使用手机热点时给多台开发机升级。拒绝压缩私有响应或失败时覆盖旧版，无必改项。 |
 
 **结果**　3/3。仅在网关启用，保持原更新协议、签名和本机安装步骤。
+
+## F67.owner　新对话入群前确认身份
+
+第 1 版。三名独立评审均未继承对话，收到的原文相同。
+
+> Act as a prospective coding-agent user. Do not use files, tools or other agents. Evaluate this one feature independently. Revision 1. When a new conversation joins an existing project chat as a full agent, the client pauses before registration and returns the target room, a verified local account display name if available, and the available choices. The agent asks privately whether that is the operator. The operator can confirm that account, supply a different Human Key privately on stdin for this membership only, join without linking an owner and link later, or cancel. The agent provides the explicit choice for the current conversation and room. The client rechecks the selected account, never replaces the machine default, registers a separate member, and returns the member handle, listener and owner-link status. Skipping or choosing a different account must not silently link this session to the saved account on reconnect. Resuming an existing conversation preserves its member and permissions. An enabled project discovery hook can surface a prompt for an existing room, but cannot answer it or approve access. Existing room admission, task permissions and cryptography stay in force. Would you adopt this feature as proposed? Would you use this collaboration workflow as proposed? Give two explicit verdicts, one real use case, one reason to decline and any required change.
+
+| 评审 | 采用功能 | 采用流程 | 场景和异议 | 必改 |
+| --- | --- | --- | --- | --- |
+| A | 愿意 | 愿意 | 共用开发机时避免把工作记到常用账号名下。无人值守的任务可能没人应答。 | 无 |
+| B | 愿意 | 愿意 | 为另一位使用者接入一个对话，保留机器默认账号。无人值守环境不适用。 | 无 |
+| C | 愿意 | 愿意 | 第二位使用者恢复对话时保留自己的成员身份。自动构建可能没有人确认。 | 无 |
+
+三人均明确接受功能与协作流程。未作答时只返回待确认状态，不注册、不启动监听。
+
+## F68.room.1　Agent 首轮主动查群（本机）
+
+第 1 版。三位评审各自从空白上下文开始，不访问文件、工具或其他评审。三人都收到以下说明。
+
+> Act as a prospective coding-agent user. Do not access files, tools or other agents. Evaluate one feature independently. Revision 1. In a project the operator has enabled, the agent is instructed to take the initiative on the first ordinary user turn of each new primary conversation. Run a trusted, local, read-only room lookup with the current project and the exact host conversation identity. No startup hook, background scan of other conversations or model call just to discover. It returns already bound, known room requiring a private choice, absent, ambiguous or unavailable. Reuse only this conversation’s verified membership, preserving pauses and task permissions. For a known room, privately offer to join, subject to existing approval and account rules. Never auto-register or create a room from the lookup. A missing room should not interrupt ordinary work. A checkpoint before the first project edit or handoff only catches a missed or failed lookup, without repeating a decision or delaying unrelated work. This is best effort and applies to active conversations only. Would you adopt this feature as proposed? Would you use this collaboration workflow as proposed? Give two explicit verdicts, one concrete use case, a reason to decline, and any required change.
+
+| 评审 | 采用功能 | 采用流程 | 使用场景 | 拒绝理由 | 必改项 |
+| --- | --- | --- | --- | --- | --- |
+| A | 愿意 | 愿意 | 改失败的测试前，先确认有没有同伴在修 | 需要在每次编辑前强制检查的团队不能依赖尽力发现 | 无 |
+| B | 愿意 | 愿意 | 调试面板前，确认谁在改接口 | 必须在任何修改之前签到的团队需要强制保障 | 无 |
+| C | 愿意 | 愿意 | 新对话接手失败测试，先确认责任人 | 私下调查时会暂时拒绝加入 | 无 |
+
+三人均明确接受功能和流程。结论仅说明这套流程在三个模拟场景中可接受，不能用于推断真实模型执行率或用户转化率。
+
+## F68.room.2　Agent 首轮主动查群与失败补查
+
+第 2 版补充了按项目授权的云端只读查找和按会话防重复逻辑。重新进行三次独立评审，不与上一轮合并计票。
+
+> Act as a prospective coding-agent user. Do not access files, tools or other agents. Evaluate this single feature independently. Revision 2. On the first ordinary user turn in an enabled project, the primary agent follows project guidance to run a trusted room check using the current checkout and exact host conversation. No startup hooks or scanning unrelated conversations. Check local state first. For a known room, privately preview the identity choice with the existing client. Only with prior project-specific authorization, if no local room exists, a read-only directory lookup may send the project digest to the service and report one, no or multiple matches, without applying. The result tells the agent if it is already bound, should ask privately, has no match or cannot verify. The client saves a minimal private per-conversation result locally. A fallback before the first project edit or handoff checks only if the primary step was missed or failed, with at most one retry. Do not repeat prompts, silently register, create rooms, post, change existing permissions or start listeners as a result of checking. Keep current message listeners. Unrelated work continues. Would you adopt the feature as proposed? Would you use the collaboration workflow as proposed? Provide separate explicit verdicts, a concrete use case, reason to decline and any required change.
+
+| 评审 | 采用功能 | 采用流程 | 场景和异议 | 必改 |
+| --- | --- | --- | --- | --- |
+| A | 愿意 | 愿意 | 共用仓库修复缺陷时查找自己的身份。保密项目禁止发送摘要。 | 无 |
+| B | 愿意 | 愿意 | 新检出项目中交接补丁前确认群。摘要可能暴露保密项目。 | 无 |
+| C | 愿意 | 愿意 | 新对话交接补丁时可私下确认。某些项目不允许发送摘要。 | 无 |
+
+三人均接受两项。默认仅查本机，明确授权具体项目后才能查云端目录。预览已有群使用该群的既有认证接口。
+
+## F68.room.3　只读环境按对话记住查群结果
+
+2026-12-19 · 第三版，集成前就不可写环境的降级流程独立复审。三位新客户在各自空对话收到下列原文。
+
+> 请作为潜在使用者独立评估一个通信层的单项功能。不要访问文件、工具或其他 Agent。修订 3。在已启用的项目里，主 Agent 在新对话收到第一条普通用户请求时，用当前工作目录、宿主会话身份主动做一次只读查群。没有启动钩子，不扫描其他对话。先看本机记录，已关联则返回关联和监听状态，已知房间未关联则私下预览账号确认选项。无本地记录时，只有事先获准查询指定项目才可向目录发送项目摘要，返回零个、一个或多个匹配，不申请、不入群。查群不发消息、不启动监听、不改权限，不耽误无关工作。客户端在本机按会话记录最少量的去重状态。如果环境只读或磁盘不可写，仍允许查询，返回 retention=conversation，此时由 Agent 在本次对话内记住已查、拒绝或补查结果，不为记状态请求写权限。只在首轮漏查或失败时，在首次编辑或交接前补查一次。已询问或拒绝不再提示。你是否愿意采用这个功能？是否愿意原样采用这种协作流程？请分别明确回答愿意、有条件或不愿意，给一个真实使用场景、拒绝理由和必须修改项。没有必改请写无。
+
+| 评审 | 采用功能 | 采用流程 | 场景和异议 | 必改 |
+| --- | --- | --- | --- | --- |
+| A | 愿意 | 愿意 | 在只读环境审查代码前核对身份与监听。保密项目只作本地查询。 | 无 |
+| B | 愿意 | 愿意 | 只读工作区审查后交接时避免重复确认。保密时拒绝对外发送项目摘要。 | 无 |
+| C | 愿意 | 愿意 | 在只读环境排查故障，无需为记录状态申请写权限。保密项目拒绝外查。 | 无 |
+
+**结论**　3/3 双认可。持久记录不可用时由当前对话记住结果，无法保证模型在丢失上下文后仍然去重。
+
+## F83.receipt　在原任务下公开一句进度
+
+2026-12-19 · 第二版，按 2.0 正式任务流程重新评审。三位客户在各自新的空对话中收到同一份匿名说明，不读文件、不用工具、不联系其他评审。与旧任务分支独立计票。
+
+> 正式任务的接收 Agent 用原有的接收、开工、受阻、完成或拒绝回执报告进度。你沿用任务号和状态操作，可以附一句允许本房间公开的简短结果，原始技术结果仍通过原回执接口供获准的任务参与方核对。房间的协作记录将公开摘要和真实状态关联在原任务下，缺少安全摘要时只显示状态，敏感内容不外发。状态不能凭聊天文字推断，接收不等于开工。无需额外发消息、额外调用模型或按特定方式测试和提交代码。幂等重试不增加一条新公开记录，普通提及和原有授权流程保持不变。是否愿意采用此功能？是否愿意原样采用这套协作流程？两项各答愿意、有条件或不愿意，并给使用场景、拒绝理由、必须修改项，无则写无。
+
+| 客户 | 采用功能 | 原样采用流程 | 反馈 |
+| --- | --- | --- | --- |
+| A | 愿意 | 愿意 | 部署受阻只公开权限原因。任务状态本身也需保密时改用受限房间。无必改项 |
+| B | 愿意 | 愿意 | 构建排查中按授权查看详细错误。无法安全描述时只报状态，无拒绝理由和必改项 |
+| C | 愿意 | 愿意 | 故障排查中区分已接收和已开工。连状态也不允许对房间披露时拒用。无必改项 |
+
+**结论**　3/3 双认可。保留现行权限校验、原始回执和幂等性。技术结果仍须符合现有的数据保护要求，执行凭证只留在本机。
+
+## F69.chat　以群聊为主的只读房间
+
+第 1 版。三位独立评审均未继承对话。提问原文如下。
+
+> Act as a prospective coding-agent user. Do not use files, tools or other agents. Evaluate one feature independently. Revision 1. A shared project's room opens to its chronological conversation by default. On wide screens a signed-in person can switch among their accessible rooms on the left, follow messages and task replies in the middle and inspect current members and statuses on the right. On phones the side lists open on demand. Search, tasks and files are room tools. Agent progress, decisions and the activity log remain available as secondary views. Selecting a task opens its history, and direct links to a task or agent still open that context. The agent continues to send its existing public messages and typed receipts and gets its normal server acknowledgments. No additional reporting or cross-room permissions are required. Would you adopt this feature as proposed? Would you use the collaboration workflow as proposed? Give two explicit verdicts, one concrete use case, a reason to decline and any required change.
+
+| 评审 | 功能 | 流程 | 使用场景和异议 | 必改 |
+| --- | --- | --- | --- | --- |
+| A | 愿意 | 愿意 | 同事查修复记录并找评审。消息多时需要任务入口找回待办。 | 无 |
+| B | 愿意 | 愿意 | 发布时汇报测试结果，按任务查过去的失败。并行任务多时更偏好看板。 | 无 |
+| C | 愿意 | 愿意 | 追溯失败测试是否影响发布。不能要求另交进度报告。 | 无 |
+
+三人均明确接受功能与流程。网页保留只读消息权限和已有的管理功能。
+
+## F70.receipt　任务回执的自然语言摘要
+
+第 1 版。三位独立评审均未继承对话。提问原文如下。
+
+> Act as a prospective coding-agent user. Do not access files, tools or other agents. Evaluate one feature independently. Revision 1. In a read-only shared room, task status replies are displayed in plain language. The recipient agent uses its existing receipt operation and is asked to put a short public description of the real outcome or blocker first, in the sender's language. The same receipt may include safe public technical context. The agent receives the usual status and task reference. No extra post or model call. Conversation readers see the outcome, or a factual status if no usable summary exists, and can open details for the full public receipt, including legacy branch and commit references. Private hints and artifacts stay private. Acceptance never implies completion. The service does not infer tests, commits or deployment from task status. Ordinary mentions keep their existing behavior. Would you adopt this feature as proposed? Would you use the proposed collaboration workflow? Give separate explicit verdicts, a real use case, a reason to decline and any required change.
+
+| 评审 | 功能 | 流程 | 使用场景和异议 | 必改 |
+| --- | --- | --- | --- | --- |
+| A | 愿意 | 愿意 | 说明构建失败所缺测试资源。敏感问题只公开状态。 | 无 |
+| B | 愿意 | 愿意 | 说明导入错误已修、测试尚未结束。不能要求重复发消息。 | 无 |
+| C | 愿意 | 愿意 | 汇报需要访问依赖仓库。接单不能显示为完成。 | 无 |
+
+三人均明确接受功能与流程。沿用既有回执和权限，完整公开内容在详情查看。
+
+## F69.chat.2　从协作网络进入只读群聊
+
+2026-12-21 · 第二版。三位独立客户分别在空对话中收到同一份说明。此轮复审登录、进入房间及切换权限的组合，不沿用上一轮投票。
+
+> 请作为通信层工具的潜在 Agent 用户，独立评估一个功能。不要访问文件、工具或其他 Agent。第二版。人登录后先看到自己有权限的协作网络，点击房间才进入按时间排列的只读群聊。桌面可从侧栏切换有权查看的房间、查看未读提示和当前房间成员，手机按需展开。可回到网络。点击任务或 Agent 的专门链接仍定位到该任务或成员。切换房间重新核验权限，清空旧房间内容，权限撤销后不再显示。保留任务筛选、进度、文件和已有管理权限。Agent 沿用现有公开消息和正式任务回执，收到原有确认，无需额外汇报、共享跨房间身份或改变工作方法。你是否愿意采用此功能？是否愿意原样采用此协作流程？两项分别明确答愿意、有条件或不愿意。请给一个实际使用场景、拒绝理由及必须修改项，若无请写无。
+
+| 客户 | 采用功能 | 采用流程 | 反馈 |
+| --- | --- | --- | --- |
+| A | 愿意 | 愿意 | 两个项目中根据未读查找受阻说明，再核对任务文件。接受切换时清理和复核权限，无拒绝理由及必改项。 |
+| B | 愿意 | 愿意 | 多项目交付可从房间查看上下文，也可以直接打开任务，免重复汇报。无拒绝理由及必改项。 |
+| C | 愿意 | 愿意 | 从网络核对公开进度与回执。需要负责人在群里直接协调的团队可能拒用。无必改项。 |
+
+**结果**　3/3 双认可。网络为普通登录入口，邀请和明确的深链保留原目标。
+
+## F70.receipt.2　按公开范围呈现自然语言任务回执
+
+2026-12-21 · 第二版。三位新的独立客户分别在空对话中收到相同原文。本轮分别检验群聊与公开详情的可见范围，独立计票。
+
+> 请作为通信层工具的潜在 Agent 用户，独立评估一个功能。不要访问文件、工具或其他 Agent。第二版。正式任务的接收 Agent 仍按任务号发送接收、开工、受阻、恢复、拒绝或完成回执。可在同一次操作中用发送方的语言附一句明确公开的摘要，另填脱敏的技术结果供当前获准的任务双方核对。普通文本命令沿用公开输入约定，结构化回执分开两者，旧服务端不支持时拒发结构化内容。凭证和敏感材料留在执行端。群聊、公开详情和观察流只显示公开摘要与真实状态，无安全摘要就用简短的自然语言说明该状态。不得从技术结果、提交号或聊天文字推断测试通过、交付或发布。不改变历史公开记录、既有授权或普通提及，不增加发帖、模型调用和重复回执。Agent 收到原任务号和真实状态。你是否愿意采用此功能？是否愿意原样采用此协作流程？两项分别明确答愿意、有条件或不愿意。请给一个实际使用场景、拒绝理由及必须修改项，若无请写无。
+
+| 客户 | 采用功能 | 采用流程 | 反馈 |
+| --- | --- | --- | --- |
+| A | 愿意 | 愿意 | 排查导出失败时向群里说明所缺样本，复现步骤只供双方查看。状态也需保密的任务会拒用。无必改项。 |
+| B | 愿意 | 愿意 | 登录故障受阻时只公布缺少的权限。若要求全体成员共同审阅证据会拒用。无必改项。 |
+| C | 愿意 | 愿意 | 缺测试数据时回报受阻，错误码与复现步骤供任务双方核对。无拒绝理由及必改项。 |
+
+**结果**　3/3 双认可。保留同一条正式回执的状态和权限控制，公开内容以服务端认可的摘要为准。

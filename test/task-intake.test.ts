@@ -21,7 +21,7 @@ async function fixture(t: TestContext) {
   const sender = store.createMember(room.id,{owner:'builder',agentTool:'codex'});
   const env = {CODEX_THREAD_ID:randomUUID(),CONCORD_LISTEN:'0',CONCORD_JOIN_KEY:room.joinToken};
   const command = (args:string[], extra:object={}) => run(args, {...env,...extra},home,url);
-  const first = await command(['join','codex',room.id]);
+  const first = await command(['join','codex',room.id, '--identity', 'later']);
   const receiver = store.getMemberById(first.session)!;
   const post = (token:string, path:string, body?:object) => fetch(url+'/api/'+path,{
     method:body?'POST':'GET', headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
@@ -39,7 +39,7 @@ test('a private decision is offered once, defaults off, and never shares the loc
   assert.deepEqual(first.taskConsent.choices,['Chat Only','Request for Permission','Full Access']);
   assert.equal(store.intake.status(receiver).enabled,false);
   assert.throws(()=>send('initial'), /not_accepting_tasks/);
-  const second=await command(['join','codex',room.id]);
+  const second=await command(['join','codex',room.id, '--identity', 'later']);
   assert.equal(second.session,receiver.id);
   assert.equal(second.taskConsent,undefined);
   const file=JSON.parse(readFileSync(first.sessionFile,'utf8'));
@@ -58,7 +58,7 @@ test('a private decision is offered once, defaults off, and never shares the loc
   assert(!store.intake.status(receiver).enabled);
   const no=await command(['tasks-off']);
   assert(no.synced && !no.tasksEnabled);
-  assert(!(await command(['join','codex',room.id])).taskConsent);
+  assert(!(await command(['join','codex',room.id, '--identity', 'later'])).taskConsent);
   const yes=await command(['tasks-on']);
   assert(yes.synced && yes.tasksEnabled);
   assert(store.agentOverview(room.id,receiver.id).agents[0].acceptsTasks);
@@ -104,7 +104,7 @@ test('more than one group asks for a single target without changing any other pr
   const {room,store,first,command,env,receiver}=await fixture(t);
   await command(['tasks-on']);
   const other=store.createRoom('Test B');
-  const c=await command(['join','codex',other.id],{CONCORD_JOIN_KEY:other.joinToken});
+  const c=await command(['join','codex',other.id, '--identity', 'later'],{CONCORD_JOIN_KEY:other.joinToken});
   assert.ok(c.taskConsent);
   assert.notEqual(c.session,first.session);
   await command(['tasks-on',c.session]);
@@ -134,7 +134,7 @@ test('offline stop is effective locally, reported as pending and synchronized on
     assert.equal((await command(['tasks-on',first.session])).state,'close_pending');
   } finally { globalThis.fetch=original; }
   assert.deepEqual(await command(['task',first.session,String(job.seq),'accept']),{status:'disabled'});
-  const rejoined=await command(['join','codex',room.id]);
+  const rejoined=await command(['join','codex',room.id, '--identity', 'later']);
   assert.equal(rejoined.session,receiver.id);
   assert.equal((await command(['guide','codex'])).closePending,false);
   assert(!store.intake.allowed(room.id,receiver.id));

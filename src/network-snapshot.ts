@@ -272,13 +272,12 @@ export function directedWork(
         .reverse()
         .map(p => ({ kind: String(p.kind).slice(5), at: String(p.created_at), text: clean(p.body) }));
       const job = permissions.row(Number(row.ref));
-      const visible = owners && !includePeers && job && permissions.canRead(job);
       const assignment = {
         kind: 'assigned',
         at: String(row.created_at),
-        text: clean(visible ? job.goal : row.body, 500),
+        text: clean(row.body, 500),
       };
-      if (visible && receipts.length && job.result) receipts[receipts.length - 1].text = clean(job.result);
+      // All dashboards use room messages. Only task endpoints read the participant result.
       const latest = receipts.at(-1) ?? assignment;
       const status = job && permissions.state(job);
       const state =

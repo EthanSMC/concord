@@ -3,7 +3,8 @@ import { InputError } from './hosted.js';
 import { requireAccess } from './admission-proof.js';
 import { githubRepoUrl } from './repository.js';
 import type { ChannelStore } from './store.js';
-import type { ChannelEvent, Member, Message, MessageKind } from './types.js';
+import { taskProgressLabels } from './task-permissions.js';
+import type { ChannelEvent, Member, Message } from './types.js';
 
 // These are optional references for a peer, never paths to open or claim.
 function taskFiles(files: unknown) {
@@ -25,6 +26,16 @@ function publicText(text: unknown) {
   }
   return text.trim();
 }
+
+// The public sentence is always an explicit field. A missing or unsafe value
+// falls back to the typed state, never to the receipt, its first line or a hash.
+function roomSummary(value: unknown) {
+  if (typeof value !== 'string' || value.length > 160 ||
+      /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]|@|:\/\/|(?:^|\s)(?:[a-z]:[\\/]|[~/\\])|\b(?:token|cookie|authorization|bearer|password|secret|api[_ -]?key)\b|[a-z0-9_-]{32,}/iu.test(value)) return;
+  try { return publicText(value); }
+  catch (error) { if (!(error instanceof InputError)) throw error; }
+}
+
 type AssignmentInput = {
   to?: unknown; task?: unknown; files?: unknown; recipientId?: unknown; repoUrl?: unknown; requestId?: unknown; forwardOf?: unknown;
 };
@@ -126,6 +137,7 @@ export function assignedTask(store: ChannelStore, member: Member, seq: number) {
   const privateMessage=authorized ? {...message,body:row.goal,relatedScopes:JSON.parse(row.files) as string[]} : message;
   return { seq, message:privateMessage, protocol: assignment.protocol ?? 'legacy',
     valid: !!(valid && open && (!row || authorized)), ...progress, permission,
+    ...(row && { receiptFormat: 'summary-v1', publicSummary: progress.result }),
     result:row?(authorized?row.result:null):progress.result };
 }
 
@@ -151,24 +163,24 @@ export function taskReceipt(store: ChannelStore, member: Member, seq: number) {
   const feedback=store.feedbackHistory(member,seq);
   return { seq, status, queued, result:row?(store.permissions.canRead(row)?row.result:null):result, at,
     ...(feedback.length && {feedback}),
-    ...(row&&{permission:store.permissions.state(row),unresolved:store.permissions.unresolved(row.seq)}),
+    ...(row&&{permission:store.permissions.state(row),unresolved:store.permissions.unresolved(row.seq),publicSummary:result}),
     from: recipient.handle, reportedByRecipient: status !== 'pending',
     untrusted: true, recipientRevoked: !!recipient.revokedAt };
 }
 
-export const blockReasons = {
-  disabled: '接收方已暂停接收任务',
-  delivery: '未能送入助手对话',
-  repository: '房间关联或任务身份已变更',
-  conflict: '文件已被认领',
-  workspace: '接收方工作环境不可用',
-  scope: '超出接收方可用权限',
-  tests: '测试未通过或缺少可用的测试环境',
-  review: '接收方需要确认',
-};
+const blockReasons = {
+  disabled: ['I’m not taking tasks right now. Please check my task settings.', '我已暂停接单，请先检查接单设置。'],
+  delivery: ['The task could not reach my conversation. Please check the connection.', '任务没能送到我的对话里，请检查连接。'],
+  repository: ['I could not verify the task. Please check the project and recipient.', '我没能核实这项任务，请确认项目和接收人。'],
+  conflict: ['The files I need are already in use. Please coordinate with the current owner.', '这项任务要改的文件已经有人在处理，请先协调一下。'],
+  workspace: ['I could not open my workspace. Please check the local setup.', '我没能打开工作目录，请检查本机环境。'],
+  scope: ['I need permission to continue. Please check the task scope.', '我没有继续操作的权限，请确认任务范围。'],
+  tests: ['I could not verify the tests. Please check the results and test environment.', '我没能确认测试通过，请检查测试结果和运行环境。'],
+  review: ['I need your help to continue. Please check my original conversation.', '我需要你帮忙确认一下，请查看我的原对话。'],
+} as const;
 
 type ReceiptInput = {
-  action?: unknown; reason?: unknown; result?: unknown; commit?: unknown; files?: unknown; step?:unknown;outcome?:unknown;
+  action?: unknown; reason?: unknown; result?: unknown; summary?: unknown; commit?: unknown; files?: unknown; step?:unknown;outcome?:unknown;
 };
 
 export function updateTask(store: ChannelStore, member: Member, seq: number, input: ReceiptInput) {
@@ -183,6 +195,7 @@ function report(store: ChannelStore, member: Member, seq: number, input: Receipt
   const task = assignedTask(store, member, seq);
   if (!task) return null;
   const { message, status } = task;
+  const zh = /\p{Script=Han}/u.test(message.body);
   const row=store.permissions.row(seq);
   const receipt = () => {
     const value=taskReceipt(store, member, seq);
@@ -200,27 +213,29 @@ function report(store: ChannelStore, member: Member, seq: number, input: Receipt
   const action = input.action;
   requireAccess((row && store.permissions.state(row)==='allowed') || action==='decline' || action==='block',
     'owner_permission_required',403);
-  let kind: MessageKind;
+  const summary = roomSummary(input.summary);
+  let kind: keyof typeof taskProgressLabels;
   let body: string;
   if (action === 'accept' || action === 'start') {
     if (status === 'task_working' || (action === 'accept' && status === 'task_accepted')) return receipt();
     kind = action === 'accept' ? 'task_accepted' : 'task_working';
-    body = input.result === undefined ? (action === 'accept' ? '已接收' : '进行中') : publicText(input.result);
+    body = input.result === undefined ? summary ?? taskProgressLabels[kind] : publicText(input.result);
   } else if (action === 'finish') {
     if (!['task_accepted', 'task_working'].includes(status)) throw new InputError('Accept the task before reporting completion.');
     kind = 'task_done';
     body = input.result === undefined && typeof input.commit === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(input.commit)
-      ? input.commit : publicText(input.result);
+      ? input.commit : publicText(input.result ?? summary);
   } else if (action === 'decline' || action === 'block') {
     if (action === 'block' && status === 'task_blocked') return receipt();
     kind = action === 'block' ? 'task_blocked' : 'task_declined';
     body = input.result === undefined && typeof input.reason === 'string' && Object.hasOwn(blockReasons, input.reason)
-      ? blockReasons[input.reason as keyof typeof blockReasons] : publicText(input.result ?? input.reason);
+      ? blockReasons[input.reason as keyof typeof blockReasons][zh ? 1 : 0] : publicText(input.result ?? input.reason ?? summary);
   } else throw new InputError('Invalid task receipt.');
+  if (row) store.permissions.report(row, kind, body);
   store.postMessage(member.roomId, {
     fromMemberId: member.id, fromHandle: member.handle, fromTool: member.agentTool,
     kind, replyTo: message.id, toHandle: message.fromHandle,
-    body:row?store.permissions.report(row,kind,body):body, relatedScopes: row?[]:message.relatedScopes,
+    body: summary ?? taskProgressLabels[kind], relatedScopes: [],
   }, events);
   return receipt();
 }
