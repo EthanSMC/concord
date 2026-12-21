@@ -753,7 +753,7 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         seq: z.number().int().positive().safe(),
         action: z.enum(['status','read','accept','start','block','decline','finish','check','begin','resolve','cancel']).default('status'),
         result: z.string().max(2000).optional().describe('Sanitized detail for authorized task participants. Keep sensitive artifacts local.'),
-        summary: z.string().optional().describe('One public sentence, up to 160 characters. Omit for status only.'),
+        summary: z.string().optional().describe('One verified public sentence in the sender’s language, up to 160 characters. Omit for status only.'),
         step:z.string().max(96).optional(),outcome:z.enum(['done','not_applied','unknown']).optional(),
         access_key: accessKeyField,
       },

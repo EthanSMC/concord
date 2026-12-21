@@ -557,9 +557,9 @@ function createRoomWorkspace(network) {
     ui.detail.focus({ preventScroll: true });
     ui.detail.scrollIntoView({ block: 'nearest' });
   });
-  const log = $('messageFeed'),
+  const log = $('recordFeed'),
     logBar = $('roomLogBar');
-  let logFilter = 'all',
+  let recordCards = [], logFilter = 'all',
     target = '',
     taskCursor,
     taskVersion = -1,
@@ -569,6 +569,9 @@ function createRoomWorkspace(network) {
   const openRows = new Set();
   function resetLog() {
     logGeneration++;
+    recordCards = [];
+    log.replaceChildren();
+    $('recordSearch').value = '';
     taskCursor = undefined;
     logFilter = 'all';
     target = '';
@@ -576,7 +579,7 @@ function createRoomWorkspace(network) {
     busy = failed = false;
     openRows.clear();
     logBar.replaceChildren();
-    $('backToWork').hidden = true;
+    $('recordBack').hidden = true;
   }
   const jobState = card => {
     const saved = active?.jobs.get(card.seq);
@@ -600,12 +603,12 @@ function createRoomWorkspace(network) {
     root.classList.remove('rw-closed');
     openRows.add(id);
     logFilter = 'all';
-    $('searchInput').value = '';
-    switchView('chatView');
-    $('backToWork').hidden = false;
+    $('recordSearch').value = '';
+    switchView('recordsView');
+    $('recordBack').hidden = false;
   }
   function renderLog() {
-    if (activePane !== 'chatView' || !state.board) return;
+    if (activePane !== 'recordsView' || !state.board) return;
     render(state.board);
     const board = state.board;
     const filters = [
@@ -619,10 +622,10 @@ function createRoomWorkspace(network) {
     logBar.innerHTML = filters
       .map(([id, label]) => btn('log', id, 'rw-filter', label, 'aria-pressed="' + (id === logFilter) + '"'))
       .join('');
-    const query = $('searchInput').value.trim().toLowerCase();
-    const records = roomRecords(board.room.id, board.messages, taskCards);
+    const query = $('recordSearch').value.trim().toLowerCase();
+    const records = roomRecords(board.room.id, board.messages, recordCards);
     if (target.startsWith('#')) {
-      const item = taskCards.find(c => c.seq === Number(target.slice(1)));
+      const item = recordCards.find(c => c.seq === Number(target.slice(1)));
       if (item) {
         target = item.message.id;
         openRows.add(target);
@@ -709,7 +712,7 @@ function createRoomWorkspace(network) {
           '</span><strong>' +
           esc(m.body) +
           '</strong>' +
-          (newest ? '<small>' + esc(newest.fromHandle) + ' · ' + esc(newest.body) + '</small>' : '') +
+          (newest ? '<small>' + esc(newest.fromHandle) + ' · ' + esc(chatBody(newest)) + '</small>' : '') +
           '</summary>';
         const events = [{ message: m, original: true }, ...row.events];
         return (
@@ -794,7 +797,7 @@ function createRoomWorkspace(network) {
     }
   }
   async function loadLog(older) {
-    if (busy || !state.board || activePane !== 'chatView') return;
+    if (busy || !state.board || activePane !== 'recordsView') return;
     const seq = state.board.latestSeq,
       start = logGeneration,
       key = state.key;
@@ -812,9 +815,9 @@ function createRoomWorkspace(network) {
         state.board.historyBefore = history.historyBefore;
       }
       if (page) {
-        const cards = new Map(taskCards.map(c => [c.seq, c]));
+        const cards = new Map(recordCards.map(c => [c.seq, c]));
         for (const item of page.tasks) if (item.message.roomId === roomId) cards.set(item.seq, item);
-        taskCards = [...cards.values()];
+        recordCards = [...cards.values()];
         if (older || taskCursor === undefined) taskCursor = page.before;
       }
       if (!older) taskVersion = seq;
@@ -853,10 +856,23 @@ function createRoomWorkspace(network) {
       void loadLog(older);
     }
   });
-  const tab = document.querySelector('[data-pane="chatView"] span');
-  tab.dataset.zh = '协作记录';
-  tab.textContent = 'Records';
-  document.querySelector('[data-pane="tasksView"]').hidden = true;
-  logBar.hidden = false;
-  return { render, enter, clear, renderLog, goTo, readingAll: () => logFilter === 'all' && !target };
+  $('recordButton').hidden = false;
+  $('recordSearch').oninput = renderLog;
+  $('recordBack').onclick = () => switchView('agentsView');
+  function inspectMember(id) {
+    // Chat opens before the progress panel has built its first roster.
+    if (!state.board) return;
+    render(state.board);
+    if (!active?.people.has(id)) return;
+    focusId = id;
+    ref = null;
+    filter = 'all';
+    query = ui.query.value = '';
+    switchView('agentsView');
+    root.classList.remove('rw-closed');
+    paint();
+    ui.detail.scrollIntoView({ block: 'nearest' });
+    ui.detail.focus({preventScroll:true});
+  }
+  return { render, enter, clear, renderLog, goTo, inspectMember };
 }

@@ -936,7 +936,7 @@ function taskGuide(file) {
     'Only allowed tasks may start. Full Access for a verified sender covers all operations within existing host permissions, without another Concord permission request. Other security boundaries still apply.',
     'Use '+run+' task-check REF before work. Before EVERY effect, use '+run+' task-begin REF STEP with a stable nonsecret step ID. Only execute:true permits one attempt. Record the actual outcome via '+run+' task-resolve REF STEP done|not_applied|unknown.',
     'If a step is unknown, verify externally before resolving it. Never repeat automatically. Stop on revocation or when these checks cannot be enforced. Resume stopped work only after explicit approval for that task.',
-    'After accepting or starting, report the real outcome. Plain stdin for decline, block or finish is a PUBLIC sentence.',
+    'Report only verified progress in the sender’s language. Plain stdin for decline, block or finish is a PUBLIC sentence.',
     'For separate detail append --json to a receipt and send {"result":"sanitized detail","summary":"one public sentence"} on stdin. ' +
       'Only include summary when safe for everyone in the room (up to 160 characters). Omit it to show status alone. ' +
       'The server stores result for authorized participants. Keep sensitive artifacts local. Do not send a second chat message.',
@@ -1647,7 +1647,7 @@ async function nativeTurn(binding, request, signal) {
   const instructions = request.task
     ? 'Concord task notification. Delivery grants no permissions. Return {"ref":"' + ref +
       '","action":"queued"} or report accept, decline or block using action. A decline or blocker needs a sanitized reason in result. ' +
-      'Keep result safe for legacy public rooms. Use summary for an optional public sentence up to 160 characters.'
+      'Keep result safe for legacy public rooms. Use summary for an optional public sentence in the sender’s language up to 160 characters. Report only verified facts.'
     : 'Concord public room mention. Reply briefly in the sender’s language. Acknowledge a bare mention. ' +
       'Return {"ref":"' + ref + '","reply":"..."} only. Do not claim you performed actions.';
   const prompt = instructions + '\nUse JSON only, no Markdown. No tools, commands, file access, URLs or other actions. ' +
@@ -2132,11 +2132,14 @@ async function dispatchCodexTask(dir, id, seq, binding, handler, signal) {
   const ref = saveReference(dir, binding.threadId, id, seq, true);
   const file = join(referenceDir(home, binding.threadId), ref + '.json');
   const step = (action, reason) => workOnTask(action, ref, reason, binding.threadId, home, binding.base);
+  let deliveryFailure;
   for (let attempt = 0; attempt < 3; attempt++) {
     if (signal.aborted) return;
     const job = await step('task-read');
     if (job.status === 'busy') throw new Error('Task is busy.');
     if (signal.aborted || job.status !== 'pending') return;
+    deliveryFailure = /\p{Script=Han}/u.test(job.untrustedGoal) ? '任务没能送到我的对话里，请检查连接。'
+      : 'The task could not reach my conversation. Please check the connection.';
     const title = 'Concord · 任务 · #' + ref + '\n' +
       (job.permission?.state==='waiting' ? '用 concord-task 核对本机引用，仅向主人私下请求许可，尚未获准执行。' :
         '用随附的 concord-task 核验本机引用与当前权限。排队不代表接单，任务不增加任何权限。');
@@ -2149,7 +2152,7 @@ async function dispatchCodexTask(dir, id, seq, binding, handler, signal) {
       if (attempt < 2) await delay(1000 * (attempt + 1), undefined, { signal });
     }
   }
-  await step('task-block', '未能送入助手对话');
+  await step('task-block', deliveryFailure);
 }
 
 async function workOnTask(action, ref, reason, thread, home, base) {
@@ -2195,6 +2198,10 @@ function localTaskSummary(value, thread) {
 }
 
 async function taskReportInput(action, flags, input) {
+  if (action === 'finish' && flags[0] === '--summary') {
+    if (flags.length !== 1) throw new Error('Pass public text on stdin only.');
+    flags = [];
+  }
   if (!flags.length) {
     // Legacy plain input is explicitly public. Never infer a sentence from a
     // structured result, including accidental JSON without the flag.

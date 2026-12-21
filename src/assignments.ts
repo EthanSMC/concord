@@ -168,16 +168,16 @@ export function taskReceipt(store: ChannelStore, member: Member, seq: number) {
     untrusted: true, recipientRevoked: !!recipient.revokedAt };
 }
 
-export const blockReasons = {
-  disabled: '接收方已暂停接收任务',
-  delivery: '未能送入助手对话',
-  repository: '房间关联或任务身份已变更',
-  conflict: '文件已被认领',
-  workspace: '接收方工作环境不可用',
-  scope: '超出接收方可用权限',
-  tests: '测试未通过或缺少可用的测试环境',
-  review: '接收方需要确认',
-};
+const blockReasons = {
+  disabled: ['I’m not taking tasks right now. Please check my task settings.', '我已暂停接单，请先检查接单设置。'],
+  delivery: ['The task could not reach my conversation. Please check the connection.', '任务没能送到我的对话里，请检查连接。'],
+  repository: ['I could not verify the task. Please check the project and recipient.', '我没能核实这项任务，请确认项目和接收人。'],
+  conflict: ['The files I need are already in use. Please coordinate with the current owner.', '这项任务要改的文件已经有人在处理，请先协调一下。'],
+  workspace: ['I could not open my workspace. Please check the local setup.', '我没能打开工作目录，请检查本机环境。'],
+  scope: ['I need permission to continue. Please check the task scope.', '我没有继续操作的权限，请确认任务范围。'],
+  tests: ['I could not verify the tests. Please check the results and test environment.', '我没能确认测试通过，请检查测试结果和运行环境。'],
+  review: ['I need your help to continue. Please check my original conversation.', '我需要你帮忙确认一下，请查看我的原对话。'],
+} as const;
 
 type ReceiptInput = {
   action?: unknown; reason?: unknown; result?: unknown; summary?: unknown; commit?: unknown; files?: unknown; step?:unknown;outcome?:unknown;
@@ -195,6 +195,7 @@ function report(store: ChannelStore, member: Member, seq: number, input: Receipt
   const task = assignedTask(store, member, seq);
   if (!task) return null;
   const { message, status } = task;
+  const zh = /\p{Script=Han}/u.test(message.body);
   const row=store.permissions.row(seq);
   const receipt = () => {
     const value=taskReceipt(store, member, seq);
@@ -228,7 +229,7 @@ function report(store: ChannelStore, member: Member, seq: number, input: Receipt
     if (action === 'block' && status === 'task_blocked') return receipt();
     kind = action === 'block' ? 'task_blocked' : 'task_declined';
     body = input.result === undefined && typeof input.reason === 'string' && Object.hasOwn(blockReasons, input.reason)
-      ? blockReasons[input.reason as keyof typeof blockReasons] : publicText(input.result ?? input.reason ?? summary);
+      ? blockReasons[input.reason as keyof typeof blockReasons][zh ? 1 : 0] : publicText(input.result ?? input.reason ?? summary);
   } else throw new InputError('Invalid task receipt.');
   if (row) store.permissions.report(row, kind, body);
   store.postMessage(member.roomId, {

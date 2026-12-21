@@ -146,3 +146,25 @@ test('legacy rooms require original owner proof and a shortcut never grants acce
   assert.equal((await request('human', a.id, undefined, cookie)).status, 401);
   assert.equal((await request('human/bind', short, { adminToken: other.adminToken }, cookie)).status, 401);
 });
+
+test('room switcher shows only authorized activity metadata and reflects revocation', async t=>{
+  const {store,account,request}=await setup(t);
+  const a=await account('Alex'), b=await account('Sam');
+  const r=store.createRoom('Shared'), privateRoom=store.createRoom('Private');
+  store.humans.link(b.id,r.id,null);
+  store.humans.link(b.id,privateRoom.id,null);
+  const member=store.createMember(r.id,{owner:'Alex',agentTool:'human'});
+  store.humans.link(a.id,r.id,member.id);
+  const latest=store.postMessage(r.id,{fromHandle:'Sam',fromTool:'human',body:'only in chat'});
+  const index=async()=> (await a.call('human/rooms')).json();
+  const rows=await index();
+  assert.equal(rows.rooms.length,1);
+  assert.equal(rows.rooms[0].lastSeq,latest.seq);
+  assert.equal(rows.rooms[0].lastAt,latest.createdAt);
+  assert.doesNotMatch(JSON.stringify(rows),/Private|only in chat|Sam|cc_|cjoin_|cadm_/);
+  assert.equal((await request('human/rooms',r.adminToken)).status,401);
+  assert.equal((await request('human/rooms',member.token)).status,401);
+  assert.equal((await request('human/rooms',a.id,undefined,b.cookie)).status,401);
+  assert.ok(store.revokeMember(r.id,member.id));
+  assert.deepEqual((await index()).rooms,[]);
+});

@@ -24,23 +24,8 @@
 #humanRoomPanel .cn-room-mine .cn-mark {width:32px;height:32px; border:2px solid var(--bg);flex:none;border-radius:10px;}
 #humanRoomPanel .cn-room-mine svg { transform:none; stroke-width:2!important; }
 #humanRoomPanel .cn-room-choice > svg { color:var(--sub);width:16px;height:16px;transform:none; }
-#app .topbar { gap:14px; padding-inline:clamp(15px,3.4vw,50px); }
-#app .room-heading { flex:1; }
-#app #roomBack { color:var(--muted); background:var(--panel); border-radius:10px; }
-#app #roomBack:hover {color:var(--accent); background:var(--wash);box-shadow:none;}
-#app #roomBadgeBtn { font-size:17px; letter-spacing:-.02em; }
-#app #roomBadgeBtn::before { content:'#'; margin-right:5px; color:var(--accent); font-weight:580; }
-#app #peopleBtn { gap:6px;font-size:13px; }
-#app #peopleBtn[aria-expanded=true] {background:var(--wash);color:var(--accent);}
-#app #memberCount { font-variant-numeric:tabular-nums; }
-#app #inviteBtn { height:37px; padding-inline:14px; border-radius:10px;font-size:13px; }
-#app .nav { padding-inline:clamp(15px,3.4vw,50px); height:51px; }
-#app .nav-btn { font-size:14px; }
-#app #agentsView,#app #chatView,#app #activityView,#app #decisionsView { background:var(--panel); }
-#app .people { background:var(--bg); }
+#app #agentsView,#app #activityView,#app #decisionsView { background:var(--panel); }
 #app .people-title { margin-bottom:14px; }
-#app .member-row { padding-block:10px; }
-#app .member-info .member-meta { margin-top:4px; }
 #app .conversation { max-width:990px; padding:24px clamp(14px,3.4vw,40px); }
 #app .decision-item { padding:20px; background:var(--bg); border:1px solid var(--border);border-radius:14px;margin-bottom:12px; }
 #app .modal { border-radius:19px; }
@@ -175,22 +160,7 @@
   #roomWorkspace .rw-open { padding:13px 14px; }
   #rw-list { gap:10px; }
 }
-@media(max-width:760px) {
-  #app .topbar {gap:6px; padding-inline:13px;}
-  #app #peopleBtn {gap:4px;}
-  #app #roomBack {padding:0 9px;}
-  #app .room-heading {max-width:none;}
-  #app .nav {height:46px;gap:18px;}
-  #app .nav-btn {font-size:13px;}
-  #app .room-members-label {font-size:12px;}
-  #app .topbar .spacer {display:none;}
-  #app #inviteBtn {padding-inline:10px;}
-  #app .conversation {padding:15px;}
-}
 @media(max-width:520px) {
-  #app .nav {gap:15px;padding:0 13px;}
-  #app #roomBadgeBtn {font-size:15px;}
-  #app .room-members-label {display:none;}
   #humanRoomPanel {margin:20px auto;padding-inline:13px;}
   #humanRoomPanel .cn-room-choice {gap:9px;padding:13px;}
   #humanRoomPanel .cn-room-mine .cn-mark {width:26px;height:26px;margin-left:-9px;}

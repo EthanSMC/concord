@@ -300,3 +300,26 @@ test('a room without my agents contributes public work and routes but never priv
   assert.equal(revoked.peers?.length, 0);
   assert.equal(revoked.tasks.length, 0);
 });
+
+test('first member click in chat loads the current roster and reveals only a member of this room', () => {
+  const start = workspace.indexOf('function inspectMember(id)');
+  const end = workspace.indexOf('return { render, enter, clear', start);
+  assert.ok(start >= 0 && end > start);
+  const select = new Function('board', 'member', `
+    const state = { board }, calls = [];
+    let active = null, focusId, ref, filter, query;
+    const ui = { query: {}, detail: {
+      focus() { calls.push('focus') }, scrollIntoView() { calls.push('scroll') }
+    }};
+    const root = { classList: { remove(name) { calls.push(name) } } };
+    function switchView(view) { calls.push(view) }
+    function render(current) { active = { people: new Set(current.members) } }
+    function paint() { calls.push(focusId) }
+    ${workspace.slice(start, end)}
+    inspectMember(member);
+    return calls;
+  `);
+  assert.deepEqual(select(null, 'other'), []);
+  assert.deepEqual(select({ members: ['a'] }, 'other'), []);
+  assert.deepEqual(select({ members: ['a', 'b'] }, 'b'), ['agentsView', 'rw-closed', 'b', 'scroll', 'focus']);
+});

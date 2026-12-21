@@ -101,12 +101,17 @@ export class Humans {
     this.db.prepare('DELETE FROM human_rooms WHERE member_id=?').run(memberId);
   }
 
-  rooms(id: string) {
+  rooms(id: string, activity = false) {
+    // Only the switcher requests activity. Recheck the grant on every read
+    // and keep message text, senders and room credentials out of the list.
     return this.db.prepare(`SELECT r.id,r.name,r.created_at AS createdAt,
+      ${activity ? 'last.seq AS lastSeq, last.created_at AS lastAt,' : ''}
       CASE WHEN hr.member_id IS NULL THEN 'admin' ELSE 'member' END AS role
       FROM human_rooms hr JOIN rooms r ON hr.room_id=r.id LEFT JOIN members m ON hr.member_id=m.id
+      ${activity ? 'LEFT JOIN messages last ON last.seq=(SELECT MAX(seq) FROM messages WHERE room_id=r.id)' : ''}
       WHERE hr.human_id=? AND (hr.member_id IS NULL OR (m.room_id=r.id AND m.agent_tool='human' AND m.revoked_at IS NULL))
-      ORDER BY r.created_at DESC`).all(id) as { id: string; name: string; role: string; createdAt: string }[];
+      ORDER BY ${activity ? 'last.seq DESC,' : ''} r.created_at DESC, r.id`).all(id) as
+      { id: string; name: string; role: string; createdAt: string; lastSeq?: number | null; lastAt?: string | null }[];
   }
 
   publicProfiles(room: string) {
