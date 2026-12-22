@@ -291,3 +291,38 @@ reported receipt. Uncertain delivery stays marked for checking. For older receip
 use `follow SESSION status --before N` with the returned `before` value. Access
 ends when the account leaves the room. Start a fresh subscription after rejoining.
 On hosts without a verified private channel, use the existing read-only observation command.
+
+## Cross-device delivery acceptance
+
+This is an isolated maintainer test. The relay carries only short-lived pairing
+material and encrypted synthetic fixtures. It requires explicit operator approval
+for that run. Normal room operation does not depend on a test relay.
+
+1. Review the same source commit at both ends and compare the fixed client, test
+   and runner hashes. Each end uses Node 22 and an existing, matching Codex CLI.
+   The host uses the repository's existing development dependencies. The peer
+   needs only Node built-ins, the standalone client and the four fixture scripts
+   `codex-pair.mjs`, `peer-transport.mjs`, `receipt-pair.mjs` and `receipt-relay.mjs`.
+2. Choose a fresh 12-hex run identifier. In separate temporary checkouts, run
+   `node test/peer-transport.mjs prepare ROLE RUN` as `host` and `mini` respectively.
+   Verify the run, suite hash, expiry and both role-bound fingerprints using
+   the original authenticated Task. Only compare digests. Never exchange key
+   files, bearer credentials, private URLs or account details.
+3. The operator can run `peer-mailbox.mjs` on a private, isolated network for this
+   run. It accepts exactly two role digests, a suite and a short expiry. Keep
+   its ephemeral configuration outside Git, with no application credentials,
+   data volume or published port. The HTTPS route is specific to this run.
+4. Run `node --import tsx test/peer-transport.mjs run host RUN MINI_FINGERPRINT`
+   and `node test/peer-transport.mjs run mini RUN HOST_FINGERPRINT`. Authenticate
+   both peers and verify a complete round trip before the timed test. A directory
+   appearing on one machine or a successful upload proves nothing about the peer.
+5. Require matching independent transcripts for 49 fixture packets and 40 busy
+   turn deliveries. For each of tasks and mentions require ten per direction,
+   at least 19 out of 20 receipts within two seconds, no wrong turn, duplicate
+   or execution. The timer starts at the sending client and ends on its verified
+   receipt. The disposable Codex hosts use local simulated inference. These
+   results do not certify the production data path or a particular desktop app.
+6. Stop on expiry, interruption or a mismatch. Never replay an uncertain write.
+   Discard an unused local bundle with `node test/peer-transport.mjs discard ROLE RUN`.
+   Remove the temporary HTTPS route, relay and configuration, verify normal
+   service and compare the two cleanup reports before accepting the result.
