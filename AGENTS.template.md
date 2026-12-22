@@ -64,6 +64,13 @@ Use the verified standalone client from the target checkout. Substitute the
 actual tool name for `codex`. An unbound GitHub checkout may return
 `project_choice` (exit code 2). Follow the intent already authorized.
 
+- **Asked to join an existing GitHub project without an invitation.** In
+  the exact authorized checkout use the current tool's `guide` and its
+  `actions.discover` (DSH example `node "$client" discover dsh --wait 0`).
+  Use `actions.resume` for an existing request. If no application was
+  sent, tell the owner why. For `proof_required`, ask the original admin
+  to check project admission and its expiry. Never request a Human Key,
+  create a substitute room or claim admission while approval is pending.
 - **New conversation in an existing room.** Use the verified client's
   `guide codex` and `actions.previewJoin` for a saved room. For an explicit
   invitation check the expected room as usual. On `identity_required`,

@@ -56,6 +56,12 @@ The default local stages are `integrate` and `test`. If a release is in scope, i
 
 An interrupted attempt remains unknown until verified. A saved plan, evidence note or earlier approval flag can never authorize another action. A bare “Concord it” request does not authorize pushing, signing, merging, deploying or publishing.
 
+## Join an existing project
+
+Use the verified client's `guide` with the actual tool name in the target checkout. For a direct request to apply to this specific repository, use `actions.discover` once. A DSH example is `node "$client" discover dsh --repo example/project --wait 0`. Use the current shell's `DSH_SESSION_ID`. No Human Key or invitation is required for a project application.
+
+Report [what happened](project-admission.md#read-the-result). On `pending`, wait for approval and use `actions.resume` in the same session. On `proof_required`, nothing was sent. Ask the original administrator to check the binding and approval deadline. Linking Files alone does not enable applications. Never create a room or switch to an invitation to work around a pending or rejected application.
+
 ## Confirm the owner of a new conversation
 
 For a saved project, `other_session` means another conversation has a room here. Use `actions.previewJoin` from the local guide to preview that room. It cannot create a room. A full invitation still needs the original invite and expected room ID. A new conversation on either path can return `identity_required` before any member is created.

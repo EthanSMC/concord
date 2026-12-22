@@ -224,10 +224,10 @@ test('file center is opt-in, normalized, scoped to the room, and returned on inv
     'https://github.com/example/docs?token=private', 'javascript:alert(1)', 'file:///private/secret',
     'https://github.com/example/docs#key', 'https://github.com/example/docs/extra']) {
     assert.equal(publicRepoUrl(address), null);
-    await assert.rejects(run(['connect', 'test'], { CONCORD_REPO_URL: address }, dir, url), /GitHub/);
+    await assert.rejects(run(['connect', 'test', '--private'], { CONCORD_REPO_URL: address }, dir, url), /GitHub/);
   }
   assert.equal(store.listRooms().length, 0);
-  const owner = await run(['connect', 'test'], { CONCORD_REPO_URL: 'git@github.com:example/Docs.git' }, dir, url);
+  const owner = await run(['connect', 'test', '--private'], { CONCORD_REPO_URL: 'git@github.com:example/Docs.git' }, dir, url);
   const room = store.getRoom(owner.roomId)!;
   assert.equal(room.repoUrl, project);
   assert.equal(owner.fileCenter.url, project);
