@@ -130,3 +130,15 @@ test('removing trust between authorization and linking invalidates the outstandi
   assert.equal(store.network.snapshot(person.id).agents.length, 0);
   assert.equal(store.intake.status(store.getMemberById(result.session)!).mode, 'chat_only');
 });
+
+test('an existing local account conflict blocks automatic identification and never silently switches people', async t => {
+  const { pair, invoke, fresh, guest, room, store, person } = await setupSessions(t);
+  await pair();
+  await invoke(fresh, ['human', 'use'], {}, guest.key);
+  assert.equal((await invoke(fresh, ['device-status', 'codex'])).state, 'account_conflict');
+  assert.equal((await invoke(fresh, ['project-link', 'codex'])).state, 'account_conflict');
+  const confirm = await invoke(fresh, ['join', 'codex', room.id], { CONCORD_JOIN_KEY: room.joinToken });
+  assert.deepEqual(confirm.choices, ['once', 'later', 'cancel']);
+  assert.equal(store.network.snapshot(person.id).agents.length, 0);
+  assert.equal(store.network.snapshot(guest.id).agents.length, 0);
+});

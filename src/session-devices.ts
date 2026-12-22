@@ -88,6 +88,14 @@ export class SessionDevices {
       .get(id, person);
   }
 
+  // A pre-existing local account may veto device reuse, but cannot enroll
+  // or revoke a device, list others, or inspect a different account.
+  matches(person: string, body: unknown, service: string) {
+    const data = parse(z.strictObject({ deviceId }), body);
+    return { matches: !!this.db.prepare(`SELECT 1 FROM session_devices
+      WHERE id=? AND person=? AND service=? AND revoked_at IS NULL`).get(data.deviceId, person, service) };
+  }
+
   prove(body: unknown, service: string) {
     const data = parse(request, body);
     return this.store.intake.atomic(() => {

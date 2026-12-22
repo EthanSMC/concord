@@ -616,6 +616,10 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           }
           return sendJson(res, 200, accountMode(store, session, modeAction[1] as 'read'|'review'|'save', data));
         }
+        if (post && pathname === '/api/human/network/device-match') {
+          if (session) return sendJson(res, 403, { error: 'Saved account required.' });
+          return sendJson(res, 200, store.sessionDevices.matches(id, data, expectedOrigin));
+        }
         if (post && pathname === '/api/human/network/permit') {
           if (session) return sendJson(res, 403, { error: 'Saved account required.' });
           return sendJson(res, 200, store.network.permit(id, data));

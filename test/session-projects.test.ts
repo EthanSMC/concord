@@ -7,6 +7,9 @@ import { promisify } from 'node:util';
 import { test, type TestContext } from 'node:test';
 import { machine, origin } from './access-fixture.js';
 import { setupSessions } from './session-device-fixture.js';
+import { controller } from './task-policy-fixture.js';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
 async function until(check: () => boolean, message: string) {
   for (let i = 0; i < 300; i++) {
@@ -310,6 +313,7 @@ test('a room owner cannot consent as another person and an ordinary account cann
   const options = await (await control({ action: 'list' })).json();
   assert.equal(options.approvals.length, 1);
   assert.equal(options.approvals[0].account, 'Teammate');
+  assert.equal(options.approvals[0].deviceId, undefined);
   delegation.scope = options.approvals[0].reviewers[0].scope;
   const grant = { action: 'delegate', consentId, delegation };
   assert.equal((await other(grant, {}, 'project')).status, 403);
@@ -351,6 +355,14 @@ test('the CLI wait is bounded, reaps on cancellation or revocation, and claims o
   const cancelled = await start();
   await f.invoke(cancelled.who, ['project-cancel', 'codex']);
   await until(() => waits().length === 0, 'cancelled worker should exit');
+  assert.equal(f.members().length, 1);
+  const localStop = await start();
+  const result = await f.invoke(localStop.who, ['project-cancel', 'codex'], { CONCORD_NETWORK_AUTO: '0' });
+  assert.equal(result.state, 'cancelled');
+  assert.equal(result.remote, 'unconfirmed');
+  await until(() => waits().length === 0, 'local opt-out should stop the original wait');
+  await f.decide(localStop.id);
+  assert.equal((await f.status(localStop.who)).state, 'cancelled');
   assert.equal(f.members().length, 1);
   const joined = await start();
   await f.decide(joined.id);
@@ -409,4 +421,59 @@ test('an offline reviewer gets one private host notice on reconnect, without pub
   } finally {
     await stop();
   }
+});
+
+test('MCP check-ins notify only the appointed reviewer and omit the private application details', async t => {
+  const f = await setupProject(t);
+  await f.delegate();
+  const application = await f.check();
+  const peer = f.store.createMember(f.room.id, { owner: 'second', agentTool: 'codex' });
+  for (const member of [f.a, peer]) {
+    const client = new Client({ name: 'private-review', version: '1' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(f.base + '/mcp'),
+      { requestInit: { headers: { Authorization: 'Bearer ' + member.token } } }));
+    try {
+      const result = await client.callTool({ name: 'channel_checkin', arguments: { task: 'Review docs' } });
+      const body = JSON.stringify(result.content);
+      assert.equal(body.includes('member-requests ' + f.a.id), member.id === f.a.id);
+      for (const marker of [application.requestId, f.deviceId, f.person.id, 'Alex', 'Mini']) assert(!body.includes(marker));
+    } finally { await client.close(); }
+  }
+});
+
+test('full membership respects selected senders, future-member Full Access and later exclusions', async t => {
+  const f = await setupProject(t);
+  const { store, room, a } = f;
+  const selected = store.createMember(room.id, { owner: 'Specific', agentTool: 'codex' });
+  const future = store.createMember(room.id, { owner: 'Future', agentTool: 'codex' });
+  controller(store, selected).mode('full_access', [a]);
+  const policy = controller(store, future);
+  policy.except();
+  await f.delegate();
+  const pending = await f.check();
+  await f.decide(pending.requestId);
+  const joined = await f.status();
+  assert.throws(() => store.intake.requireOpen(room.id, selected.id, joined.session), /sender_not_trusted/);
+  store.intake.requireOpen(room.id, future.id, joined.session);
+  policy.except([store.getMemberById(joined.session)!]);
+  assert.throws(() => store.intake.requireOpen(room.id, future.id, joined.session), /sender_not_trusted/);
+  assert.throws(() => store.intake.requireOpen(room.id, joined.session, a.id), /not_accepting_tasks/);
+});
+
+test('expiry and reviewer revocation after approval cannot create a member', async t => {
+  const f = await setupProject(t);
+  await f.delegate();
+  const first = await f.check();
+  const next = f.fork();
+  const second = await f.check(next);
+  await f.decide(first.requestId);
+  await f.decide(second.requestId);
+  const original = Date.now;
+  try {
+    Date.now = () => first.expiresAt + 1;
+    assert.equal((await f.status()).state, 'expired');
+  } finally { Date.now = original; }
+  f.store.revokeMember(f.room.id, f.a.id);
+  assert.equal((await f.status(next)).state, 'choice_required');
+  assert.equal(f.members().length, 0);
 });

@@ -818,6 +818,7 @@ test('losing the batch response reuses the original review, and cancellation sur
   requests.length = 0;
   const pending = await batch();
   assert.equal(pending.count, 1);
+  assert.equal(pending.reasons.paused, 1);
   assert.deepEqual(requests, ['/api/agent/network-review']);
   const body = { ticket: ticket(pending) };
   assert.equal((await post(humanKey, 'human/network/batch-cancel', body)).status, 200);

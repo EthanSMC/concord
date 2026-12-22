@@ -1961,7 +1961,7 @@ function createNetworkHome() {
           esc(new Date(item.expiresAt).toLocaleString()) + '</span>' +
           (item.reviewer ? '<span>' + t('Reviewed by ', '审批人 ') + '@' + esc(item.reviewer) + '</span>' :
             reviewerControls(item)) + '<button class="btn" type="button">' +
-          (item.reviewer ? t('Stop approval', '停止审批') : t('Authorize reviewer', '授权审批')) + '</button>';
+          (item.reviewer ? t('Stop new admissions', '停止审批和新申请') : t('Authorize reviewer', '授权审批')) + '</button>';
         trackReviewer(row);
         const button = row.querySelector('button');
         button.disabled = !item.reviewer && !item.reviewers?.length;

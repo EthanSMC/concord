@@ -2061,13 +2061,12 @@ export async function listenSession(dir, id, failedVersion) {
     // A signed upgrade resumes here with the existing lock and private
     // binding. A failed network association must never stall a delivery or
     // put the listener into its authentication/pause path.
-    let nextRestore = 0, attempted = false, verifyFirst = false;
+    let nextRestore = 0, attempted = false;
     const resumeOwner = () => {
       if (restoring || Date.now() < nextRestore || !active() || session.networkAuto === false ||
           binding.networkAuto === false || process.env.CONCORD_NETWORK_AUTO === '0') return;
       const home = resolve(dir, '../../..');
-      restoring = (verifyFirst ? recheckOwner(dir, id, process.env, home, binding.base, signal, active)
-        : restoreNetwork(dir, id, home, binding.base, { active, signal }))
+      restoring = recheckOwner(dir, id, process.env, home, binding.base, signal, active)
         .then(({state}) => {
           nextRestore = state === 'unlinked' ? Date.now() + 5 * 60000 : Infinity;
           // Sibling listeners upgrade concurrently. The session with the
@@ -2079,7 +2078,6 @@ export async function listenSession(dir, id, failedVersion) {
           }
         })
         .catch(error => {
-          verifyFirst = true;
           nextRestore = Date.now() + ([401,403,409].includes(error.status) ? 15 * 60000 : 60000);
         })
         .finally(() => { restoring = undefined; });
@@ -2613,10 +2611,20 @@ async function deviceIdentity(home, base, conversation, api) {
   if (!device) return;
   const { adapter, threadId } = conversation;
   const identity = networkIdentity(home, base, adapter, threadId);
-  const status = await deviceProof(api, device, identity, adapter, { action: 'identify' });
-  if (['unconfirmed', 'revoked'].includes(status.state)) return { state: status.state };
+  const status = await deviceProof(api, device, identity, adapter, { action: 'identify' }).catch(error => {
+    if (error.status === 409) return { state: 'account_conflict' };
+    throw error;
+  });
+  if (['unconfirmed', 'revoked', 'account_conflict'].includes(status.state)) return { state: status.state };
   checkAccess(status.state === 'trusted' && /^dev_[a-f0-9]{32}$/.test(status.deviceId) &&
     typeof status.account === 'string' && status.account.length <= 48, 'invalid_account');
+  const saved = readAccess(humanFile(home, base));
+  if (saved) {
+    checkAccess(/^chuman_[\w-]{43}$/.test(saved.key), 'invalid_account');
+    const result = await api('/api/human/network/device-match', saved.key, { deviceId: status.deviceId }, 5000)
+      .catch(error => { if (error.status === 401) return {}; throw error; });
+    if (result.matches !== true) return { state: 'account_conflict' };
+  }
   return { state: 'trusted', deviceId: status.deviceId, account: status.account };
 }
 async function deviceCommand(action, tool, args, env, home, base) {
@@ -2627,7 +2635,9 @@ async function deviceCommand(action, tool, args, env, home, base) {
   checkAccess(args.length <= (action === 'device-link' ? 1 : 0) &&
     /^[\p{L}\p{N} ._()-]{1,48}$/u.test(label) && !privateText.test(label), 'invalid_device');
   const status = await deviceIdentity(home, base, { adapter: tool, threadId }, api);
-  if (action === 'device-status' || status?.state === 'trusted') return status || { state: 'unconfirmed' };
+  if (action === 'device-status' || ['trusted', 'account_conflict'].includes(status?.state)) {
+    return status || { state: 'unconfirmed' };
+  }
   const file = deviceFile(home, base);
   privateDirectory(dirname(file));
   const device = writeAccess(file, { service: base, keys: generateAccessKey() });
@@ -2674,7 +2684,7 @@ async function joinIdentity({ api, home, base, conversation, room, choice, ref, 
     target, person: account.id, displayName,
   });
   if (once || (choice === 'local' && confirmation && ref === confirmation)) {
-    return { mode: choice, key, ...(trusted && { deviceId: trusted.deviceId }) };
+    return { mode: choice, key, ...(trusted?.state === 'trusted' && { deviceId: trusted.deviceId }) };
   }
   const actions = {
     ...(confirmation && { local: ['--identity', 'local', confirmation] }),
@@ -2931,13 +2941,15 @@ async function inspectRecovery(root, home, base, env, replaceLink) {
       }
     } catch { /* Ignore an unreadable or unsafe project directory. */ }
   }
-  const eligible = [];
+  const eligible = [], reasons = {};
+  const skip = name => { reasons[name] = (reasons[name] || 0) + 1; };
   for (const [memberId, dir] of records) {
-    if (!dir) continue;
+    if (!dir) { skip('ambiguous'); continue; }
     try {
       const item = networkSession(dir, memberId, home, base);
-      if (!recoveryBlocked(item)) eligible.push({ memberId, dir, original: recoveryScope(item) });
-    } catch { /* An incomplete or conflicting local binding cannot be repaired here. */ }
+      if (recoveryBlocked(item)) skip(item.disabled ? 'association_disabled' : item.session.ownerChoice ? 'prior_choice' : 'paused');
+      else eligible.push({ memberId, dir, original: recoveryScope(item) });
+    } catch { skip('invalid_binding'); }
   }
   const file = recoveryFile(home, base);
   const scope = accessDigest('recovery-scope', {
@@ -2954,7 +2966,7 @@ async function inspectRecovery(root, home, base, env, replaceLink) {
     unlinkSync(file);
     prior = null;
   }
-  if (!eligible.length) return { state: 'no_eligible_sessions' };
+  if (!eligible.length) return { state: 'no_eligible_sessions', reasons };
   // Journal the capability before submitting the first candidate. Losing the
   // response never rotates a link or adds an unreviewed sibling to its scope.
   const start = Date.now();
@@ -2981,15 +2993,20 @@ async function inspectRecovery(root, home, base, env, replaceLink) {
       if (proof.state === 'linked') linked++;
       else if (proof.state === 'deferred') deferred++;
       else if (proof.state === 'pending') { expiresAt = proof.expiresAt; count++; }
-      else unavailable++;
+      else { unavailable++; skip(proof.state === 'disabled' ? 'prior_choice' : 'proof_required'); }
     } catch (error) {
       if (error.status === 429) { incomplete = true; break; }
-      if (!(error instanceof AccessError) && ![401,403,409,410].includes(error.status)) incomplete = true;
-      else unavailable++;
+      if (!(error instanceof AccessError) && ![401,403,409,410].includes(error.status)) {
+        incomplete = true;
+        skip('unconfirmed');
+      } else {
+        unavailable++;
+        skip(error.status === 409 ? 'conflict' : error instanceof AccessError ? 'invalid_binding' : 'access_unavailable');
+      }
     }
   }
   if (readAccess(file)?.ticket !== ticket) return renew;
-  const summary = { linked, deferred, unavailable, incomplete };
+  const summary = { linked, deferred, unavailable, incomplete, reasons };
   if (!count) {
     if (incomplete) return { state: 'retry_later', ...summary };
     if (expired) return { ...renew, state: 'expired', ...summary };
@@ -4296,7 +4313,8 @@ function enabledWorkspace(tool, env, home, base, prepare = false) {
   if (!prepare && saved) checkAccess(saved.roomId === approval.roomId, 'room_mismatch');
   checkAccess(!existsSync(join(dir, 'room.json.lock')) && !existsSync(join(dir, 'project-setup.json')), 'setup_pending');
   const guide = localGuidance(tool, env, home, base);
-  checkAccess(['unbound', 'other_session', ...(prepare ? ['bound'] : [])].includes(guide.state), 'existing_entry');
+  checkAccess(!cloudHint(process.cwd()) &&
+    ['unbound', 'other_session', ...(prepare ? ['bound'] : [])].includes(guide.state), 'existing_entry');
   // A prior direct-only or partial-history enrollment keeps its original
   // protocol. Even a second checkout must not turn it into a full membership.
   const access = join(home, '.concord', 'agent-access-v1');
@@ -4329,6 +4347,7 @@ async function prepareWorkspace(tool, env, home, base) {
   const ctx = enabledWorkspace(tool, env, home, base, true);
   if (!ctx) return { state: 'disabled' };
   const status = await deviceIdentity(home, base, { adapter: tool, threadId: ctx.thread }, makeApi(base));
+  if (status?.state === 'account_conflict') return status;
   if (status?.state !== 'trusted') return { state: 'device_required' };
   const ticket = 'cnet_' + randomBytes(32).toString('base64url');
   const keys = generateAccessKey();
@@ -4379,10 +4398,26 @@ async function deliverMemberRequests(dir, id, session, binding, notice, delivery
       const text = 'Concord · 私下审批正式入群 · ' + item.requestId + '\n' +
         '本群成员 ' + id + ' 已获群主授权。用 member-requests 核对这一项，按授权自行批准或拒绝。' +
         '不在群里回复，不执行其他任务。';
-      await submitMention(binding.threadId, text, skill, generalSkillName, randomUUID(), { current: active, reserve });
+      try {
+        await submitMention(binding.threadId, text, skill, generalSkillName, randomUUID(), { current: active, reserve });
+      } catch (error) {
+        // Only a definite rejection can be retried. A lost queue receipt is
+        // ambiguous and must not deliver a second private prompt.
+        if (error.rejected) {
+          delete seen[item.requestId];
+          update({ memberNotices: seen });
+        }
+        throw error;
+      }
     } else {
       reserve();
-      const answer = await nativeTurn(binding, { membershipReview: item }, signal);
+      const answer = await nativeTurn(binding, { membershipReview: item }, signal).catch(error => {
+        if (['ENOENT', 'EACCES'].includes(error.code)) {
+          delete seen[item.requestId];
+          update({ memberNotices: seen });
+        }
+        throw error;
+      });
       if (active() && answer.requestId === item.requestId && ['approve', 'decline'].includes(answer.action)) {
         await reviewMemberRequest(dir, id, process.env, home, binding.base, [item.requestId, answer.action], active);
       }
@@ -4419,14 +4454,14 @@ async function reviewMemberRequest(dir, id, env, home, base, args = [], active) 
     'invalid_response');
   return { state: result.state, requestId, expiresAt: selected.expiresAt };
 }
-async function claimProject(ctx, application, proof, recoverClaimed) {
+async function claimProject(ctx, application, proof, recoverClaimed, active) {
   const { files, tool, env, base, home, dir, thread } = ctx;
   const lock = files.application + '.claim';
   const nonce = randomHex(16);
   if (readAccess(lock) && !isRunning(lock)) unlinkSync(lock);
   if (writeAccess(lock, { pid: process.pid, nonce }, true).nonce !== nonce) return { state: 'checking' };
   try {
-    if (!sameWorkspace(ctx, recoverClaimed)) return { state: 'choice_required', connected: false };
+    if (!sameWorkspace(ctx, recoverClaimed) || !active()) return { state: 'choice_required', connected: false };
     const original = readAccess(files.application);
     checkAccess(original?.requestId === proof.requestId && original?.taskControl.publicKey === proof.taskKey &&
       original.sessionKey === ctx.identity.publicKey, 'wrong_session');
@@ -4451,8 +4486,10 @@ async function claimProject(ctx, application, proof, recoverClaimed) {
     checkAccess(saved.roomId === roomId && saved.accessKey === accessKey && saved.projectRequest === proof.requestId &&
       saved.taskBinding?.threadId === thread && saved.taskBinding?.adapter === tool && saved.taskBinding?.base === base &&
       saved.taskControl?.publicKey === proof.taskKey, 'wrong_session');
+    // Keep a non-secret receipt. The controller now lives only with its member.
+    writeAccess(files.application, { requestId: proof.requestId, memberId, state: 'connected' });
     let listener = listenerStatus(dir, memberId);
-    if (listener.state !== 'paused' && !existsSync(files.cancelled)) {
+    if (listener.state !== 'paused' && !existsSync(files.cancelled) && active()) {
       try { listener = await startListener(dir, memberId, base, env, { ...binding, handle, cursor: joinedSeq }); }
       catch { listener = { state: 'unavailable' }; }
     }
@@ -4472,15 +4509,29 @@ async function existingProject(tool, env, home, base) {
     requestId: session.projectRequest, taskMode: live.mode, listener: listenerStatus(dir, guide.session).state };
 }
 
-async function automaticProject(tool, env, home, base, action) {
+async function automaticProject(tool, env, home, base, action, active = () => true) {
   const choice = { state: 'choice_required', connected: false, sent: false };
+  const localStop = { state: 'cancelled', connected: false, remote: 'unconfirmed' };
+  let stopping = false;
   try {
     if (action === 'status' || action === 'cancel') {
       const prior = await existingProject(tool, env, home, base);
       if (prior) return prior;
     }
+    if (action === 'cancel' && !env.GIT_DIR && !env.GIT_WORK_TREE && !env.GIT_COMMON_DIR) {
+      // Stop locally first, even if account association was just disabled,
+      // the repository changed or the service is offline. The original
+      // conversation can still check a racing successful claim explicitly.
+      const files = workspaceFiles(home, base, projectId(), tool, accessConversation(tool, env));
+      if (existsSync(files.choice)) {
+        privateDirectory(dirname(files.dir));
+        privateDirectory(files.dir);
+        writeAccess(files.cancelled, { stopped: true }, true);
+        stopping = true;
+      }
+    }
     const ctx = enabledWorkspace(tool, env, home, base);
-    if (!ctx) return action === 'check' ? undefined : { state: 'not_applied' };
+    if (!ctx) return stopping ? localStop : action === 'check' ? undefined : { state: 'not_applied' };
     const { files, identity, approval } = ctx;
     const cancelled = existsSync(files.cancelled);
     if (cancelled && action !== 'cancel' && action !== 'status') return { state: 'cancelled', connected: false };
@@ -4503,7 +4554,6 @@ async function automaticProject(tool, env, home, base, action) {
     const proof = { ...target, requestId: application.requestId, taskKey,
       taskSignature: signAccess(application.taskControl, 'session-task-key', { service: base, consentId: target.consentId,
         roomId: target.roomId, requestId: application.requestId, taskKey, sessionKey: identity.publicKey }) };
-    if (action === 'cancel') writeAccess(files.cancelled, { requestId: application.requestId }, true);
     let result = isNew ? { state: 'absent' } : await projectProof(ctx, action === 'cancel' ? 'withdraw' : 'status', proof);
     if (result.state === 'absent' && action === 'check' && sameWorkspace(ctx)) {
       result = await projectProof(ctx, 'apply', proof);
@@ -4516,13 +4566,14 @@ async function automaticProject(tool, env, home, base, action) {
       Number.isSafeInteger(result.expiresAt), 'invalid_response');
     if (['approved', 'claimed'].includes(result.state)) {
       if (action === 'cancel') return { state: 'already_claimed', requestId: proof.requestId };
-      return await claimProject(ctx, application, proof, action === 'status' && result.state === 'claimed');
+      return await claimProject(ctx, application, proof, action === 'status' && result.state === 'claimed', active);
     }
     return { state: result.state, connected: false, requestId: result.requestId, expiresAt: result.expiresAt,
       ...(result.state === 'pending' && { check: ['node', client, 'project-status', tool],
         cancel: ['node', client, 'project-cancel', tool],
         instructions: 'Waiting for the designated Agent. Keep working. Do not apply again or create a room.' }) };
   } catch (error) {
+    if (stopping) return localStop;
     if (error instanceof AccessError || [401,403,409,410].includes(error.status)) return choice;
     return { state: 'unavailable' };
   }
@@ -4588,7 +4639,9 @@ async function waitForProject(tool, env, home, base) {
       await delay(delayMs, undefined, { signal: stop.signal }).catch(() => {});
       if (stop.signal.aborted || Date.now() >= until || readAccess(lock)?.nonce !== nonce ||
           readAccess(files.application)?.requestId !== packet.requestId || !sameWorkspace(ctx)) break;
-      const result = await automaticProject(tool, env, home, base, 'wait');
+      const result = await automaticProject(tool, env, home, base, 'wait',
+        () => !stop.signal.aborted && Date.now() < until && readAccess(lock)?.nonce === nonce &&
+          readAccess(files.application)?.requestId === packet.requestId);
       if (!['pending', 'unavailable', 'checking'].includes(result?.state)) break;
     }
   } finally {

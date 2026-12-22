@@ -139,7 +139,10 @@ export class SessionProjects {
           AND c.revoked_at IS NULL AND c.expires_at>? ORDER BY c.confirmed_at,c.id`).all(person, service, now) as Consent[];
         const approvals = permitted.flatMap(c => {
           const info = this.view(c, now);
-          return info ? [{ ...info, ...this.reviews.options(person, c) }] : [];
+          if (!info) return [];
+          // The owner sees only this room's consent, not a global device ID.
+          const { deviceId: _deviceId, ...scope } = info;
+          return [{ ...scope, ...this.reviews.options(person, c) }];
         });
         return { projects: items.map(item => this.view(item, now)).filter(Boolean), approvals };
       }
@@ -226,6 +229,8 @@ export class SessionProjects {
       if (data.action === 'prepare') {
         const route = this.resolve(data.project, service, now);
         if (!route || !this.store.humans.access(device.person, route.room.id)) return choice;
+        this.db.prepare('DELETE FROM session_consents WHERE confirmed_at IS NULL AND created_at<=?')
+          .run(now - 300_000);
         const id = 'pc_' + randomBytes(16).toString('hex');
         const inserted = this.db.prepare(`INSERT OR IGNORE INTO session_consents
           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL)`).run(id, data.ticketHash, device.id, device.person,
