@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { Readable } from 'node:stream';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { run } from '../scripts/connect.mjs';
+import { run, windowsDsh } from '../scripts/connect.mjs';
 import { ChannelStore } from '../src/store.js';
 import { createChannelServer } from '../src/server.js';
 
@@ -87,6 +87,81 @@ async function setup(t: TestContext, git = false) {
   }
   return { store, home, room, work, repoUrl, env, url, calls, connect, post, replies };
 }
+
+function npmDsh(home: string, prefix: string) {
+  const pkg = join(prefix, 'node_modules', '@deepseek-ai', 'dsh');
+  mkdirSync(join(pkg, 'lib'), {recursive:true});
+  writeFileSync(join(prefix, 'dsh.cmd'), '@echo wrapper > UNWANTED\r\nexit /b 1\r\n');
+  const file = join(pkg, 'package.json');
+  const bin = join(pkg, 'lib', 'bin.js');
+  writeFileSync(file, JSON.stringify({name:'@deepseek-ai/dsh', bin:{dsh:'lib/bin.js'}}));
+  writeFileSync(bin, readFileSync(join(home, 'dsh'), 'utf8').replace('path.basename(process.argv[1])', "'dsh'"));
+  return {file, bin};
+}
+
+test('Windows DSH resolves a global npm entry or native executable but never runs a workspace shim', async t => {
+  const { home, work } = await setup(t);
+  const prefix = join(home, 'My tools & npm');
+  const {file,bin} = npmDsh(home,prefix);
+  const inside = join(work, 'tools');
+  npmDsh(home,inside);
+  const local = join(home,'other','node_modules','.bin');
+  mkdirSync(local,{recursive:true});
+  writeFileSync(join(local,'dsh.exe'), 'fixture');
+  const path = ['', '.', 'tools', local, inside].join(delimiter);
+  assert.equal(windowsDsh({Path:path}, work, work), null);
+  const env = {Path:path + delimiter + '"' + prefix + '"'};
+  assert.deepEqual(windowsDsh(env,work,work), [process.execPath, realpathSync(bin)]);
+  for (const meta of [{name:'unrelated',bin:{dsh:'lib/bin.js'}}, {name:'@deepseek-ai/dsh',bin:{dsh:'../other.js'}}]) {
+    writeFileSync(file,JSON.stringify(meta));
+    assert.equal(windowsDsh(env,work,work),null);
+  }
+  writeFileSync(file, '{');
+  assert.equal(windowsDsh(env,work,work),null);
+  const exe = join(prefix,'dsh.exe');
+  writeFileSync(exe, 'fixture');
+  assert.deepEqual(windowsDsh(env,work,work), [realpathSync(exe)]);
+  assert.equal(existsSync(join(work,'UNWANTED')),false);
+});
+
+test('Windows DSH resumes an unsupported npm installation on the same member and receives one addressed message',
+  {skip:process.platform !== 'win32' && 'Windows process and npm shim integration'}, async t => {
+    const { home, work, connect, store, room, url, post, calls, replies } = await setup(t);
+    const prefix = join(home,'DSH & npm');
+    const vars = {DSH_SESSION_ID:clients[1][3], HOME:home, PATH:prefix, SystemRoot:process.env.SystemRoot};
+    const joined = await connect('dsh',vars);
+    assert.equal(joined.listener.reason,'dsh_not_found');
+    const sender = store.createMember(room.id,{owner:'Alice',agentTool:'codex'});
+    const control = (...args:string[]) => run(['task-mode',joined.session,...args],vars,home,url);
+    assert.equal((await control('full_access',sender.id)).tasksEnabled,true);
+    const before = await control();
+    const listen = () => run(['listen',joined.session],vars,home,url);
+    const {bin} = npmDsh(home,prefix);
+    const content = readFileSync(bin,'utf8');
+    writeFileSync(bin,"console.log('--session-id --json')");
+    assert.equal((await listen()).reason,'dsh_incompatible');
+    writeFileSync(bin,content);
+    await assert.rejects(run(['listen',joined.session],{...vars, DSH_SESSION_ID:'session-'+randomUUID()},home,url), /different conversation/);
+    assert.equal((await listen()).state,'listening');
+    await until(()=>store.listPublicMembers(room.id).some(m=>m.id===joined.session && m.listeningForMentions),'subscribed');
+    const note = post('@'+joined.handle+' ping & echo UNWANTED');
+    await until(()=>replies(note.id).length===1,'DSH reply');
+    assert.equal(replies(note.id)[0].fromMemberId,joined.session);
+    assert.equal(calls().length,1);
+    assert.equal(calls()[0].secret,false);
+    assert.deepEqual(calls()[0].args,['headless','--session-id',vars.DSH_SESSION_ID,'--json','--permission-mode','read-only','--approval-policy','never','-']);
+    assert.equal(existsSync(join(work,'UNWANTED')),false);
+    const after = await control();
+    assert.equal(after.mode,'full_access');
+    assert.deepEqual(after.trusted,before.trusted);
+    assert.equal(after.revision,before.revision);
+    await run(['pause',joined.session],vars,home,url);
+    await until(()=>!existsSync(join(dirname(joined.sessionFile),joined.session+'.pid')),'stopped');
+    const again = await connect('dsh',vars);
+    assert.equal(again.session,joined.session);
+    assert.equal(again.listener.state,'paused');
+    assert.equal(store.listPublicMembers(room.id).length,2);
+  });
 
 test('all supported adapters use their own conversation, one reply per member, no shell interpolation or history replay', posix, async t => {
   const { store, room, home, env, url, calls, post, connect, replies } = await setup(t);

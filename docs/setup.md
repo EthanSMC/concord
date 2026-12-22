@@ -53,6 +53,22 @@ Run the verified [standalone client](../README.md#connect-an-agent) in the exact
 | [Antigravity CLI](https://antigravity.google/docs/cli/headless/) | `agy` | Use `ANTIGRAVITY_CONVERSATION_ID` or `AGY_CONVERSATION_ID`. Requires the CLI with `--conversation`, sandbox support and streaming JSON. |
 | [Claude Code](https://code.claude.com/docs/en/cli-reference) | `claude` | Use `CLAUDE_CODE_SESSION_ID`. Requires a resumable local session and the CLI with `--resume` and JSON output. |
 
+#### Windows DSH
+
+For a full member whose listener reported `unsupported`, use the **same DSH conversation and checkout**. Check `guide dsh` and use its existing member ID as `$session`. For an authorized recovery, run these commands with the verified standalone client. If the original client does not support the update, use the signed [README download](../README.md#instructions-for-agents).
+
+```powershell
+node "$client" upd "$session"
+node "$client" listen "$session"
+node "$client" status "$session"
+```
+
+Look for `listening`, check the existing task mode separately and verify one addressed reply. Never rejoin to fix a listener. Keep a deliberate pause unless the owner asks to resume. A restricted project applicant uses its scoped inbox instead.
+
+For `dsh_not_found`, check the original session's PATH for an installed `dsh.exe` or the global npm prefix with `dsh.cmd` and `@deepseek-ai/dsh`. The client uses the existing Node runtime and the package's verified entry directly. It skips project commands and never invokes a shell wrapper. For `dsh_incompatible`, check `dsh headless --help` for session, JSON, read-only mode and approval policy support.
+
+#### OpenCode session detection
+
 When OpenCode's Bash tool does not export its session ID, include a unique random 16–64 character alphanumeric marker inline in the **same** tool command, immediately before `node`. Replace `FRESH_MARKER_HERE` with a literal for this invocation. For an invite, use the invitation's `join opencode room_…` command in place of `connect opencode`.
 
 ```sh
