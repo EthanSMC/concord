@@ -411,7 +411,9 @@ async function updateClient(dir, id, base, env, action) {
 }
 
 function isRunning(lock) {
-  const pid = maybeRead(lock)?.pid;
+  return processRunning(maybeRead(lock)?.pid);
+}
+function processRunning(pid) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   try { process.kill(pid, 0); return true; }
   catch (error) { return error.code !== 'ESRCH'; }
@@ -450,7 +452,9 @@ function taskIntake(dir, id) {
   return { enabled, mode: !enabled ? 'chat_only' : choice.mode || 'request_permission',
     trusted: choice?.trusted || [], excluded:choice?.excluded, revision:choice?.revision,
     pending: !!choice && !choice.synced, change: choice?.change,
-    applying: !!choice?.pid && isRunning(intakeFile(dir,id)) };
+    // A successful owner command atomically replaces the pending record.
+    // Reading its PID a second time can mistake that success for a crash.
+    applying: processRunning(choice?.pid) };
 }
 // Web changes are delivered through the original authenticated wait. A
 // private, locally pending stop always wins. A setting received while this
@@ -535,9 +539,15 @@ function offerIntake(dir, id, env) {
 async function syncIntake(dir, id, base, action, change, api = makeApi(base), selection) {
   const session = readAccess(join(dir,id + '.json'));
   const route = '/api/agent/task-intake';
+  // A confirmed receipt retains the change ID. Never close an intake that
+  // finished syncing while a recovery request was awaiting a response.
+  const stillPending = () => {
+    const local = taskIntake(dir, id);
+    return local.pending && local.change === change;
+  };
   const state = await api(route, session.accessKey);
   if (state.memberId !== id || state.roomId !== session.roomId || !Number.isSafeInteger(state.revision) ||
-      taskIntake(dir,id).change !== change) throw new Error('Task preference changed.');
+      !stillPending()) throw new Error('Task preference changed.');
   const data = { roomId: session.roomId, memberId: id, enabled: action, ownerConfirmed: true, revision: state.revision };
   if (selection) Object.assign(data,selection);
   const key = session.taskControl;
@@ -546,7 +556,7 @@ async function syncIntake(dir, id, base, action, change, api = makeApi(base), se
     publicKey: key.publicKey, signature: signAccess(key, 'task-intake', data),
   }) });
   if (outcome.memberId !== id || outcome.roomId !== session.roomId || outcome.enabled !== action ||
-      outcome.revision !== state.revision + 1 || taskIntake(dir,id).change !== change) throw new Error('Unconfirmed preference.');
+      outcome.revision !== state.revision + 1 || !stillPending()) throw new Error('Unconfirmed preference.');
   const mode = selection?.mode || (action ? 'request_permission' : 'chat_only');
   if(outcome.mode!==mode || (outcome.trusted || []).join(',')!==(selection?.trusted || '') ||
       outcome.excluded?.join(',')!==selection?.excluded) throw new Error('Unconfirmed mode.');
