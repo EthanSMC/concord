@@ -13,6 +13,7 @@ import { feedbackPolicy, type IssuePublisher } from './proposals.js';
 import { createConcordMcpServer, type McpAuthContext } from './mcp.js';
 import { AdmissionError } from './admission-proof.js';
 import { DelegationError, exact } from './signing/protocol.js';
+import { withNativeHosts } from './ui/native-hosts.js';
 import { withDelegations } from './ui/delegations.js';
 import { intakeKey, intakeQuestion } from './task-intake.js';
 import { accountMode } from './web-modes.js';
@@ -353,7 +354,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
       }
       const creating = req.method === 'POST' && (pathname === '/api/rooms' || pathname === '/api/agent-access/createproject');
       if (store.hosted && pathname !== '/health' && (!allowRequest(req, creating) ||
-          (pathname === '/api/agent-access/cloudapply' && req.method === 'POST' && !allowCloudAdmission(req, true)) ||
+          (['/api/agent-access/cloudapply','/api/native-host/apply'].includes(pathname) && req.method === 'POST' && !allowCloudAdmission(req, true)) ||
           (pathname === '/api/human/create' && req.method === 'POST' && !allowSignup(req, true)))) {
         res.setHeader('Retry-After', '60');
         sendJson(res, 429, { error: 'Rate limit reached. Try again in a minute.' });
@@ -396,6 +397,13 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
 
       // Do not accept a dashboard cookie, URL key or join token here. New
       // devices prove possession separately on every operation.
+      const hostOp=pathname.match(/^\/api\/native-host\/(apply|status|claim|inbox|reply|ask|receipt)$/);
+      if (hostOp && req.method==='POST' && store.hosted) {
+        if(req.headers.authorization!==undefined || req.headers.cookie!==undefined || req.headers.origin!==undefined ||
+          reqUrl.search || req.headers['content-type']?.split(';')[0].trim()!=='application/json')
+          return sendJson(res,403,{error:'use_requester_proof_only'});
+        return sendJson(res,200,store.nativeHosts.host(hostOp[1],await readJsonBody(req,24*1024),expectedOrigin));
+      }
       const admission = pathname.match(/^\/api\/agent-access\/([a-z]+)$/);
       if (admission && req.method === 'POST') {
         const input = await readJsonBody(req, 12 * 1024);
@@ -428,7 +436,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         if (!store.hosted) return html;
         // Keep the standalone panel self-contained. Only the hosted dashboard
         // has account sessions or access to the private network endpoint.
-        return withDelegations(html.replace('</head>', () => '<style>' + networkStyles + '</style></head>')
+        return withDelegations(withNativeHosts(html).replace('</head>', () => '<style>' + networkStyles + '</style></head>')
           .replace('/* Hosted network view */', () => networkScript));
       };
       if (req.method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
@@ -714,6 +722,13 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           return;
         }
 
+        const hostReview=pathname.match(/^\/api\/room\/native-hosts\/(list|approve|decline|revoke|ask|link|unlink)$/);
+        if (hostReview && req.method==='POST' && store.hosted) {
+          if(auth.role!=='admin' || !auth.human || origin!==expectedOrigin || reqUrl.search ||
+            req.headers['content-type']?.split(';')[0].trim()!=='application/json')
+            return sendJson(res,403,{error:'signed_in_room_owner_required'});
+          return sendJson(res,200,store.nativeHosts.owner(hostReview[1],auth.human.id,auth.room,expectedOrigin,await readJsonBody(req,24*1024)));
+        }
         if (auth.human && pathname.startsWith('/api/agent/')) {
           return sendJson(res, 403, { error: 'Agent session required.' });
         }
