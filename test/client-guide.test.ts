@@ -9,7 +9,7 @@ import { fixture } from './access-fixture.js';
 import { run } from '../scripts/connect.mjs';
 
 const original = readFileSync(new URL('../scripts/connect.mjs',import.meta.url),'utf8');
-const names = ['concord','concord-mention','concord-task'];
+const names = ['concord','concord-mention','concord-task','concord-observe'];
 function setup(t: TestContext) {
   const home = mkdtempSync(join(tmpdir(),'guide-'));
   const path=(name:string,file='SKILL.md')=>join(home,'.codex','skills',name,file);
@@ -40,7 +40,7 @@ test('skills stay short and command-free, preserve user files and never accept a
     } else {
       assert.doesNotMatch(skill + guide, /Concord it|actions\.it\b/);
     }
-    if (name !== 'concord-mention') {
+    if (!['concord-mention','concord-observe'].includes(name)) {
       assert.match(guide, /every new problem or blocker/);
       assert.match(guide, /one-off delays/);
       assert.match(guide, /Do not wait for a reproduction/);
@@ -50,14 +50,20 @@ test('skills stay short and command-free, preserve user files and never accept a
     } else assert.doesNotMatch(guide, /actions\.propose/);
     if (name === 'concord-mention') assert.match(guide, /handled REF/);
     assert.doesNotMatch(guide,/cadm_|cc_[\w-]{15,}|cjoin_|chuman_/);
-    assert.match(guide,name==='concord'?/guide codex/:name==='concord-mention'?/inbox REF/:/task-read REF/);
+    if (name === 'concord-observe') {
+      assert.match(guide,/follow-read REF/);
+      assert.match(guide,/follow-reported REF/);
+      assert.match(skill,/Never reply to the room/);
+      assert.doesNotMatch(guide,/task-start|task-accept|actions\.post|member-review/);
+    } else assert.match(guide,name==='concord'?/guide codex/:name==='concord-mention'?/inbox REF/:/task-read REF/);
   }
   const f=path('concord-mention','GUIDE.md');
   writeFileSync(f,readFileSync(f,'utf8')+'unreviewed');
   writeFileSync(path('concord'),'custom skill');
   const conflict=await install();
   assert.equal(conflict.state,'skill-conflict');
-  assert.deepEqual(conflict.skills.map((v:any)=>v.installed),[false,false,true]);
+  assert.deepEqual(Object.fromEntries(conflict.skills.map((v:any)=>[v.name,v.installed])),
+    {concord:false,'concord-mention':false,'concord-task':true,'concord-observe':true});
   assert.equal(readFileSync(path('concord'),'utf8'),'custom skill');
   assert.match(readFileSync(f,'utf8'),/unreviewed$/);
 });

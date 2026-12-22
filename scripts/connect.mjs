@@ -1682,7 +1682,8 @@ async function submitBoundNotice({ binding, file, text, skill, name, current, ve
   const thread = binding.threadId, home = binding.codexHome || process.env.CODEX_HOME;
   if (!binding.enabled || (binding.adapter || 'codex') !== 'codex' || !threadId.test(thread) ||
       !home || !isAbsolute(home) || home !== process.env.CODEX_HOME ||
-      ![skillName, taskSkillName, 'concord-observe'].includes(name) || !Object.hasOwn(skills, name)) {
+      ![skillName, taskSkillName, followHandler, generalSkillName].includes(name) || !Object.hasOwn(skills, name) ||
+      (name === generalSkillName && (!verify || !/^Concord · 私下审批正式入群 · pa_[a-f0-9]{32}\n/.test(text)))) {
     throw new Error('Unknown local notification channel.');
   }
   const saved = read(file);
@@ -4399,7 +4400,25 @@ async function deliverMemberRequests(dir, id, session, binding, notice, delivery
         '本群成员 ' + id + ' 已获群主授权。用 member-requests 核对这一项，按授权自行批准或拒绝。' +
         '不在群里回复，不执行其他任务。';
       try {
-        await submitMention(binding.threadId, text, skill, generalSkillName, randomUUID(), { current: active, reserve });
+        const file = join(dir, id + '.review-' + item.requestId + '.json');
+      const prior = readAccess(file);
+      if (!prior) save(file, { submission: randomUUID(), requestId: item.requestId, expiresAt: item.expiresAt });
+      else if (prior.requestId !== item.requestId || prior.expiresAt !== item.expiresAt) continue;
+      try {
+        const result = await submitBoundNotice({
+          binding, file, text, skill, name: generalSkillName, current: active,
+          async verify() {
+            const fresh = await reviewMemberRequest(dir, id, process.env, home, binding.base, [], active);
+            return fresh.requests.some(r => r.requestId === item.requestId && r.expiresAt === item.expiresAt &&
+              r.expiresAt > Date.now() && r.applicationHash === item.applicationHash);
+          },
+        });
+        if (result && active()) reserve();
+      } catch (error) {
+        if (!readAccess(file)?.transport) throw error;
+        // The host may already have consumed this reference. Do not repeat it.
+        if (active()) reserve();
+      }
       } catch (error) {
         // Only a definite rejection can be retried. A lost queue receipt is
         // ambiguous and must not deliver a second private prompt.
