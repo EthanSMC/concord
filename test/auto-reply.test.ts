@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -1322,7 +1322,9 @@ test('a pause after host acceptance preserves an uncertain write and resumes wit
   const config = join(f.dir, f.me.id + '.listener.json');
   f.host!.afterSteer = () => {
     const binding = JSON.parse(readFileSync(config, 'utf8'));
-    writeFileSync(config, JSON.stringify({ ...binding, enabled:false }));
+    const pending = config + '.pause';
+    writeFileSync(pending, JSON.stringify({ ...binding, enabled:false }), {mode:0o600,flag:'wx'});
+    renameSync(pending, config);
   };
   const sent = f.question('Paused during delivery.');
   await until(() => f.steered().length === 1 && f.paused(), 'paused while awaiting acknowledgement');
@@ -1494,4 +1496,21 @@ test('a slow verified successor can use the remaining read budget after explicit
   assert.equal(f.steered().length,1);
   assert.equal(f.steered()[0].expectedTurnId,'fresh');
   assert.equal(f.deliveries().length,0);
+});
+
+test('an unreadable binding stops the worker and releases its own lock without another delivery',fakeCli,async t=>{
+  const f=await notificationFixture(t,true);
+  const config=join(f.dir,f.me.id+'.listener.json');
+  const binding=JSON.parse(readFileSync(config,'utf8'));
+  try {
+    writeFileSync(config,'{');
+    await until(()=>f.paused() && !f.listening(),'invalid binding cleanup');
+    const sent=f.question('After invalidation');
+    assert.equal(f.steered().length,0);
+    assert.equal(f.deliveries().length,0);
+    assert.equal(f.store.deliveryReceipt(f.peer,sent.id)?.recipients.length,0);
+    assert.equal(readFileSync(config,'utf8'),'{');
+  } finally {
+    writeFileSync(config,JSON.stringify({...binding, enabled:false}),{mode:0o600});
+  }
 });

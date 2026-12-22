@@ -2089,19 +2089,30 @@ export async function listenSession(dir, id, failedVersion) {
   let following, reviewing, followAgain = false, nextReview;
   const controller = new AbortController();
   const { signal } = controller;
-  const current = () => {
-    const b = maybeRead(config);
-    return b?.enabled && (b.adapter || 'codex') === adapter && b.threadId === binding.threadId && b.roomId === session.roomId &&
-      b.base === binding.base && (native || (b.codexHome === binding.codexHome && b.cli === binding.cli)) &&
-      maybeRead(lock)?.pid === process.pid;
+  const activeBinding = () => {
+    try {
+      const b = maybeRead(config);
+      if (b?.enabled && (b.adapter || 'codex') === adapter && b.threadId === binding.threadId &&
+          b.roomId === session.roomId && b.base === binding.base &&
+          (native || (b.codexHome === binding.codexHome && b.cli === binding.cli)) &&
+          maybeRead(lock)?.pid === process.pid) return b;
+    } catch { /* An unreadable binding cannot authorize a wake or a delivery. */ }
   };
+  const current = () => !!activeBinding();
   const stop = () => controller.abort();
   process.once('SIGTERM', stop);
   process.once('SIGINT', stop);
   // Watch the directory because the config is replaced atomically. There is
   // no polling of the room or local files while the long request is pending.
   const check = watch(dir, (_, name) => {
-    if ((!name || name === basename(config) || name === basename(lock)) && !current()) stop();
+    if (!name || name === basename(config) || name === basename(lock)) {
+      const live = activeBinding();
+      if (!live) return stop();
+      if (name === basename(config) && live.autoUpdate !== false) {
+        first = true;
+        waiting?.abort();
+      }
+    }
     // Wake an idle long poll for a local install. An in-flight task or reply
     // keeps its own signal and finishes on the old version.
     if (!native && (!name || name.startsWith(id + '.handled-'))) {
@@ -2110,10 +2121,6 @@ export async function listenSession(dir, id, failedVersion) {
     }
     if (name === basename(release)) waiting?.abort();
     if (name === basename(intakeFile(dir,id)) || name === basename(followFile(dir,id))) waiting?.abort();
-    if (name === basename(config) && current() && read(config).autoUpdate !== false) {
-      first = true;
-      waiting?.abort();
-    }
   });
   check.on('error', stop);
   try {
