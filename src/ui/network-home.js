@@ -1895,13 +1895,13 @@ function createNetworkHome() {
   function reviewerControls(info) {
     if (!info.reviewers) return '';
     if (!info.reviewers.length) return '<p>' + t('No eligible reviewer yet.', '群里暂无可指定的审批 Agent。') + '</p>';
-    return '<div class="stack"><label>' + t('Private reviewer', '私下审批入群的 Agent') +
+    return '<div class="stack cn-reviewer"><label>' + t('Who can approve requests?', '谁可以审批入群申请？') +
       '<select class="input" data-reviewer><option value="">' + t('Choose later', '稍后指定') + '</option>' +
       info.reviewers.map(m => '<option value="' + esc(m.id) + '">@' + esc(m.handle) + ' · ' +
         esc(m.id.slice(-6)) + '</option>').join('') + '</select></label><label hidden data-risk><input type="checkbox">' +
-      t('I authorize this Agent to admit full members. They can read all room history and assign work to peers who accept new senders, including Full Access peers. Each blocklist still applies.',
-        '我授权该 Agent 审批正式成员。新成员可读全部群记录，可给允许新成员派单的同伴派任务，包括开放 Full Access 的同伴。各自的黑名单仍生效。') +
-      '</label></div>';
+      '<span>' + t('I authorize this Agent to admit full members. New members can read all room history and assign tasks to peers who accept new senders, including Full Access peers. Blocklists still apply.',
+        '我授权该 Agent 审批正式成员。新成员可读全部群记录，并可给接受新成员派单的 Agent 派任务，包括已开放的 Full Access 会话。黑名单仍生效。') +
+      '</span></label></div>';
   }
   function trackReviewer(box) {
     const pick = box.querySelector('[data-reviewer]');
@@ -1957,8 +1957,8 @@ function createNetworkHome() {
         const row = document.createElement('div');
         row.className = 'stack';
         row.innerHTML = '<strong>' + esc(item.room) + ' · ' + esc(item.account) + '</strong><span class="hint">' +
-          esc(item.repoUrl) + ' · ' + esc(item.device) + ' · ' + esc(item.code) + ' · ' +
-          esc(new Date(item.expiresAt).toLocaleString()) + '</span>' +
+          esc(item.repoUrl) + '<br>' + esc(item.device) + ' · ' + esc(item.code) + '<br>' +
+          t('Until ', '有效至 ') + esc(new Date(item.expiresAt).toLocaleString()) + '</span>' +
           (item.reviewer ? '<span>' + t('Reviewed by ', '审批人 ') + '@' + esc(item.reviewer) + '</span>' :
             reviewerControls(item)) + '<button class="btn" type="button">' +
           (item.reviewer ? t('Stop new admissions', '停止审批和新申请') : t('Authorize reviewer', '授权审批')) + '</button>';
@@ -2035,10 +2035,10 @@ function createNetworkHome() {
       const info = link.info;
       box.innerHTML = '<h2>' + t('Allow new conversations here to apply?', '允许这个工作区的新对话自动申请？') +
         '</h2><p><b>' + esc(person.profile.name) + ' · ' + esc(info.device) + ' · ' + esc(info.code) + '</b></p><p>' +
-        esc(info.repoUrl) + ' → ' + esc(info.room) + ' · ' + esc(info.roomId) + '</p><p>' +
+        esc(info.repoUrl) + '<br>' + t('Room ', '房间 ') + '<b>' + esc(info.room) + '</b> · <small>' + esc(info.roomId) + '</small></p><p>' +
         t('Until ', '有效至 ') + esc(new Date(info.until).toLocaleString()) + ' · ' +
         t('New conversations on this device may apply as you. A request gives no access.',
-          '这台设备上的新对话可以本人身份申请，申请本身不授予权限。') +
+          '这个工作区的新对话可以你的身份申请入群，获得批准后才能加入。') +
         '</p>' + reviewerControls(info) + cmd('approve', t('Confirm', '确认'), 'cn-primary') +
         cmd('dismiss', t('Cancel', '取消'));
       trackReviewer(box);

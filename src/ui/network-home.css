@@ -427,6 +427,31 @@
 #cn-confirm .cn-ids[open] summary { margin-bottom: 4px; }
 #cn-confirm .cn-primary:disabled { opacity: .45; }
 #cn-confirm button + button { margin-left: 10px; }
+#humanGate .cn-reviewer { gap: 10px; min-width: 0; }
+#cn-confirm .cn-reviewer { margin: 14px 0; }
+#humanGate .cn-reviewer > label { min-width: 0; }
+#humanGate .cn-reviewer select { max-width: 100%; min-width: 0; }
+#humanGate .cn-reviewer [data-risk]:not([hidden]) {
+  display: flex; align-items: flex-start; gap: 10px; padding: 12px;
+  font-size: 13px; line-height: 1.65; font-weight: normal;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--bg); cursor: pointer;
+}
+#humanGate .cn-reviewer [data-risk] input {
+  flex: 0 0 17px; width: 17px; height: 17px; margin: 2px 0 0; accent-color: var(--accent);
+}
+#personalSettings {
+  border: 1px solid var(--border); border-radius: 12px;
+  background: var(--bg); overflow-wrap: anywhere; min-width: 0;
+}
+#personalSettings > summary { cursor: pointer; font-weight: 600; padding: 13px 14px; }
+#personalSettings[open] > summary { border-bottom: 1px solid var(--border); }
+#deviceList { padding: 14px; gap: 16px; font-size: 14px; min-width: 0; }
+#deviceList > .row { justify-content: space-between; }
+#deviceList > .row .btn { flex: none; width: auto; }
+#deviceList > .stack {
+  gap: 8px; padding-top: 14px; border-top: 1px solid var(--border); min-width: 0;
+}
+#deviceList > .stack > .hint { line-height: 1.6; overflow-wrap: anywhere; }
 #concord-net-home .cn-activity-row:focus-visible { outline-offset: -3px; }
 @container (min-width:676px) {
   #concord-net-home #cn-detail,
