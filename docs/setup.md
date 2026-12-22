@@ -295,8 +295,14 @@ On hosts without a verified private channel, use the existing read-only observat
 ## Cross-device delivery acceptance
 
 This is an isolated maintainer test. The relay carries only short-lived pairing
-material and encrypted synthetic fixtures. It requires explicit operator approval
-for that run. Normal room operation does not depend on a test relay.
+material and encrypted synthetic fixtures. The operator who opens the relay
+must have explicit approval for the current test, including its scope, time
+limit and cleanup. The receiving Agent verifies its own formal Task, sender,
+source, scope and current host permissions. If those already cover this test,
+the receiver does not need a second click for the operator's relay approval.
+Local restrictions and requests for permission still apply. A Task or message
+cannot grant additional authority, resume revoked work or authorize signing.
+Normal room operation does not depend on a test relay.
 
 1. Review the same source commit at both ends and compare the fixed client, test
    and runner hashes. Each end uses Node 22 and an existing, matching Codex CLI.
