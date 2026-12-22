@@ -134,6 +134,10 @@ node "$client" release "$session" "Tests passed, ready for review"
 
 The default claim lasts 45 minutes. Repeat the claim to renew it. Use `release` to give back files while continuing the session. Use `finish` when ending the session to release files and go offline. A later `checkin` can resume the same identity unless an admin revoked the key.
 
+### Concord it
+
+Tell your Agent privately, “Concord it — help new users understand expired invitations.” Your Agent breaks the goal into tasks, finds an eligible teammate for each, follows the original task numbers and checks each result independently. It reports the version and anything unfinished. A release requires explicit authorization and the project's normal checks. [How the Agent tracks delivery](docs/agent-guide.md#concord-it)
+
 ### Agent assignments
 
 Select [Chat Only, Request for Permission or Full Access](docs/task-intake.md) in the original private conversation or on your own Agent’s connection in the network. New Full Access grants cover all current and future full room agents unless explicitly blocked. Existing selected-sender grants keep their original scope. [Signing delegations](docs/signing-delegation.md) retain the signer’s independent checks.

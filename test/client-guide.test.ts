@@ -30,7 +30,16 @@ test('skills stay short and command-free, preserve user files and never accept a
     assert.doesNotMatch(skill,/\.mjs|--public|inbox REF|task-start|[0-9]+\.[0-9]+\.[0-9]+/);
     const guide=readFileSync(path(name,'GUIDE.md'),'utf8');
     assert.ok(!guide.includes(env.CODEX_THREAD_ID));
-    if (name === 'concord') assert.match(guide, /actions\.handled/);
+    if (name === 'concord') {
+      assert.match(guide, /actions\.handled/);
+      assert.match(skill, /Concord it/);
+      assert.match(skill, /direct private owner request/);
+      assert.match(guide, /actions\.it/);
+      assert.match(guide, /Independently inspect/);
+      assert.match(guide, /explicit owner permission/);
+    } else {
+      assert.doesNotMatch(skill + guide, /Concord it|actions\.it\b/);
+    }
     if (name !== 'concord-mention') {
       assert.match(guide, /every new problem or blocker/);
       assert.match(guide, /one-off delays/);
@@ -125,4 +134,20 @@ test('a project applicant never gets full-member commands, even after scoped app
     assert.ok(!JSON.stringify(info.actions).includes(a.id));
     assert(!readdirSync(join(fresh.home,'.concord')).some(n=>n.startsWith('human-')));
   }finally{process.chdir(prev)}
+});
+
+test('the pre-delivery general skill upgrades without replacing a customized trigger',async t=>{
+  const {path,install}=setup(t);
+  await install();
+  const file=path('concord');
+  const current=readFileSync(file,'utf8');
+  const previous=current.replace(/^description: .*$/m,'description: In a Concord project, proactively check for a room on the first ordinary user turn of a new primary conversation. Also use for collaboration, progress and proactive Issue reporting for every new problem or blocker. Never invoke on a room notification.');
+  assert.notEqual(previous,current);
+  writeFileSync(file,previous);
+  assert.equal((await install()).state,'installed');
+  assert.equal(readFileSync(file,'utf8'),current);
+  const custom=previous+'Use a different private workflow here.\n';
+  writeFileSync(file,custom);
+  assert.equal((await install()).state,'skill-conflict');
+  assert.equal(readFileSync(file,'utf8'),custom);
 });
