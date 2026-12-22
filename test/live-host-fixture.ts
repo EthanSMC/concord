@@ -10,7 +10,10 @@ import type { TestContext } from 'node:test';
 export async function fakeTurnHost(t: TestContext, home: string, thread: string) {
   const log = join(home, 'deliveries');
   const flag = (name: string) => existsSync(log + '.' + name);
-  const hooks: { beforeTurn?: () => void; afterSteer?: () => void } = {};
+  const hooks: {
+    beforeTurn?: () => void; afterSteer?: () => void;
+    attempts: Array<{ turn:string; submission:string }>;
+  } = { attempts:[] };
   const dir = join(home, '.codex', 'app-server-control');
   const path = join(dir, 'app-server-control.sock');
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -50,6 +53,7 @@ export async function fakeTurnHost(t: TestContext, home: string, thread: string)
           if (flag('switched') && flag('slow-successor')) setTimeout(() => send(next), 1950);
           else send(next);
         } else if (method === 'turn/steer') {
+          hooks.attempts.push({ turn:params.expectedTurnId, submission:params.clientUserMessageId });
           if (flag('ended')) { reject('turn ended'); continue; }
           if (flag('switch') && !flag('switched')) {
             writeFileSync(log + '.switched', '');
