@@ -4698,7 +4698,8 @@ async function automaticProject(tool, env, home, base, action, active = () => tr
 // credentials, paths from the server or conversation IDs go in argv. This
 // worker can check one existing request only. It can never submit another.
 async function startProjectWait(tool, result) {
-  if (!projectApplicationId.test(result.requestId) || !Number.isSafeInteger(result.expiresAt)) return;
+  if (!projectApplicationId.test(result.requestId) || !Number.isSafeInteger(result.expiresAt) ||
+      result.expiresAt <= Date.now()) return 'expired';
   const env = process.env;
   const thread = accessConversation(tool, env);
   const childEnv = tool === 'codex' ? workerEnv(env) : nativeEnv(env, tool);
@@ -4710,12 +4711,16 @@ async function startProjectWait(tool, result) {
     cwd: process.cwd(), env: childEnv, detached: true, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
   });
   const started = await new Promise(resolve => {
-    const finish = value => { clearTimeout(timer); resolve(value === 'waiting'); };
-    const timer = setTimeout(finish, 1500);
-    child.once('error', finish);
-    child.once('exit', finish);
-    child.once('message', finish);
-    child.send({ requestId: result.requestId, expiresAt: result.expiresAt }, err => { if (err) finish(); });
+    // Cold Git for Windows can take longer than the old 1.5 second
+    // handshake. Only a child with the original lock may report ready.
+    const finish = value => { clearTimeout(timer); resolve(value); };
+    const timer = setTimeout(() => finish('unconfirmed'),
+      Math.min(result.expiresAt-Date.now(), process.platform === 'win32' ? 8000 : 4000));
+    child.once('error', () => finish('spawn_failed'));
+    child.once('exit', () => finish('exited'));
+    child.once('message', state => finish(['waiting','binding_changed','lock_busy','unavailable'].includes(state) ?
+      state : 'unconfirmed'));
+    child.send({ requestId: result.requestId, expiresAt: result.expiresAt }, err => { if (err) finish('unconfirmed'); });
   });
   if (child.connected) child.disconnect();
   child.unref();
@@ -4727,17 +4732,21 @@ async function waitForProject(tool, env, home, base) {
     process.once('message', data => { clearTimeout(timer); resolve(data); });
   });
   if (!packet || !projectApplicationId.test(packet.requestId) || !Number.isSafeInteger(packet.expiresAt)) return;
-  const ctx = enabledWorkspace(tool, env, home, base);
-  if (!ctx || existsSync(ctx.files.cancelled)) return;
+  const tell = state => { if (process.connected) process.send?.(state, () => {}); };
+  let ctx;
+  try { ctx = enabledWorkspace(tool, env, home, base); }
+  catch { return tell('unavailable'); }
+  if (!ctx || existsSync(ctx.files.cancelled)) return tell('binding_changed');
   const { files } = ctx;
   const request = readAccess(files.application);
-  if (request?.requestId !== packet.requestId || request.sessionKey !== ctx.identity.publicKey) return;
+  if (request?.requestId !== packet.requestId || request.sessionKey !== ctx.identity.publicKey) return tell('binding_changed');
   const lock = files.application + '.wait';
   const until = Math.min(packet.expiresAt, Date.now() + 120000);
   if (Date.now() >= until) return;
   const nonce = randomHex(16);
   if (readAccess(lock) && !isRunning(lock)) unlinkSync(lock);
-  if (writeAccess(lock, { requestId: packet.requestId, pid: process.pid, nonce, until }, true).nonce !== nonce) return;
+  if (writeAccess(lock, { requestId: packet.requestId, pid: process.pid, nonce, until }, true).nonce !== nonce)
+    return tell('lock_busy');
   const stop = new AbortController();
   const abort = () => stop.abort();
   let changes;
@@ -4748,7 +4757,8 @@ async function waitForProject(tool, env, home, base) {
       if (existsSync(files.cancelled) || !existsSync(files.application)) abort();
     });
     changes.on('error', abort);
-    process.send?.('waiting');
+    if (!process.connected || stop.signal.aborted || Date.now() >= until) return;
+    tell('waiting');
     for (let attempt = 0; attempt < 16 && Date.now() < until && !stop.signal.aborted; attempt++) {
       const delayMs = Math.min(until - Date.now(), 1000 + Math.min(10, attempt * 2) * 1000);
       await delay(delayMs, undefined, { signal: stop.signal }).catch(() => {});
@@ -5944,7 +5954,9 @@ if (invokedAsClient(process.argv[1])) {
   run(process.argv.slice(2), process.env, homedir()).then(async result => {
     if (!result) return;
     if (process.argv[2] === 'check-room' && result.state === 'pending' && result.requestId) {
-      result.waiting = await startProjectWait(process.argv[3] || 'codex', result).catch(() => false);
+      const readiness = await startProjectWait(process.argv[3] || 'codex', result).catch(() => 'unavailable');
+      result.waiting = readiness === 'waiting';
+      if (!result.waiting) result.waitStatus = readiness;
     }
     if (result.connected && result.sessionFile) result = { clientVersion, ...result };
     if (result === clientVersion) return console.log(clientVersion);

@@ -344,7 +344,7 @@ test('the CLI wait is bounded, reaps on cancellation or revocation, and claims o
     });
     const result = JSON.parse(stdout);
     assert.equal(result.state, 'pending');
-    assert.equal(result.waiting, true);
+    assert.equal(result.waiting, true, 'private project wait readiness: ' + (result.waitStatus ?? 'missing'));
     const waiting = waits();
     assert.equal(waiting.length, 1);
     const record = f.load(join(directory, waiting[0]));
