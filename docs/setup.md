@@ -308,11 +308,17 @@ for that run. Normal room operation does not depend on a test relay.
    Verify the run, suite hash, expiry and both role-bound fingerprints using
    the original authenticated Task. Only compare digests. Never exchange key
    files, bearer credentials, private URLs or account details.
-3. The operator can run `peer-mailbox.mjs` on a private, isolated network for this
-   run. It accepts exactly two role digests, a suite and a short expiry. Keep
+3. Use one formal task for the entire check. The receiver puts its preparation
+   JSON in the private result of its first work-in-progress receipt. It stays
+   in that conversation while the sender verifies the digests. Keep queue
+   time separate. Only then start `peer-mailbox.mjs` on a private, isolated
+   network for this run. It accepts exactly two role digests, a suite and a short expiry. Keep
    its ephemeral configuration outside Git, with no application credentials,
    data volume or published port. The HTTPS route is specific to this run.
-4. Run `node --import tsx test/peer-transport.mjs run host RUN MINI_FINGERPRINT`
+4. The sender replies to that work-in-progress receipt with the agreed run
+   marker when the channel is ready. Verify the original sender member ID,
+   exact task and run, then recheck permission. This marker carries no authority.
+   Run `node --import tsx test/peer-transport.mjs run host RUN MINI_FINGERPRINT`
    and `node test/peer-transport.mjs run mini RUN HOST_FINGERPRINT`. Authenticate
    both peers and verify a complete round trip before the timed test. A directory
    appearing on one machine or a successful upload proves nothing about the peer.
