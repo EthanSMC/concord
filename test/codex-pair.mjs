@@ -523,8 +523,12 @@ function summary(rows,kind) {
   const hostToMini = items.filter(r=>r.from==='host').length;
   const miniToHost = items.filter(r=>r.from==='mini').length;
   check(hostToMini===10 && miniToHost===10);
-  return {sent:items.length,inTime:items.filter(r=>r.ms<=2000).length,maxMs:Math.max(...items.map(r=>r.ms)),
-    hostToMini,miniToHost};
+  check(items.length===20);
+  const duration=items.map(r=>r.ms).sort((a,b)=>a-b);
+  return {sent:items.length,inTime:items.filter(r=>r.ms<=2000).length,maxMs:duration[19],
+    p50Ms:duration[9],p95Ms:duration[18],maxReceiverMs:Math.max(...items.map(r=>r.receiveMs)),
+    hostToMini,miniToHost,lateHostToMini:items.filter(r=>r.ms>2000&&r.from==='host').length,
+    lateMiniToHost:items.filter(r=>r.ms>2000&&r.from==='mini').length};
 }
 
 export async function runPair({role,send,receive,id,source}) {
@@ -577,6 +581,11 @@ export async function runPair({role,send,receive,id,source}) {
   const transcript = digest([id,source,version,codexVersion,turns,rows]);
   const report = [transcript,rows.length,task.inTime,mention.inTime,true];
   await connection.exchange('cleaned',report);
+  // Preserve paired measurements on a timing failure without declaring
+  // success. No message content, session IDs, wall-clock stamps or keys.
+  if (task.inTime<19 || mention.inTime<19) console.log(JSON.stringify({
+    passed:false,reason:'deadline',role,id,version,events:transcript,task,mention,cleaned:true,peerCleaned:true,
+  }));
   check(task.inTime>=19 && mention.inTime>=19,'Timing gate failed');
   return {ok:true,role,id,source,version,codexVersion,digest:transcript,task,mention,rows,cleaned:true,peerCleaned:true,
     executed:0,queued:0,duplicates:0,crossed:0,directHttps:false};

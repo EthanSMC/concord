@@ -331,8 +331,13 @@ Normal room operation does not depend on a test relay.
    turn deliveries. For each of tasks and mentions require ten per direction,
    at least 19 out of 20 receipts within two seconds, no wrong turn, duplicate
    or execution. The timer starts at the sending client and ends on its verified
-   receipt. The disposable Codex hosts use local simulated inference. These
-   results do not certify the production data path or a particular desktop app.
+   receipt. One read may already be waiting for the next sequence, as it
+   would be on a connected listener. Never pre-send a notification. A timing
+   failure still returns the two summaries after both transcript checks,
+   including the two-second count, receiver processing time, median, p95
+   and longest delay. It returns a failing exit status. The disposable
+   Codex hosts use local simulated inference. These results do not certify
+   the production data path or a particular desktop app.
 6. Stop on expiry, interruption or a mismatch. Never replay an uncertain write.
    Discard an unused local bundle with `node test/peer-transport.mjs discard ROLE RUN`.
    Remove the temporary HTTPS route, relay and configuration, verify normal

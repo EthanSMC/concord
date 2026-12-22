@@ -275,7 +275,27 @@ function safe(body) {
     throw Error('Unexpected data');
 }
 let writing = false,
-  reading = false;
+  reading = false,
+  pendingRead;
+// Keep at most one read open, just as an active listener does. No input
+// can be sent, decoded or dispatched by this read. A lost response can
+// already mean consumption, so only an explicit empty 204 permits another GET.
+function listen() {
+  if (pendingRead || reading || failed) return;
+  const n = totalIn + 1;
+  const next = async () => {
+    try {
+      while (true) {
+        const reply = await request(n);
+        if (reply.status !== 204) return reply;
+      }
+    } catch (error) {
+      if (!failed) stop();
+      return { error };
+    }
+  };
+  pendingRead = { n, reply: next() };
+}
 async function send(value) {
   assert(!writing);
   writing = true;
@@ -291,13 +311,15 @@ async function send(value) {
   writing = false;
 }
 async function receive() {
+  check();
   assert(!reading);
+  listen();
   reading = true;
-  const n = totalIn + 1;
-  let result;
-  do {
-    result = await request(n);
-  } while (result.status === 204);
+  const { n, reply } = pendingRead;
+  assert.equal(n, totalIn + 1);
+  const result = await reply;
+  if (result.error) throw result.error;
+  pendingRead = undefined;
   const packet = result.body;
   assert(result.status === 200 && packet.length >= 30 && packet.length < 33000);
   const dec = createDecipheriv('aes-256-gcm', readKey, packet.subarray(0, 12));
@@ -306,9 +328,11 @@ async function receive() {
   const body = Buffer.concat([dec.update(packet.subarray(12, -16)), dec.final()]);
   safe(body);
   check();
+  const message = JSON.parse(body);
   totalIn = n;
   reading = false;
-  return JSON.parse(body);
+  if (phase !== 'finish') listen();
+  return message;
 }
 async function exchange(data) {
   const [, result] = await Promise.all([send(data), receive()]);
@@ -397,6 +421,7 @@ try {
   assert(proof.id === id && proof.role === peer && proof.suite === suite && /^[a-f0-9]{32}$/.test(proof.nonce));
   const seen = await exchange({ confirmed: proof.nonce });
   assert(seen.confirmed === mine);
+  listen();
   console.log('PAIRED', role, id, version);
   phase = 'receipts';
   const summary = await resolveReceipts();
@@ -414,6 +439,7 @@ try {
       results.task.inTime >= 19 &&
       results.mention.inTime >= 19,
   );
+  phase = 'finish';
   const receipt = await exchange({ accepted: results.digest, summary });
   assert(receipt.accepted === results.digest && receipt.summary === summary);
   console.log(
@@ -422,6 +448,7 @@ try {
       id,
       suite,
       version,
+      passed: true,
       receipts: summary,
       events: results.digest,
       task: results.task,
