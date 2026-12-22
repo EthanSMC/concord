@@ -29,13 +29,14 @@ export class ProjectAdmission {
   }
 
   expire(now = Date.now()) {
+    this.store.nativeHosts?.expire(now);
     if (this.db.prepare('SELECT 1 FROM admission_grants WHERE revoked_at IS NULL AND expires_at <= ? LIMIT 1').get(now)) {
       this.db.prepare('UPDATE admission_grants SET revoked_at=? WHERE revoked_at IS NULL AND expires_at<=?').run(now, now);
     }
   }
 
   directOnly(memberId: string) {
-    return !!this.db.prepare('SELECT 1 FROM admission_requests WHERE member_id=?').get(memberId);
+    return !!this.db.prepare('SELECT 1 FROM admission_requests WHERE member_id=? UNION ALL SELECT 1 FROM native_host_requests WHERE member=? LIMIT 1').get(memberId,memberId);
   }
 
   notice(member: Member) {
@@ -191,14 +192,18 @@ export class ProjectAdmission {
       const proof = parse(wire.replyProof, input);
       const { application: row, grant } = this.prove(action, proof, now);
       const member = this.guest(row, grant);
-      requireAccess(proof.seq > row.after_seq! && this.directMessage(member, proof.seq));
-      requireAccess(!/(?:cadm|cjoin|cc|chuman|clogin|cbrowser|cnet)_[\w-]{12,}|#local=|-----BEGIN .*PRIVATE KEY-----/i.test(proof.body),
-        'private_text', 400);
-      const result = this.store.replyToMention(member, proof.seq, proof.body, events);
-      requireAccess(result);
-      return { state: 'replied', visibility: 'room', ...result };
+      return this.reply(member,row.after_seq!,proof.seq,proof.body,events);
     }
     throw new AdmissionError(404, 'unknown_operation');
+  }
+
+  reply(member:Member, after:number, seq:number, body:string, events:ChannelEvent[], exactTargetOnly=false) {
+    requireAccess(seq > after && this.directMessage(member, seq));
+    requireAccess(!/(?:cadm|cjoin|cc|chuman|clogin|cbrowser|cnet)_[\w-]{12,}|#local=|-----BEGIN .*PRIVATE KEY-----/i.test(body),
+      'private_text', 400);
+    const result = this.store.replyToMention(member, seq, body, events, exactTargetOnly);
+    requireAccess(result);
+    return { state: 'replied', visibility: 'room', ...result };
   }
 
   private delegate(room: Room, input: z.infer<typeof wire.delegate>, now: number) {
@@ -377,7 +382,7 @@ export class ProjectAdmission {
     return mention;
   }
 
-  private inbox(member: Member, after: number, expiresAt: number) {
+  inbox(member: Member, after: number, expiresAt: number) {
     // Query only exact targets or named mentions. Recheck eligibility with
     // the same policy used by replies, without returning the event payload.
     const rows = this.db.prepare(`SELECT seq FROM events WHERE room_id=? AND seq>? AND type='message'

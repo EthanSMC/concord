@@ -14,6 +14,7 @@ import { TaskPermissions } from './task-permissions.js';
 import { CapabilityDirectory } from './capabilities.js';
 import { WorkRouting } from './work-routing.js';
 import { RoomFollow } from './follow.js';
+import { NativeHosts } from './native-host.js';
 import { ProjectAdmission } from './admission.js';
 import { InputError } from './hosted.js';
 import crypto from 'node:crypto';
@@ -108,6 +109,7 @@ export class ChannelStore {
   readonly workRouting: WorkRouting;
   readonly follow: RoomFollow;
   readonly admission: ProjectAdmission;
+  readonly nativeHosts: NativeHosts;
   readonly humans: Humans;
   readonly network: AgentNetwork;
   readonly sessionDevices: SessionDevices;
@@ -162,6 +164,7 @@ export class ChannelStore {
     this.initSchema();
     this.admission = new ProjectAdmission(this.db, this);
     this.humans = new Humans(this.db);
+    this.nativeHosts = new NativeHosts(this.db,this);
     this.delegations = new Delegations(this.db, this);
     this.intake = new TaskIntake(this.db, this);
     this.permissions = new TaskPermissions(this.db, this);
@@ -587,7 +590,8 @@ export class ChannelStore {
         `SELECT id, room_id, handle, owner, agent_tool, token, branch, task, status, last_seen_at, created_at, revoked_at
          FROM members
          WHERE token = ? AND revoked_at IS NULL
-           AND NOT EXISTS (SELECT 1 FROM admission_requests r WHERE r.member_id=members.id)`
+           AND NOT EXISTS (SELECT 1 FROM admission_requests r WHERE r.member_id=members.id)
+           AND NOT EXISTS (SELECT 1 FROM native_host_requests h WHERE h.member=members.id)`
       )
       .get(token) as Record<string, unknown> | undefined;
     return row ? this.mapMember(row) : null;
@@ -1278,14 +1282,14 @@ export class ChannelStore {
   }
 
   // Lookup and insert stay synchronous so retries do not send a second answer.
-  replyToMention(member: Member, eventSeq: number, body: string, pending?: ChannelEvent[]) {
+  replyToMention(member: Member, eventSeq: number, body: string, pending?: ChannelEvent[], exactTargetOnly=false) {
     const source = this.getMention(member, eventSeq);
     if (!source) return null;
     if (source.replyId) return { id: source.replyId, duplicate: true };
     const reply = this.postMessage(member.roomId, {
       fromMemberId: member.id, fromHandle: member.handle, fromTool: member.agentTool,
       toHandle: source.message.fromMemberId ? source.message.fromHandle : null,
-      body, replyTo: source.message.id,
+      body, replyTo: source.message.id, exactTargetOnly,
     }, pending);
     return { id: reply.id, duplicate: false };
   }
@@ -1300,6 +1304,7 @@ export class ChannelStore {
       kind?: MessageKind;
       body: string;
       replyTo?: string | null;
+      exactTargetOnly?: boolean;
       answeredMentionIds?: string[];
       relatedScopes?: string[];
       assignment?: { recipient: string; repoUrl: string | null; byAdmin?: true; protocol?: 'receipt-v1' | 'signing-v1'; deliveryKey?: string };
@@ -1319,7 +1324,7 @@ export class ChannelStore {
     // the event payload. Do not match email addresses or partial handles.
     const mentions = new Set<string>();
     let mentionAllMemberIds: string[] | undefined;
-    if (!input.assignment && kind !== 'system' && /[@＠]/.test(body)) {
+    if (!input.exactTargetOnly && !input.assignment && kind !== 'system' && /[@＠]/.test(body)) {
       const members = this.listPublicMembers(roomId);
       const known = new Set(members.map(m => m.handle));
       for (const match of body.matchAll(/(?:^|[^a-zA-Z0-9._%+/@＠-])[@＠]([\p{L}\p{M}\p{N}._/-]+)/gu)) {
