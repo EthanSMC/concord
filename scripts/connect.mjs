@@ -14,7 +14,7 @@ import { parseArgs } from 'node:util';
 
 const hosted = 'https://concord.siduslab.tech';
 // Pinned downloads run without package.json. CI checks this against the server.
-export const clientVersion = '2.2.0';
+export const clientVersion = '2.2.1';
 const updatePublicKey = 'MCowBQYDK2VwAyEApeCorUbgTSqINWdKZgMaxBWT/Pp14fHRWc+u05/NePM=';
 const client = fileURLToPath(import.meta.url);
 const sessionId = /^mem_[a-f0-9]+$/;
@@ -1804,9 +1804,7 @@ async function submitBoundNotice({ binding, file, text, skill, name, current, ve
     if (previous.channel !== 'queue') return result('unconfirmed');
   }
   const writer = writers.get(thread);
-  // Formal tasks always enter the bound thread's queue, including when we
-  // hold its writer. Preserve earlier receipts above to prevent redelivery.
-  if (!previous && name !== taskSkillName) {
+  if (!previous) {
     // Only a previously resumed writer that saw this turn start, or the
     // bound private control socket, can attest to owning a running turn.
     // A newly spawned stdio process is exclusively a queue fallback.
