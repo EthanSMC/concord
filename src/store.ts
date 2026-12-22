@@ -697,7 +697,7 @@ export class ChannelStore {
       {authorizedTask:seq,recipient:m.id},events);
   }
 
-  revokeMember(roomId: string, memberId: string): boolean {
+  revokeMember(roomId: string, memberId: string, pending?: ChannelEvent[]): boolean {
     const member = this.getMemberById(memberId);
     if (!member || member.roomId !== roomId || member.revokedAt) {
       return false;
@@ -716,7 +716,7 @@ export class ChannelStore {
     this.recordEvent(roomId, 'member_revoked', member.handle, null, `Revoked ${member.handle} and released its claims`, {
       memberId,
       handle: member.handle,
-    });
+    }, pending);
     return true;
   }
 

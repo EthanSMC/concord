@@ -90,13 +90,13 @@ async function nativeHost(action, tool, args, home, base, input) {
   const path=join(directory,accessDigest('host.installation',scope)+'.json');
   let state=readAccess(path);
   if(!state && action==='pair') {
-    const keys=generateAccessKey();
-    const request={...scope,id:'hp_'+randomHex(16),publicKey:keys.publicKey,scope:'direct-reply',createdAt:Date.now()};
-    state=writeAccess(path,{keys,request},true);
+    const identityKeys=generateAccessKey(),keys=generateAccessKey();
+    const request={...scope,id:'hp_'+randomHex(16),publicKey:keys.publicKey,identityKey:identityKeys.publicKey,scope:'direct-reply',createdAt:Date.now()};
+    state=writeAccess(path,{identityKeys,keys,request},true);
   }
   checkAccess(state,'pair_first');
-  const {request,keys}=state;
-  checkAccess(Object.entries(scope).every(([k,v])=>request[k]===v) && request.publicKey===keys.publicKey,'binding_mismatch');
+  let {request,keys,identityKeys}=state;
+  checkAccess(Object.entries(scope).every(([k,v])=>request[k]===v) && request.publicKey===keys.publicKey && (!request.identityKey || request.identityKey===identityKeys?.publicKey),'binding_mismatch');
   async function post(op,payload) {
     let response, data;
     try {
@@ -106,17 +106,41 @@ async function nativeHost(action, tool, args, home, base, input) {
     } catch { throw new AccessError('delivery_unknown'); }
     if(response.status>=500) throw new AccessError('delivery_unknown');
     if(response.status===429) throw new AccessError('retry_later');
-    if(response.status===404) throw new AccessError(data?.error==='unknown_question'?'unknown_question':'service_upgrade_required');
-    const safe=['fingerprint_required','not_pending','clock_skew','revoked','expired','declined','closed','replayed','private_text','not_connected','conflict','peer_not_allowed','distinct_hosts_required'];
+    if(response.status===404) throw new AccessError(['unknown_question','unknown_request'].includes(data?.error)?data.error:'service_upgrade_required');
+    const safe=['fingerprint_required','not_pending','clock_skew','revoked','expired','declined','closed','replayed','private_text','not_connected','conflict','peer_not_allowed','distinct_hosts_required','distinct_request_key_required'];
     checkAccess(response.ok,safe.includes(data?.error)?data.error:'denied');
     return data;
   }
-  if(action==='pair') {
-    const ack=await post('apply',{request,signature:signAccess(keys,'host.apply',request)});
+  if(action==='reapply') {
+    // Only this explicit command may issue a fresh request. An ambiguous response is recovered with host-pair.
+    const lock=path+'.reapply-lock';
+    try { writeFileSync(lock,'', {flag:'wx',mode:0o600}); } catch { throw new AccessError('local_request_busy'); }
+    try {
+      const current=readAccess(path);
+      checkAccess(current?.request.id===request.id,'local_request_changed');
+      const statusProof={...scope,id:request.id,at:Date.now(),nonce:randomHex(16)};
+      let expired=false;
+      try { expired=(await post('status',{...statusProof,signature:signAccess(keys,'host.status',statusProof)})).state==='expired'; }
+      catch(e) {
+        // Old never-approved ingress can be purged. Only explicitly retry an aged-out local request;
+        // the server still requires new vetting and never removes revocation tombstones.
+        if(e instanceof AccessError && e.message==='unknown_request' && Date.now()-request.createdAt>20*60000) expired=true; else throw e;
+      }
+      checkAccess(expired,'new_request_requires_expiry');
+      identityKeys??=keys; // Keep the original legacy identity when recovering an old installation.
+      keys=generateAccessKey();
+      request={...scope,id:'hp_'+randomHex(16),publicKey:keys.publicKey,identityKey:identityKeys.publicKey,scope:'direct-reply',createdAt:Date.now()};
+      writeAccess(path,{identityKeys,keys,request});
+    } finally { unlinkSync(lock); }
+  }
+  if(action==='pair'||action==='reapply') {
+    const ack=await post('apply',{request,signature:signAccess(identityKeys??keys,'host.apply',request)});
     checkAccess(ack.id===request.id && ['pending','approved','connected','declined','expired','revoked'].includes(ack.state),'invalid_response');
-    return {state:ack.state,requestId:request.id,fingerprint:accessDigest('host.fingerprint',request),...scope,
+    return {state:ack.state,requestId:request.id,fingerprint:request.identityKey?accessDigest('host.identity',{...scope,publicKey:request.identityKey}):accessDigest('host.fingerprint',request),...scope,
       access:'direct-reply',wake:'poll-only',providerAttested:false,
-      next:'Verify this public fingerprint through a trusted channel with the room owner. No key or invite is shared.'};
+      next:ack.state==='expired'?'Run host-reapply explicitly to request a fresh grant using this identity.':
+      ack.state==='revoked'?'Access was revoked. This grant cannot renew.':
+      'Verify this public fingerprint through a trusted channel with the room owner. No key or invite is shared.'};
   }
   const data={...scope,id:request.id,at:Date.now(),nonce:randomHex(16)};
   if(action==='inbox') data.after=accessNumber(extra[0]??0,Number.MAX_SAFE_INTEGER);
@@ -131,12 +155,15 @@ async function nativeHost(action, tool, args, home, base, input) {
     for await(const chunk of input) {msg+=chunk;checkAccess(msg.length<=4000,'reply_too_long');}
     data.body=msg.trim(); checkAccess(data.body,'empty_reply');
   }
-  return post(action,{...data,signature:signAccess(keys,'host.'+action,data)});
+  const result=await post(action,{...data,signature:signAccess(keys,'host.'+action,data)});
+  if(action==='status' && result.state==='expired') return {...result,next:'Run host-reapply explicitly to request a new grant; the expired grant cannot renew.'};
+  if(action==='status' && result.state==='revoked') return {...result,next:'Access was revoked; this grant cannot renew.'};
+  return result;
 }
 
 export async function run(args, env = process.env, home = homedir(), base = hosted, input = process.stdin) {
   const [action, tool, ...rest] = args;
-  if (!['host-pair','host-status','host-claim','host-inbox','host-reply','host-ask','host-receipt'].includes(action))
+  if (!['host-pair','host-reapply','host-status','host-claim','host-inbox','host-reply','host-ask','host-receipt'].includes(action))
     return {state:'usage'};
   try { return await nativeHost(action.slice(5),tool,rest,home,env.CONCORD_NATIVE_ORIGIN || base,input); }
   catch(e) { return {state:e instanceof AccessError?e.message:'local_error'}; }

@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
-import { checkSignature, requireAccess } from './admission-proof.js';
+import { checkSignature, projectTag, requireAccess } from './admission-proof.js';
 import type { ChannelStore } from './store.js';
 import type { ChannelEvent, Member } from './types.js';
 
@@ -88,7 +88,7 @@ export class TaskIntake {
   }
 
   bind(member: Member, publicKey: string) {
-    requireAccess(member.agentTool !== 'human' && intakeKey.safeParse(publicKey).success);
+    requireAccess(member.agentTool !== 'human' && !this.store.admission.directOnly(member.id) && intakeKey.safeParse(publicKey).success);
     this.db
       .prepare('INSERT INTO task_intake(member_id, room_id, public_key) VALUES(?,?,?)')
       .run(member.id, member.roomId, publicKey);
@@ -104,7 +104,7 @@ export class TaskIntake {
       this.db
         .prepare('SELECT member_id FROM task_intake WHERE room_id=? AND enabled=1')
         .all(room)
-        .map(row => String(row.member_id))
+        .map(row => String(row.member_id)).filter(id => !this.store.admission.directOnly(id))
     );
   }
 
@@ -116,7 +116,7 @@ export class TaskIntake {
       )
       .all(room);
     return new Map(
-      rows.map(r => [
+      rows.filter(r => !this.store.admission.directOnly(String(r.id))).map(r => [
         String(r.id),
         r.mode === 'full_access' ? ('full_access' as const) : ('request_permission' as const),
       ])
@@ -125,7 +125,7 @@ export class TaskIntake {
 
   allowed(room: string, member: string, seq?: number) {
     const row = this.row(room, member);
-    return row?.enabled === 1 && (seq === undefined || seq > row.cutoff);
+    return !this.store.admission.directOnly(member) && row?.enabled === 1 && (seq === undefined || seq > row.cutoff);
   }
 
   private exclusions(member: string, revision: number) {
@@ -139,7 +139,7 @@ export class TaskIntake {
     const intake = this.row(room, member);
     const rule = this.db.prepare('SELECT mode, trusted FROM task_modes WHERE member_id=?').get(member);
     // A pre-upgrade boolean never grants automatic execution.
-    const mode: TaskMode = !intake?.enabled
+    const mode: TaskMode = this.store.admission.directOnly(member) || !intake?.enabled
       ? 'chat_only'
       : rule?.mode === 'full_access'
         ? 'full_access'
@@ -167,6 +167,50 @@ export class TaskIntake {
       requireAccess(sender && this.permits(room, member, sender, policy), 'sender_not_trusted', 403);
   }
 
+  // A native membership is proved by its admitted request, not by possession
+  // of a room bearer. Only the admitting current room owner controls it.
+  // Keep this narrow check out of general-purpose network/bearer authorization.
+  nativeControl(person: string, room: string, member: string) {
+    const access = this.store.humans.access(person, room);
+    if (!access || access.memberId !== null) return false;
+    const r = this.db.prepare(`SELECT h.project FROM native_host_requests h
+      JOIN members m ON m.id=h.member AND m.room_id=h.room
+      WHERE h.room=? AND h.member=? AND h.owner=? AND h.state='connected'
+      AND (h.duration='ongoing' OR h.until>?) AND m.revoked_at IS NULL`)
+      .get(room,member,person,Date.now());
+    return !!r && r.project === projectTag(this.store.getRoom(room)?.repoUrl ?? null);
+  }
+
+  accountControl(person: string, room: string, member: string) {
+    return this.nativeControl(person,room,member) || !!this.store.network.controllingIdentity(person,room,member);
+  }
+
+  nativeControls(person: string, room: string) {
+    return this.db.prepare('SELECT member FROM native_host_requests WHERE room=? AND owner=? AND member IS NOT NULL')
+      .all(room,person).map(r=>String(r.member))
+      .filter(id=>this.nativeControl(person,room,id)).map(memberId=>({memberId,pendingMode:null}));
+  }
+
+  accountStatus(member: Member, session: {id:string; token:string}) {
+    requireAccess(this.store.humans.active(session.id,session.token), 'human_session_required',401);
+    requireAccess(this.accountControl(session.id,member.roomId,member.id),'verified_agent_required');
+    return this.nativeControl(session.id,member.roomId,member.id) ? this.describe(member) : this.status(member);
+  }
+
+  // Transport capability is not consent or an advertised label. Poll-only
+  // members have no bound task receiver and cannot execute or originate work.
+  selection(member: Member) {
+    if (this.store.admission.directOnly(member.id)) return {
+      effectiveMode: 'chat_only' as const, availableModes: ['chat_only'] as TaskMode[],
+      unavailableReason: 'no_bound_task_receiver' as const
+    };
+    return {effectiveMode:this.policy(member.roomId,member.id).mode, availableModes:[...modes], unavailableReason:undefined};
+  }
+
+  requireSelection(member:Member, mode:TaskMode) {
+    requireAccess(this.selection(member).availableModes.includes(mode),'no_bound_task_receiver',409);
+  }
+
   private self(member: Member) {
     const actor = this.store.getMemberByToken(member.token);
     requireAccess(
@@ -177,12 +221,15 @@ export class TaskIntake {
   }
 
   status(member: Member) {
-    const m = this.self(member);
-    const row = this.row(m.roomId, m.id);
+    return this.describe(this.self(member));
+  }
+
+  private describe(m:Member) {
+    const row = this.row(m.roomId,m.id);
     return {
       memberId: m.id,
       roomId: m.roomId,
-      enabled: row?.enabled === 1,
+      enabled: this.allowed(m.roomId,m.id),
       ...this.policy(m.roomId, m.id),
       deviceBound: !!row?.public_key,
       ...(this.pending(m) && { webPending: true }),
@@ -296,18 +343,20 @@ export class TaskIntake {
     const { signature, publicKey, ...decision } = input;
     const { roomId, memberId, enabled, revision } = decision;
     return this.atomic(pending => {
-      const m = this.self(member);
-      requireAccess(m.id === memberId && m.roomId === roomId, 'wrong_session');
+      const native = !!session && this.nativeControl(session.id, roomId, memberId);
+      const m = native ? this.store.getMemberById(memberId)! : this.self(member);
+      requireAccess(m.id === memberId && m.roomId === roomId && m.id===member.id && m.roomId===member.roomId, 'wrong_session');
       const prior = this.row(roomId, memberId);
       if (session) {
         requireAccess(this.store.humans.active(session.id, session.token), 'human_session_required', 401);
         const owner = this.store.network.controllingIdentity(session.id, roomId, memberId);
-        requireAccess(owner && (owner.key || prior?.public_key), 'verified_agent_required');
+        requireAccess(native || (owner && (owner.key || prior?.public_key)), 'verified_agent_required');
       } else if (enabled && !prior?.public_key && this.pending(m)) {
         requireAccess(false, 'use_linked_conversation');
       }
       const old = this.policy(roomId, memberId);
       const mode = decision.mode ?? (enabled ? 'request_permission' : 'chat_only');
+      this.requireSelection(m,mode);
       const trusted = decision.trusted ? decision.trusted.split(',') : [];
       const exceptions =
         decision.excluded === undefined ? undefined : decision.excluded ? decision.excluded.split(',') : [];
@@ -343,7 +392,7 @@ export class TaskIntake {
         old.mode !== mode ||
         old.trusted.join(',') !== trusted.join(',') ||
         old.excluded?.join(',') !== decision.excluded;
-      if (session && !changed) return { ...this.status(m), declined: 0, inProgress: 0, activeTasks: [] };
+      if (session && !changed) return { ...this.describe(m), declined: 0, inProgress: 0, activeTasks: [] };
       // Close new work at save time. Enabling waits for a signed receipt
       // from the receiver. A later private choice cancels the pending edit.
       this.db.prepare('DELETE FROM pending_web_modes WHERE member_id=?').run(memberId);
@@ -352,7 +401,7 @@ export class TaskIntake {
         this.db
           .prepare('INSERT INTO task_exclusions(member_id,revision,excluded) VALUES(?,?,?)')
           .run(memberId, revision + 1, exceptions.join(','));
-      if (session)
+      if (session && !native)
         this.db
           .prepare('INSERT INTO pending_web_modes VALUES(?,?,?,?,?)')
           .run(memberId, session.id, revision + 1, mode, trusted.join(','));
@@ -381,7 +430,7 @@ export class TaskIntake {
         changed || !enabled ? this.settleWaiting(m, pending, enabled) : { declined: 0, inProgress: 0, activeTasks: [] };
       if (changed) this.store.permissions.stopForMode(m, pending);
       if (changed) this.store.intakeChanged(m, !session && enabled, pending);
-      return { ...this.status(m), ...counts };
+      return { ...this.describe(m), ...counts };
     });
   }
 

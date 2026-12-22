@@ -722,7 +722,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           return;
         }
 
-        const hostReview=pathname.match(/^\/api\/room\/native-hosts\/(list|approve|decline|revoke|ask|link|unlink)$/);
+        const hostReview=pathname.match(/^\/api\/room\/native-hosts\/(list|approve|extend-grant|decline|revoke|ask|link|unlink)$/);
         if (hostReview && req.method==='POST' && store.hosted) {
           if(auth.role!=='admin' || !auth.human || origin!==expectedOrigin || reqUrl.search ||
             req.headers['content-type']?.split(';')[0].trim()!=='application/json')
