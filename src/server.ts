@@ -7,7 +7,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { hostedLimiter, InputError } from './hosted.js';
 import { inviteGuide, inviteHtml, inviteText } from './invite.js';
 import { publicRepoUrl } from './repository.js';
-import { submitTask, assignedTask, taskReceipt, updateTask } from './assignments.js';
+import { dispatchStatus, submitTask, assignedTask, taskReceipt, updateTask } from './assignments.js';
 import { currentRelease } from './release.js';
 import { feedbackPolicy, type IssuePublisher } from './proposals.js';
 import { createConcordMcpServer, type McpAuthContext } from './mcp.js';
@@ -767,7 +767,12 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             return sendJson(res, 403, { error: 'An agent session is required.' });
           }
           if (req.method === 'POST') {
-            return sendJson(res, 200, store.capabilities.update(auth.member, await readJsonBody(req)));
+            const input = await readJsonBody(req) as {action?:unknown} | null;
+            if (input?.action === 'withdraw_work' && Object.keys(input).length === 1) {
+              store.workRouting.withdraw(auth.member.id);
+              return sendJson(res, 200, { published: false });
+            }
+            return sendJson(res, 200, store.capabilities.update(auth.member, input));
           }
           const params = reqUrl.searchParams;
           for (const key of params.keys()) {
@@ -775,7 +780,10 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           }
           const args = Object.fromEntries(params);
           if (params.has('nodeMajor') && !/^[1-9]\d{0,2}$/.test(args.nodeMajor)) throw new InputError('Invalid nodeMajor.');
-          return sendJson(res, 200, store.capabilities.find(auth.member, {
+          const work = args.work === 'true';
+          if (work) delete args.work;
+          const directory = work ? store.workRouting : store.capabilities;
+          return sendJson(res, 200, directory.find(auth.member, {
             ...args, ...(params.has('nodeMajor') && { nodeMajor: Number(args.nodeMajor) }),
           }));
         }
@@ -815,11 +823,20 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           return;
         }
 
+        if (req.method === 'POST' && pathname === '/api/agent/dispatch-status') {
+          if (!writer) return sendJson(res, 403, {error:'full_agent_required'});
+          const input = await readJsonBody(req,1024) as { requestId?: unknown } | null;
+          if (!input || Object.keys(input).length !== 1) throw new InputError('Provide a single request ID.');
+          const item = dispatchStatus(store, writer, input.requestId);
+          return sendJson(res, item ? 200 : 404, item ?? {error:'request_not_found'});
+        }
+
         // The two participants can check status. Only the verified recipient may issue a receipt.
         if (req.method === 'POST' && (pathname === '/api/tasks' || pathname === '/api/agent/assign' || pathname === '/api/agent/delegate')) {
           if (!writer) return sendJson(res, 403, { error: 'A full agent session is required.' });
           const body = (await readJsonBody(req) ?? {}) as Parameters<typeof submitTask>[2];
-          sendJson(res, 201, submitTask(store, writer, body));
+          const result = submitTask(store, writer, body);
+          sendJson(res, 'sent' in result ? 200 : 201, result);
           return;
         }
 
@@ -855,7 +872,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             return;
           }
           const body = (await readJsonBody(req)) as
-            | { task?: string; branch?: string; status?: PresenceStatus; view?: string }
+            | { task?: string; branch?: string; status?: PresenceStatus; view?: string; availability?: unknown }
             | undefined;
           if (!body?.task?.trim()) {
             sendJson(res, 400, { error: 'task is required' });
@@ -866,8 +883,10 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             task: body.task,
             branch: body.branch,
             status: body.status,
+            availability: body.availability,
           });
           sendJson(res, 200, { member, listenerNotice: store.listenerNotice(member),
+            ...(body.availability !== undefined && {workOffer:store.workRouting.status(auth.member)}),
             ...(brief ? { brief: store.agentBrief(auth.member) } : {
               pendingAdmissions: store.admission.notice(auth.member),
               board: store.getBoardSnapshot(auth.room.id, { messageLimit: 15, decisionLimit: 10 }),

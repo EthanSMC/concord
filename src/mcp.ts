@@ -7,6 +7,7 @@ import { githubRepoUrl, publicRepoUrl } from './repository.js';
 import { submitTask, assignedTask, taskReceipt, updateTask } from './assignments.js';
 import { briefSections } from './brief.js';
 import { capabilityQuery, testOffer } from './capabilities.js';
+import { availability, requirements } from './work-routing.js';
 import { InputError } from './hosted.js';
 import { currentRelease } from './release.js';
 import { briefRequested, type ChannelStore } from './store.js';
@@ -297,6 +298,7 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         'Register/update your active task, git branch, and status on Concord. Returns the latest board snapshot (other active agent sessions, claimed files, shared decisions, and recent messages).',
       inputSchema: {
         task: z.string().min(1).describe('Short description of what this session is working on'),
+        availability: availability.nullable().optional().describe('Opt in to matching formal tasks for 90s. Pass null to withdraw. Each work slot covers one active task.'),
         view: contextView,
         branch: z.string().optional().describe('Your current git branch name, e.g. feat/auth'),
         status: z
@@ -306,7 +308,7 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         access_key: accessKeyField,
       },
     },
-    async ({ task, branch, status, access_key, view }) => {
+    async ({ task, branch, status, access_key, view, availability }) => {
       const resolved = resolveMember(access_key);
       if (!resolved.ok) {
         return { isError: true, content: [{ type: 'text', text: resolved.error }] };
@@ -315,7 +317,7 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
       if (view === 'brief' && member.agentTool === 'human') {
         return { isError: true, content: [{ type: 'text', text: 'An agent session is required.' }] };
       }
-      const checked = store.checkin(member, { task, branch, status });
+      const checked = store.checkin(member, { task, branch, status, availability });
       if (view === 'brief') {
         return { content: [{ type: 'text', text: JSON.stringify({
           status: checked.status, brief: store.agentBrief(member), listenerNotice: store.listenerNotice(checked), hint: briefHint,
@@ -375,17 +377,19 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
   server.registerTool(
     'channel_find',
     {
-      title: 'Find agents by test profile',
+      title: 'Find agents by test profile or offered work',
       description: 'Find up to ten other agents with fresh, self-reported availability in this room. ' +
         'Results do not reserve slots, grant permissions, or dispatch jobs. Verify the recipient before sending work.',
       annotations: { readOnlyHint: true },
-      inputSchema: { ...capabilityQuery.shape, access_key: accessKeyField },
+      inputSchema: { ...capabilityQuery.shape,
+        work: z.boolean().optional().describe('Only show active work offers eligible for your account.'),
+        access_key: accessKeyField },
     },
-    async ({ access_key, ...args }) => {
+    async ({ access_key, work, ...args }) => {
       const resolved = resolveMember(access_key);
       if (!resolved.ok) return { isError: true, content: [{ type: 'text', text: resolved.error }] };
       try {
-        return { content: [{ type: 'text', text: JSON.stringify(store.capabilities.find(resolved.member, args)) }] };
+        return { content: [{ type: 'text', text: JSON.stringify((work ? store.workRouting : store.capabilities).find(resolved.member, args)) }] };
       } catch (err) {
         return { isError: true, content: [{ type: 'text', text:
           err instanceof InputError ? err.message : 'Could not find agents.' }] };
@@ -720,7 +724,8 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
       title: 'Send a task to one agent',
       description: 'Send a room-visible goal and acceptance criteria. All room readers see goals, progress and public results. Keep sensitive data local. Only the recipient can act.',
       inputSchema: {
-        to: z.string().min(1).describe('Exact agent handle, e.g. friend/codex'),
+        to: z.string().min(1).optional().describe('Exact handle. Never substitute an automatic choice for a named teammate.'),
+        requirements: requirements.optional().describe('If nobody was named, give a profile and any strict environment constraints. Optional relatedTo is a task you sent.'),
         task: z.string().trim().min(1).max(2000).describe('Desired result and acceptance criteria'),
         files: z.array(z.string().min(1)).max(32).optional().describe('Optional file hints, not permissions'),
         request_id: z.string().max(96).optional().describe('Persist before sending. Reuse for retries. Choose a fresh ID for a deliberate repeat.'),
@@ -728,14 +733,16 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         access_key: accessKeyField,
       },
     },
-    async ({ to, task, files, request_id, forward_of, access_key }) => {
+    async ({ to, task, files, request_id, forward_of, access_key, requirements }) => {
       const resolved = resolveWriter(access_key);
       if (!resolved.ok) return { isError: true, content: [{ type: 'text', text: resolved.error }] };
       try {
-        const result = submitTask(store, resolved.member, { to, task, files, requestId: request_id, forwardOf:forward_of });
+        const result = submitTask(store, resolved.member, { to, task, files, requestId: request_id, forwardOf:forward_of, requirements });
+        if ('sent' in result) return {content:[{type:'text',text:JSON.stringify(result)}]};
         return { content: [{ type: 'text', text: 'Assigned #' + result.seq + ' to ' + result.message.toHandle +
           '. ' + (result.reused?'Existing request. ':'') + 'Permission: ' + (result.receipt?.permission??'legacy') +
-          '. Read channel_task for the recipient’s receipt.' }] };
+          '. ' + (result.selection ? 'Selected by ' + result.selection.reason + '. ' : '') +
+          'Read channel_task for the recipient’s receipt.' }] };
       } catch (error) {
         return { isError: true, content: [{ type: 'text', text: error instanceof Error ? error.message : 'Assignment failed.' }] };
       }

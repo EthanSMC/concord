@@ -10,6 +10,7 @@ import { Delegations } from './signing/registry.js';
 import { TaskIntake } from './task-intake.js';
 import { TaskPermissions } from './task-permissions.js';
 import { CapabilityDirectory } from './capabilities.js';
+import { WorkRouting } from './work-routing.js';
 import { ProjectAdmission } from './admission.js';
 import { InputError } from './hosted.js';
 import crypto from 'node:crypto';
@@ -101,6 +102,7 @@ export interface ReleaseResult {
 export class ChannelStore {
   private db: DatabaseSync;
   readonly capabilities = new CapabilityDirectory(this);
+  readonly workRouting: WorkRouting;
   readonly admission: ProjectAdmission;
   readonly humans: Humans;
   readonly network: AgentNetwork;
@@ -157,6 +159,7 @@ export class ChannelStore {
     this.delegations = new Delegations(this.db, this);
     this.intake = new TaskIntake(this.db, this);
     this.permissions = new TaskPermissions(this.db, this);
+    this.workRouting = new WorkRouting(this.db, this);
     this.network = new AgentNetwork(this.db, this, this.queued);
     this.ownerClaims = new OwnerClaims(this.db, this);
     this.proposals = new Proposals(this.db);
@@ -690,6 +693,7 @@ export class ChannelStore {
     this.db.prepare(`UPDATE members SET revoked_at = ?, status = 'offline' WHERE id = ?`).run(ts, memberId);
     this.humans.unlinkMember(memberId);
     this.capabilities.withdraw(roomId, memberId);
+    this.workRouting.withdraw(memberId);
     // Release any active claims held by the revoked member
     this.db
       .prepare(`UPDATE claims SET released_at = ? WHERE room_id = ? AND member_id = ? AND released_at IS NULL`)
@@ -715,6 +719,7 @@ export class ChannelStore {
       task: string;
       status?: PresenceStatus;
       finished?: boolean;
+      availability?: unknown;
     }
   ): PublicMember {
     const ts = nowIso();
@@ -723,6 +728,8 @@ export class ChannelStore {
         input.task.length > 2048 || (input.branch?.length ?? 0) > 256) {
       throw new InputError('Invalid status, task or branch');
     }
+    const offer = input.availability === undefined ? undefined :
+      this.workRouting.validate(member, input.availability, status);
     const branch = input.branch !== undefined ? input.branch.trim() || null : member.branch;
     const task = input.task.trim();
 
@@ -733,7 +740,10 @@ export class ChannelStore {
          WHERE id = ?`
       )
       .run(branch, task, status, ts, member.id);
-    if (status === 'offline' || status === 'blocked') this.capabilities.withdraw(member.roomId, member.id);
+    if (status === 'offline' || status === 'blocked' || input.finished) {
+      this.capabilities.withdraw(member.roomId, member.id);
+      this.workRouting.withdraw(member.id);
+    } else if (offer !== undefined) this.workRouting.publish(member, offer);
 
     this.recordEvent(
       member.roomId,
@@ -1593,6 +1603,7 @@ export class ChannelStore {
   ): Promise<{ events: ChannelEvent[]; latestSeq: number; timedOut: boolean;
     listenerNotice?: { version: string; seq: number; body: string } }> {
     this.touchMember(member.id);
+    if (options.mentionsOnly && options.includeAssignments && options.includeReceipts) this.workRouting.heartbeat(member);
     const sinceSeq = options.sinceSeq ?? this.getLatestEventSeq(member.roomId);
     const timeoutMs = Math.min(Math.max((options.timeoutSeconds ?? 25) * 1000, 500), 55_000);
     const onlyForMe = Boolean(options.onlyForMe);
