@@ -33,10 +33,11 @@ export function accountMode(
   const agent = store.getMemberById(memberId);
   const room = store.getRoom(roomId);
   requireAccess(
-    agent && room && store.network.controllingIdentity(session.id, roomId, memberId),
+    agent && room && store.intake.accountControl(session.id, roomId, memberId),
     'verified_agent_required'
   );
-  const current = store.intake.status(agent);
+  const current = store.intake.accountStatus(agent,session);
+  const selection = store.intake.selection(agent);
   const pending = store.intake.pending(agent);
   const previous = pending
     ? pending.excluded === undefined
@@ -55,6 +56,8 @@ export function accountMode(
       ...target,
       peers,
       mode: pending?.mode ?? current.mode,
+      desiredMode: pending?.mode ?? current.mode,
+      ...selection,
       revision: current.revision,
       trusted: pending ? (pending.trusted ? pending.trusted.split(',') : []) : current.trusted,
       ...(previous !== undefined && { excluded: previous }),
@@ -65,6 +68,7 @@ export function accountMode(
   const request = decide.parse(raw);
   requireAccess(request.revision === current.revision, 'stale_task_preference', 409);
   const { mode, trusted, excluded, confirmation } = request;
+  store.intake.requireSelection(agent,mode);
   const roomWide = excluded !== undefined;
   const ids = excluded ?? trusted;
   const named = ids.map(id => peers.find(p => p.id === id));
@@ -132,6 +136,8 @@ export function accountMode(
   return {
     ...target,
     mode,
+    desiredMode:mode,
+    ...store.intake.selection(agent),
     revision: saved.revision,
     pending: !!store.intake.pending(agent),
     declined: saved.declined,

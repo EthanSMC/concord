@@ -12,14 +12,14 @@ const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const binary = (n: number) => z.string().regex(/^[A-Za-z0-9_-]+$/).length(Math.ceil(n*4/3))
   .refine(s => Buffer.from(s, 'base64url').toString('base64url') === s);
 const context = { id, roomId, project: hash, service: z.string().max(256), tool: z.enum(['dot','grok']) };
-const fields = z.strictObject({...context, publicKey: binary(32), createdAt: z.number().int().positive(), scope: z.literal('direct-reply')});
+const fields = z.strictObject({...context, publicKey: binary(32), createdAt: z.number().int().positive(), scope: z.literal('direct-reply'), identityKey: binary(32).optional()});
 const submission = z.strictObject({ request: fields, signature: binary(64) });
 const operation = z.strictObject({...context, at: z.number().int().positive(), nonce: z.string().regex(/^[a-f0-9]{32}$/),
   signature: binary(64), seq: z.number().int().positive().optional(), body: z.string().trim().min(1).max(4000).optional(),
   op:z.string().uuid().optional(),target:z.string().regex(/^mem_[a-f0-9]{12}$/).optional(), after: z.number().int().nonnegative().optional() });
-const review = z.strictObject({ roomId, id, fingerprint: hash.optional() });
+const review = z.strictObject({ roomId, id, fingerprint: hash.optional(), duration:z.enum(['24h','ongoing']).optional() });
 type Row = { id: string; room: string; project: string; service: string; tool: string; pub: string; fp: string;
-  state: string; owner: string|null; deadline: number; until: number|null; member: string|null; start: number|null; polled: number|null };
+  identity_pub: string|null; identity_fp: string|null; duration: '24h'|'ongoing'; state: string; owner: string|null; deadline: number; until: number|null; member: string|null; start: number|null; polled: number|null };
 const minute = 60000;
 // Content is visible to the room; reject recognizable Concord secrets and private keys, not arbitrary business text.
 const messageSafe=(s:string)=>!/(?:cadm|cjoin|cc|chuman|clogin|cbrowser|cnet)_[\w-]{12,}|#local=|-----BEGIN .*PRIVATE KEY-----/i.test(s);
@@ -54,14 +54,31 @@ export class NativeHosts {
         UPDATE native_host_requests SET state='revoked' WHERE room=NEW.id AND state IN ('pending','approved','connected');
         UPDATE members SET status='offline',revoked_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE revoked_at IS NULL
           AND id IN (SELECT member FROM native_host_requests WHERE room=NEW.id); END;`);
+    // Additive migration: legacy rows retain their original request key/fingerprint and finite grants.
+    // The unique pub/fp columns identify an individual request, while identity_pub identifies the durable host.
+    const columns=new Set(db.prepare('PRAGMA table_info(native_host_requests)').all().map(r=>r.name));
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if(!columns.has('identity_pub')) db.exec('ALTER TABLE native_host_requests ADD COLUMN identity_pub TEXT');
+      if(!columns.has('identity_fp')) db.exec('ALTER TABLE native_host_requests ADD COLUMN identity_fp TEXT');
+      if(!columns.has('duration')) db.exec("ALTER TABLE native_host_requests ADD COLUMN duration TEXT NOT NULL DEFAULT '24h' CHECK(duration IN ('24h','ongoing'))");
+      db.exec('CREATE INDEX IF NOT EXISTS native_host_identity ON native_host_requests(identity_pub,room,project,service,tool)');
+      db.exec('COMMIT');
+    } catch(e) { db.exec('ROLLBACK'); throw e; }
+
   }
   expire(now:number) {
-    // Avoid taking a SQLite writer lock on ordinary reads for existing installations without active external hosts.
-    if (!this.db.prepare('SELECT 1 FROM native_host_requests WHERE member IS NOT NULL LIMIT 1').get()) return;
+    // Persist time-based terminal states before returning a terminal result. No old grant can revive.
+    if (!this.db.prepare('SELECT 1 FROM native_host_requests LIMIT 1').get()) return;
+    this.db.prepare(`UPDATE native_host_requests SET state='expired' WHERE
+      (state IN ('pending','approved') AND deadline<=?) OR
+      (state IN ('approved','connected') AND duration='24h' AND (until IS NULL OR until<=?))`).run(now,now);
+    this.db.prepare(`UPDATE native_host_requests SET state='revoked' WHERE state IN ('approved','connected') AND
+      (NOT EXISTS(SELECT 1 FROM human_rooms r WHERE r.human_id=native_host_requests.owner AND r.room_id=native_host_requests.room AND r.member_id IS NULL)
+      OR EXISTS(SELECT 1 FROM members m WHERE m.id=native_host_requests.member AND m.revoked_at IS NOT NULL))`).run();
     this.db.prepare(`UPDATE members SET revoked_at=?,status='offline' WHERE revoked_at IS NULL AND id IN (
-      SELECT h.member FROM native_host_requests h WHERE h.member IS NOT NULL AND (h.until<=? OR NOT EXISTS(
-        SELECT 1 FROM human_rooms r WHERE r.human_id=h.owner AND r.room_id=h.room AND r.member_id IS NULL)))`)
-      .run(new Date(now).toISOString(),now);
+      SELECT h.member FROM native_host_requests h WHERE h.member IS NOT NULL AND h.state IN ('expired','revoked','declined'))`)
+      .run(new Date(now).toISOString());
   }
   private get(id: string) { return this.db.prepare('SELECT * FROM native_host_requests WHERE id=?').get(id) as Row|undefined; }
   private atomic<T>(fn:(events: ChannelEvent[])=>T) {
@@ -72,8 +89,9 @@ export class NativeHosts {
     return result;
   }
   private live(r:Row, now:number) {
-    if (r.state==='declined'||r.state==='revoked') return r.state;
-    if ((r.state==='connected'?r.until!:r.deadline)<=now) return 'expired';
+    if (['declined','revoked','expired'].includes(r.state)) return r.state;
+    if (r.state!=='connected' && r.deadline<=now) return 'expired';
+    if (['approved','connected'].includes(r.state) && r.duration!=='ongoing' && (r.until===null || r.until<=now)) return 'expired';
     if (r.member && this.store.getMemberById(r.member)?.revokedAt !== null) return 'revoked';
     if (r.owner && this.store.humans.access(r.owner,r.room)?.memberId !== null) return 'revoked';
     return r.state;
@@ -109,14 +127,15 @@ export class NativeHosts {
       this.peer(r,original.fromMemberId,now).epoch===peerQ.epoch;
   }
   owner(action:string, owner:string, room:Room, service:string, input:unknown) {
+    this.expire(Date.now());
     return this.atomic(events => {
       requireAccess(this.store.humans.access(owner,room.id)?.memberId===null,'owner_required');
       const now=Date.now();
       if(action==='list') {
         requireAccess(parse(z.strictObject({roomId}),input).roomId===room.id);
         const rows=this.db.prepare(`SELECT * FROM native_host_requests
-          WHERE room=? AND project=? AND service=? AND (owner IS NULL OR owner=?) AND (deadline>? OR until>?) ORDER BY deadline DESC LIMIT 240`)
-          .all(room.id,projectTag(room.repoUrl)??'',service,owner,now,now) as Row[];
+          WHERE room=? AND project=? AND service=? AND (owner IS NULL OR owner=?) ORDER BY CASE WHEN state IN ('pending','approved','connected') THEN 0 ELSE 1 END, deadline DESC LIMIT 240`)
+          .all(room.id,projectTag(room.repoUrl)??'',service,owner) as Row[];
         const questions=this.db.prepare(`SELECT q.message AS messageId,s.member AS sender,t.member AS recipient,
           CASE WHEN EXISTS(SELECT 1 FROM messages reply WHERE reply.room_id=s.room AND reply.reply_to=q.message AND reply.from_member_id=t.member)
           THEN 'answered' ELSE 'posted' END AS state FROM native_peer_questions q
@@ -125,7 +144,8 @@ export class NativeHosts {
           .all(room.id,projectTag(room.repoUrl)??'',service,owner);
         return {roomId:room.id,project:projectTag(room.repoUrl),questions,requests:rows.map(r=>({
           id:r.id,tool:r.tool,state:this.live(r,now),memberId:r.member,scope:'direct-reply',peers:this.live(r,now)==='connected'?this.peers(r,now):[],
-          lastPollAt:r.polled,expiresAt:r.state==='connected'?r.until:r.deadline
+          lastPollAt:r.polled,expiresAt:r.owner ? r.until : r.deadline,requestExpiresAt:r.deadline,
+          duration:r.owner?r.duration:null,taskMode:r.member?this.store.intake.policy(r.room,r.member).mode:'chat_only',tasks:false,wake:'poll-only'
         }))}; // No fingerprint in the queue. Owner obtains it independently from the requester.
       }
       if(action==='link'||action==='unlink') {
@@ -162,41 +182,57 @@ export class NativeHosts {
       requireAccess(!r.owner || r.owner===owner,'owner_required');
       const state=this.live(r,now);
       if(action==='approve') {
-        requireAccess(room.allowSelfRegister && data.fingerprint===r.fp,'fingerprint_required');
-        if(state==='approved'||state==='connected') { requireAccess(r.owner===owner); return {state}; }
+        requireAccess(room.allowSelfRegister && data.fingerprint===(r.identity_fp??r.fp),'fingerprint_required');
+        if(state==='approved'||state==='connected') { requireAccess(r.owner===owner); requireAccess((data.duration??'24h')===r.duration,'conflict',409); return {state,duration:r.duration,expiresAt:r.until}; }
         requireAccess(state==='pending','not_pending',409);
-        this.db.prepare("UPDATE native_host_requests SET state='approved',owner=?,deadline=?,until=? WHERE id=?")
-          .run(owner,Math.min(r.deadline,now+2*minute),now+24*60*minute,r.id);
-        return {state:'approved'};
+        const duration=data.duration??'24h';
+        this.db.prepare("UPDATE native_host_requests SET state='approved',owner=?,deadline=?,until=?,duration=? WHERE id=?")
+          .run(owner,Math.min(r.deadline,now+2*minute),duration==='ongoing'?null:now+24*60*minute,duration,r.id);
+        return {state:'approved',duration,expiresAt:duration==='ongoing'?null:now+24*60*minute};
+      }
+      if(action==='extend-grant') {
+        requireAccess(data.duration==='ongoing' && data.fingerprint===(r.identity_fp??r.fp),'fingerprint_required');
+        requireAccess(r.owner===owner && state==='connected','not_connected',409);
+        this.db.prepare("UPDATE native_host_requests SET duration='ongoing',until=NULL WHERE id=?").run(r.id);
+        return {state,duration:'ongoing',expiresAt:null};
       }
       requireAccess(action==='decline'||action==='revoke','unknown_operation',404);
       const next=action==='decline'?'declined':'revoked';
       if(state===next) return {state};
       requireAccess(action==='decline'?state==='pending':['connected','approved'].includes(state),'wrong_state',409);
       this.db.prepare('UPDATE native_host_requests SET state=? WHERE id=?').run(next,r.id);
-      if(r.member) this.db.prepare("UPDATE members SET revoked_at=?,status='offline' WHERE id=? AND room_id=? AND revoked_at IS NULL")
-        .run(new Date(now).toISOString(),r.member,r.room);
+      if(r.member) this.store.revokeMember(r.room,r.member,events);
       return {state:next};
     });
   }
 
   host(action:string,input:unknown,service:string) {
+    this.expire(Date.now());
     return this.atomic(events=>{
       const now=Date.now();
       if(action==='apply') {
         const {request,signature}=parse(submission,input); const room=this.store.getRoom(request.roomId);
         requireAccess(room && room.allowSelfRegister && projectTag(room.repoUrl)===request.project && request.service===service);
-        checkSignature('host.apply',request,request.publicKey,signature);
+        checkSignature('host.apply',request,request.identityKey??request.publicKey,signature);
+        requireAccess(!request.identityKey || request.identityKey!==request.publicKey,'distinct_request_key_required');
         const fp=digest('host.fingerprint',request);
         const prior=this.get(request.id);
         if(prior) { requireAccess(prior.fp===fp,'conflict',409); return {state:this.live(prior,now),id:prior.id}; }
         requireAccess(Math.abs(now-request.createdAt)<minute,'clock_skew');
-        this.db.prepare('DELETE FROM native_host_requests WHERE member IS NULL AND deadline<?').run(now-10*minute);
+        // Bound retention of never-approved ingress. Explicitly reviewed grants and revocation tombstones remain.
+        this.db.prepare("DELETE FROM native_host_requests WHERE owner IS NULL AND member IS NULL AND state IN ('expired','declined') AND deadline<?").run(now-10*minute);
+        // The durable identity may explicitly make a new request only after expiry.
+        // Legacy request keys remain recognizable as identities, preventing a legacy-to-new-format bypass.
+        const identity=request.identityKey??request.publicKey;
+        const previous=this.db.prepare(`SELECT * FROM native_host_requests WHERE room=? AND project=? AND service=? AND tool=?
+          AND (identity_pub=? OR (identity_pub IS NULL AND pub=?))`).all(room.id,request.project,service,request.tool,identity,identity) as Row[];
+        requireAccess(previous.every(r=>this.live(r,now)==='expired'),'conflict',409);
+        const identityFp=request.identityKey ? digest('host.identity',{roomId:room.id,project:request.project,service,tool:request.tool,publicKey:identity}) : null;
         const count=this.db.prepare("SELECT count(*) n FROM native_host_requests WHERE room=? AND state IN ('pending','approved') AND deadline>?").get(request.roomId,now);
         requireAccess(Number(count?.n)<32,'capacity',429);
         requireAccess(this.db.prepare(`INSERT OR IGNORE INTO native_host_requests
-          (id,room,project,service,tool,pub,fp,state,deadline) VALUES(?,?,?,?,?,?,?,'pending',?)`)
-          .run(request.id,room.id,request.project,service,request.tool,request.publicKey,fp,now+10*minute).changes,'conflict',409);
+          (id,room,project,service,tool,pub,fp,state,deadline,identity_pub,identity_fp) VALUES(?,?,?,?,?,?,?,'pending',?,?,?)`)
+          .run(request.id,room.id,request.project,service,request.tool,request.publicKey,fp,now+10*minute,request.identityKey??null,identityFp).changes,'conflict',409);
         return {state:'pending',id:request.id};
       }
       requireAccess(['claim','status','inbox','reply','ask','receipt'].includes(action),'unknown_operation',404);
@@ -204,8 +240,11 @@ export class NativeHosts {
       requireAccess((proof.body!==undefined)===['ask','reply'].includes(action) && (proof.op!==undefined)===['ask','receipt'].includes(action) && (proof.target!==undefined)===(action==='ask') && (proof.seq!==undefined)===(action==='reply') &&
         (proof.after!==undefined)===(action==='inbox'),'invalid_operation',400);
       const r=this.get(proof.id);
+      if(action==='status'&&!r) requireAccess(false,'unknown_request',404);
       requireAccess(r && r.service===service && proof.service===service && r.room===proof.roomId &&
         r.project===proof.project && r.tool===proof.tool);
+      // Fresh nonce + timestamp authenticates this individual operation under the request-bound key,
+      // independently of the grant duration and terminal state checks below.
       checkSignature('host.'+action,proof,r.pub,signature);
       requireAccess(Math.abs(now-proof.at)<minute,'clock_skew');
       this.db.prepare('DELETE FROM native_host_proofs WHERE expires<=?').run(now);
@@ -213,7 +252,7 @@ export class NativeHosts {
       const state=this.live(r,now);
       const room=this.store.getRoom(r.room);
       requireAccess(room && projectTag(room.repoUrl)===r.project,'revoked',410);
-      if(action==='status' && state!=='connected') return {state};
+      if(action==='status' && state!=='connected') return {state,scope:'direct-reply',duration:r.owner?r.duration:null,expiresAt:r.owner?r.until:r.deadline,taskMode:'chat_only',tasks:false,wake:'poll-only'};
       requireAccess(!['expired','revoked','declined'].includes(state),state,410);
       if(action==='claim' && state==='approved') {
         requireAccess(room.allowSelfRegister,'closed',410);
@@ -227,7 +266,7 @@ export class NativeHosts {
       requireAccess(member && member.roomId===r.room && !member.revokedAt);
       if(action==='claim'||action==='status') return {
         state:'connected',roomId:r.room,tool:r.tool,memberId:member.id,handle:member.handle,after:r.start,
-        access:'direct-reply',history:'none',tasks:false,wake:'poll-only',peers:this.peers(r,now),lastPollAt:r.polled,expiresAt:r.until
+        access:'direct-reply',history:'none',duration:r.duration,taskMode:this.store.intake.policy(r.room,member.id).mode,tasks:false,wake:'poll-only',peers:this.peers(r,now),lastPollAt:r.polled,expiresAt:r.until
       };
       if(action==='ask') {
         const {other,epoch}=this.peer(r,proof.target!,now);
@@ -260,8 +299,8 @@ export class NativeHosts {
       }
       if(action==='inbox') {
         this.db.prepare('UPDATE native_host_requests SET polled=? WHERE id=?').run(now,r.id);
-        const page=this.store.admission.inbox(member,Math.max(r.start!,proof.after!),r.until!);
-        return {...page,messages:page.messages.filter(m=>this.receivable(r,m.seq,now))};
+        const page=this.store.admission.inbox(member,Math.max(r.start!,proof.after!),r.until??Number.MAX_SAFE_INTEGER);
+        return {...page,expiresAt:r.until,duration:r.duration,messages:page.messages.filter(m=>this.receivable(r,m.seq,now))};
       }
       requireAccess(this.receivable(r,proof.seq!,now),'denied');
       return this.store.admission.reply(member,r.start!,proof.seq!,proof.body!,events,true);
