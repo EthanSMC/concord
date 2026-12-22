@@ -33,7 +33,7 @@ async function setup(t: TestContext) {
     store.close();
     rmSync(home, { recursive: true, force: true });
   });
-  return { store, home, room, url, post, api };
+  return { store, home, room, url, post, api, server };
 }
 
 async function until(check: () => boolean, what: string) {
@@ -1217,7 +1217,7 @@ test('an already consumed queue write cannot be repeated after losing its receip
   assert.equal(f.store.listMessages(f.room.id).at(-1)?.queuedBy, undefined);
 });
 
-test('a task reaches only the verified turn as a reference, with owner permission still pending', fakeCli, async t => {
+test('a task queues only a reference for its bound busy thread, with owner permission still pending', fakeCli, async t => {
   const f = await notificationFixture(t, true);
   f.flag('active');
   f.flag('switch');
@@ -1232,7 +1232,7 @@ test('a task reaches only the verified turn as a reference, with owner permissio
   const sent = assignTask(f.store, f.peer, { to:f.me.handle, task:goal, files:['local.ts'] });
   const receipt = () => taskReceipt(f.store, f.peer, sent.seq)!;
   try {
-    await until(() => receipt().deliveryMethod === 'steered' && f.listening(), 'task steering');
+    await until(() => receipt().deliveryMethod === 'queued' && f.listening(), 'task queue receipt');
   } catch (error) {
     // Log only counters and states, never the task, the thread or local paths.
     const status = await f.call('status').catch(() => ({}));
@@ -1240,7 +1240,7 @@ test('a task reaches only the verified turn as a reference, with owner permissio
     try { cursor = JSON.parse(readFileSync(join(f.dir, f.me.id + '.cursor.json'), 'utf8')).textCursor; }
     catch { /* A stopped worker might not have written a cursor. */ }
     const result = receipt();
-    console.error('Task steering diagnostic', JSON.stringify({
+    console.error('Task queue diagnostic', JSON.stringify({
       configuredMs, synced: mode.synced, turnReads, elapsedMs: elapsed(), listener: status.state,
       waiting: f.listening(), advanced: cursor !== undefined && cursor >= sent.seq,
       task: result?.status, permission: result?.permission, method: result?.deliveryMethod ?? 'unknown',
@@ -1248,39 +1248,57 @@ test('a task reaches only the verified turn as a reference, with owner permissio
     }));
     throw error;
   }
-  const [rpc] = f.steered();
-  assert.equal(f.steered().length, 1);
+  assert.deepEqual(turnReads, []);
+  assert.equal(f.steered().length, 0);
+  assert.equal(f.deliveries().length, 1);
+  const [rpc] = f.deliveries();
+  assert.deepEqual(f.attempts(), [rpc.clientUserMessageId]);
   assert.equal(rpc.threadId, f.env.CODEX_THREAD_ID);
-  assert.equal(rpc.expectedTurnId, 'fresh');
+  assert.equal(rpc.expectedTurnId, undefined);
+  assert.equal(rpc.input.length, 2);
   assert.equal(rpc.input[1].name, 'concord-task');
-  assert.match(rpc.input[0].text, /任务通知 · #\d+/);
-  assert(!rpc.input[0].text.includes(goal));
+  assert.equal(rpc.input[0].text.split('\n')[0], 'Concord · 任务通知 · #' + sent.seq);
+  assert(!JSON.stringify(rpc.input).includes(goal));
   assert.doesNotMatch(rpc.input[0].text, /local\.ts|mem_|cc_|cjoin_/);
-  assert.equal(f.deliveries().length, 0);
   assert.equal(receipt().permission, 'waiting');
   assert.equal(receipt().reportedByRecipient, false);
-  assert.equal(receipt().queued, false);
+  assert.equal(receipt().queued, true);
   assert.equal(receipt().status, 'pending');
-  assert.equal((await f.call('status')).lastSteered, sent.seq);
+  assert.equal((await f.call('status')).lastQueued, sent.seq);
+  assert.equal((await f.call('status')).lastSteered, undefined);
   const ref = String(sent.seq);
+  const saved = JSON.parse(readFileSync(join(f.home,'.concord','mentions',f.env.CODEX_THREAD_ID,ref+'.json'),'utf8'));
+  assert.equal(saved.transport.queueId, rpc.id);
+  assert.equal(saved.submission, rpc.clientUserMessageId);
+  assert.equal(saved.messageId, sent.message.id);
+  assert.equal(saved.id, f.me.id);
+  const other = { ...f.env, CODEX_THREAD_ID:randomUUID() };
+  for (const action of ['task-read','task-start']) {
+    assert.deepEqual(await run([action,ref],other,f.home,f.url),{unavailable:true});
+  }
   const detail = await command('task-read', ref);
-  assert.equal(detail.deliveryMethod, 'steered');
+  assert.equal(detail.deliveryMethod, 'queued');
   assert.equal(detail.untrustedGoal, goal);
+  assert.equal((await command('task-accept', ref)).status, 'waiting');
   assert.equal((await command('task-start', ref)).status, 'waiting');
+  await assert.rejects(command('task-begin', ref, 'no-permit'), /403/);
+  assert.equal(f.store.permissions.row(sent.seq)?.started, 0);
   assert.equal(f.store.getLatestEventSeq(f.room.id), sent.seq);
   await command('task-decision', f.me.id, ref, 'once');
   assert.equal((await command('task-accept', ref)).status, 'task_accepted');
-  assert.equal(receipt().deliveryMethod, 'steered');
+  assert.equal(receipt().deliveryMethod, 'queued');
   assert.equal(receipt().reportedByRecipient, true);
   await command('task-decision', f.me.id, ref, 'revoke');
   assert.equal((await command('task-start', ref)).status, 'stopped');
-  assert.equal(f.steered().length, 1);
+  assert.equal(f.steered().length, 0);
+  assert.deepEqual(f.attempts(), [rpc.clientUserMessageId]);
 });
 
-test('an uncertain task write survives replay of its event and never becomes an acceptance or queue item', fakeCli, async t => {
+test('an uncertain consumed task survives replay without a second queue entry or an acceptance', fakeCli, async t => {
   const f = await notificationFixture(t, true);
   f.flag('active');
-  f.flag('loststeer');
+  f.flag('lost');
+  f.flag('consumed');
   await run(['task-mode', f.me.id, 'full_access', f.peer.id], f.env, f.home, f.url);
   const sent = assignTask(f.store, f.peer, { to:f.me.handle, task:'Verify the original reference' });
   const receipt = () => taskReceipt(f.store, f.peer, sent.seq)!;
@@ -1294,22 +1312,51 @@ test('an uncertain task write survives replay of its event and never becomes an 
   writeFileSync(file, JSON.stringify({ ...cursor, cursor:sent.seq - 1, textCursor:sent.seq - 1 }));
   await f.call('listen');
   await until(() => f.listening() && JSON.parse(readFileSync(file, 'utf8')).textCursor >= sent.seq, 'rechecked original task');
-  assert.equal(f.steered().length, 1);
-  assert.equal(f.deliveries().length, 0);
+  assert.equal(f.steered().length, 0);
+  assert.equal(f.deliveries().length, 1);
+  assert.deepEqual(f.attempts(), [f.deliveries()[0].clientUserMessageId]);
   assert.equal(receipt().status, 'pending');
+  assert.equal(receipt().queued, false);
   assert.equal(receipt().reportedByRecipient, false);
   assert.equal(receipt().deliveryMethod, 'unconfirmed');
   assert.equal(f.store.getLatestEventSeq(f.room.id), sent.seq);
 });
 
-test('cancellation during the active-turn lookup prevents any task write', fakeCli, async t => {
+test('a lost queue receipt for an unchanged task is confirmed by the original submission only', fakeCli, async t => {
+  const f = await notificationFixture(t, true);
+  f.flag('active');
+  f.flag('lost');
+  await run(['task-mode', f.me.id, 'request_permission'], f.env, f.home, f.url);
+  const sent = assignTask(f.store, f.peer, { to:f.me.handle, task:'Check the original queue entry' });
+  const receipt = () => taskReceipt(f.store, f.peer, sent.seq)!;
+  await until(() => receipt().deliveryMethod === 'queued' && f.listening(), 'reconciled task queue receipt');
+  assert.equal(f.steered().length, 0);
+  assert.equal(f.deliveries().length, 1);
+  assert.deepEqual(f.attempts(), [f.deliveries()[0].clientUserMessageId]);
+  assert.equal(receipt().status, 'pending');
+  assert.equal(receipt().permission, 'waiting');
+  assert.equal(receipt().reportedByRecipient, false);
+  assert.equal(f.store.getLatestEventSeq(f.room.id), sent.seq);
+});
+
+test('cancellation during the final permission read prevents any task queue or active-turn write', fakeCli, async t => {
   const f = await notificationFixture(t, true);
   f.flag('active');
   await run(['task-mode', f.me.id, 'full_access', f.peer.id], f.env, f.home, f.url);
   const sent = assignTask(f.store, f.peer, { to:f.me.handle, task:'Cancel before forwarding' });
-  f.host!.beforeTurn = () => f.store.permissions.cancel(f.peer, sent.seq);
+  let reads = 0;
+  // The first read admitted the offer. Withdraw before the actual write's
+  // final permission check, without changing production timing or code.
+  f.server.httpServer.prependListener('request', req => {
+    if (req.method === 'GET' && req.url === '/api/agent/tasks/' + sent.seq && ++reads === 2) {
+      f.store.permissions.cancel(f.peer, sent.seq);
+    }
+  });
   const receipt = () => taskReceipt(f.store, f.peer, sent.seq)!;
   await until(() => receipt().permission === 'cancelled' && f.listening(), 'cancelled task');
+  assert.equal(reads, 2);
+  assert.equal(f.store.permissions.row(sent.seq)?.started, 0);
+  assert(!existsSync(join(f.home,'deliveries.attempts')));
   assert.equal(receipt().deliveryMethod, undefined);
   assert.equal(f.steered().length, 0);
   assert.equal(f.deliveries().length, 0);
@@ -1484,18 +1531,28 @@ test('when both queue acknowledgement and lookup fail, reconnect only checks the
   } finally {await pause();}
 });
 
-test('a slow verified successor can use the remaining read budget after explicit refusal',fakeCli,async t=>{
+test('a mention reaches a slow verified successor after explicit refusal while the task stays queued',fakeCli,async t=>{
   const f=await notificationFixture(t,true);
   f.flag('active');f.flag('switch');f.flag('slow-successor');
   await run(['task-mode',f.me.id,'request_permission'],f.env,f.home,f.url);
   const sent=assignTask(f.store,f.peer,{to:f.me.handle,task:'Review the fixture'});
   const receipt=()=>taskReceipt(f.store,f.peer,sent.seq)!;
-  await until(()=>receipt().deliveryMethod==='steered' && f.listening(),'verified successor turn');
+  await until(()=>receipt().deliveryMethod==='queued' && f.listening(),'task queued');
+  assert.equal(f.steered().length,0);
+  const msg=f.question('Verify the successor');
+  await until(()=>f.store.deliveryReceipt(f.peer,msg.id)?.recipients[0]?.method==='steered' &&
+    f.listening(),'verified successor turn');
   assert.equal(receipt().status,'pending');
   assert.equal(receipt().permission,'waiting');
+  assert.equal(receipt().deliveryMethod,'queued');
   assert.equal(f.steered().length,1);
   assert.equal(f.steered()[0].expectedTurnId,'fresh');
-  assert.equal(f.deliveries().length,0);
+  assert.equal(f.steered()[0].input[1].name,'concord-mention');
+  assert.match(f.steered()[0].input[0].text,/Verify the successor/);
+  assert.equal(f.deliveries().length,1);
+  assert.equal(f.deliveries()[0].input[1].name,'concord-task');
+  assert.notEqual(f.steered()[0].clientUserMessageId,f.deliveries()[0].clientUserMessageId);
+  assert.deepEqual(f.attempts(),[f.deliveries()[0].clientUserMessageId]);
 });
 
 test('an unreadable binding stops the worker and releases its own lock without another delivery',fakeCli,async t=>{

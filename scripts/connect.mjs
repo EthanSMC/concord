@@ -1804,7 +1804,9 @@ async function submitBoundNotice({ binding, file, text, skill, name, current, ve
     if (previous.channel !== 'queue') return result('unconfirmed');
   }
   const writer = writers.get(thread);
-  if (!previous) {
+  // Formal tasks always enter the bound thread's queue, including when we
+  // hold its writer. Preserve earlier receipts above to prevent redelivery.
+  if (!previous && name !== taskSkillName) {
     // Only a previously resumed writer that saw this turn start, or the
     // bound private control socket, can attest to owning a running turn.
     // A newly spawned stdio process is exclusively a queue fallback.

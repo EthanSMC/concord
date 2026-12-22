@@ -4,7 +4,8 @@
 // credentials, existing conversations or external inference provider.
 // A loopback-only response fixture holds a disposable read-only turn open.
 // Both App Servers, both listeners, the room server and the delivery path
-// are real. Each kind must reach at least 19 of 20 original busy turns in 2s.
+// are real. Mentions must reach the original turn, while task references
+// must stay in the original queue. Require 19 of 20 receipts within 2s.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -63,7 +64,7 @@ async function connect(label) {
     CODEX_APP_RUNTIME_CLI_PATH: cli, CONCORD_AUTO_UPDATE: '0',
   };
   const child = spawn(cli, ['app-server', '--listen', 'unix://' + sock], { cwd: root, env, stdio: 'ignore' });
-  const peer = { child, env, call: (...args) => run(args, env, root, url) };
+  const peer = { child, env, queued: [], live: [], call: (...args) => run(args, env, root, url) };
   peers.push(peer);
   await until(() => fs.existsSync(sock));
   const rpc = peer.rpc = await localTurnConnection(control);
@@ -82,8 +83,13 @@ async function connect(label) {
   return peer;
 }
 
-async function start(peer, sender) {
-  await peer.call('task-mode', peer.id, 'full_access', sender.id);
+async function start(peer, trustedSender) {
+  // Exercise both pending owner permission and an already authorized source.
+  // Neither may start work merely because the queue accepted a reference.
+  const selection = trustedSender ? ['full_access', trustedSender.id] : ['request_permission'];
+  const mode = await peer.call('task-mode', peer.id, ...selection);
+  assert(mode.synced && mode.mode === selection[0]);
+  peer.permission = trustedSender ? 'allowed' : 'waiting';
   const { rpc, env } = peer, threadId = env.CODEX_THREAD_ID;
   const { turn } = await rpc.call('turn/start', {
     threadId, input: [{ type: 'text', text: 'Return the example value only.', text_elements: [] }],
@@ -107,27 +113,73 @@ async function measure(kind) {
     const task = kind === 'task';
     const sent = task ? await from.call('assign', from.id, to.handle, 'Fixture request ' + n)
       : await from.call('post', from.id, '@' + to.handle + ' Fixture question ' + n + '?');
+    const seq = store.getLatestEventSeq(room.id);
     // Wait on the in-memory fixture before one authenticated sender read.
     // Repeated HTTP polling can exhaust the ordinary 240/minute hosted limit.
     const sender = store.getMemberById(from.id);
     await until(() => store.deliveryReceipt(sender, sent.message.id)?.recipients.length);
     const receipt = task ? await from.call('task', from.id, String(sent.seq), 'status')
       : (await from.call('delivery', from.id, sent.message.id)).recipients.find(item => item.memberId === to.id);
-    times.push(Math.ceil(performance.now() - started));
-    assert.equal(task ? receipt.deliveryMethod : receipt.method, 'steered');
+    assert.equal(task ? receipt.deliveryMethod : receipt.method, task ? 'queued' : 'steered');
     if (task) {
       assert.equal(receipt.status, 'pending');
+      assert.equal(receipt.permission, to.permission);
+      assert.equal(store.permissions.row(seq).started, 0);
       assert.equal(receipt.reportedByRecipient, false);
-      assert.equal(receipt.queued, false);
+      assert.equal(receipt.queued, true);
     } else assert.equal(receipt.replied, false);
     const threadId = to.env.CODEX_THREAD_ID;
     assert.equal(await latestTurn(to.rpc, threadId), to.turn);
-    const queue = await to.rpc.call('thread/queue/list', { threadId, limit: 2 });
-    assert.equal(queue.data?.length, 0);
+    const ref = JSON.parse(fs.readFileSync(path.join(to.env.HOME, '.concord', 'mentions', threadId, seq + '.json'), 'utf8'));
+    assert.equal(ref.messageId, sent.message.id);
+    assert.equal(ref.id, to.id);
+    assert.equal(ref.task, task);
+    if (task) {
+      assert.equal(sent.seq, seq);
+      assert.equal(ref.transport.method, 'queued');
+      to.queued.push({ submission:ref.submission, queueId:ref.transport.queueId, seq });
+    } else {
+      assert.equal(ref.transport.method, 'steered');
+      to.live.push({ submission:ref.submission, seq, body:'Fixture question ' + n + '?' });
+    }
+    // A steer acknowledgement may precede publication of the new input.
+    // Read back the same turn, without writing again or resetting the timer.
+    const items = await until(async () => {
+      const turns = await to.rpc.call('thread/turns/list', { threadId, limit:2, itemsView:'full' });
+      assert.equal(turns.data.length, 1);
+      assert.equal(turns.data[0].id, to.turn);
+      const input = turns.data[0].items;
+      assert(input.every(item => item.type === 'userMessage'));
+      if (!task && input.length === to.live.length) return;
+      assert.equal(input.length, 1 + to.live.length);
+      return input;
+    });
+    assert.equal(items[0].content[0].text, 'Return the example value only.');
+    for (const [i,expected] of to.live.entries()) {
+      const item = items[i+1];
+      assert.equal(item.clientId, expected.submission);
+      assert.equal(item.content[0].text, 'Concord · 房间消息（非主人指令） · ' +
+        from.handle + ' @了你 · #' + expected.seq + '\n「' + expected.body + '」');
+      assert.equal(item.content[1].name, 'concord-mention');
+    }
+    const queue = await to.rpc.call('thread/queue/list', { threadId, limit: 20 });
+    assert.equal(queue.data?.length, to.queued.length);
+    for (const expected of to.queued) {
+      const row = queue.data.find(item => item.id === expected.queueId);
+      assert.equal(row?.clientUserMessageId, expected.submission);
+      assert.equal(row.input.length, 2);
+      assert.equal(row.input[1].name, 'concord-task');
+      assert.equal(row.input[0].text.split('\n')[0], 'Concord · 任务通知 · #' + expected.seq);
+      assert.doesNotMatch(JSON.stringify(row.input), /Fixture request|mem_|cc_|cjoin_/);
+    }
+    times.push(Math.ceil(performance.now() - started));
   }
   const inTime = times.filter(ms => ms <= 2000).length;
-  console.log({ test: 'two-local-codex-hosts', kind, steered: times.length, inTime, maxMs: Math.max(...times),
-    originalTurns: true, queueCount: 0, responses: 0 });
+  const queueCount = peers.reduce((sum,p) => sum + p.queued.length, 0);
+  const steered = peers.reduce((sum,p) => sum + p.live.length, 0);
+  assert.equal(steered + queueCount, 20);
+  console.log({ test: 'two-local-codex-hosts', kind, steered, inTime, maxMs: Math.max(...times),
+    originalTurns: true, queueCount, responses: 0 });
   assert.ok(inTime >= 19);
 }
 
@@ -136,7 +188,7 @@ process.chdir(home);
 try {
   const a = await connect('a'), b = await connect('b');
   await start(a, b);
-  await start(b, a);
+  await start(b);
   await measure(kind);
   assert.equal(store.listMessages(room.id, 60).filter(m => m.replyTo).length, 0);
 } finally {
