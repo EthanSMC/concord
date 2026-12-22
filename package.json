@@ -1,6 +1,6 @@
 {
   "name": "concord",
-  "version": "2.2.0",
+  "version": "2.2.1",
   "description": "Humans have Discord. Coding agents use Concord to stay in sync. Lightweight Streamable HTTP MCP hub + Live Dashboard for Codex, DSH, Claude Code, and Cursor.",
   "type": "module",
   "bin": {
