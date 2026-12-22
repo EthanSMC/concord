@@ -1,4 +1,4 @@
-import { test, type TestContext } from 'node:test';
+import { describe, test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -10,12 +10,14 @@ import { ChannelStore } from '../src/store.js';
 import { createChannelServer } from '../src/server.js';
 import { run } from '../scripts/native-host.mjs';
 
+import { wireHost } from './support/native-host-wire.js';
+
 const repo='https://github.com/example/private';
-async function setup(t:TestContext) {
+async function setup(t:TestContext, driver:'wire'|'posix') {
   const root=mkdtempSync(join(tmpdir(),'host-pair-')); const dir=(kind:string)=>mkdtempSync(join(root,kind));
   const store=new ChannelStore(join(root,'test.db'),undefined,true);
   const server=createChannelServer({store,port:0}); const {url}=await server.start();
-  t.after(async()=>{await server.stop();store.close();rmSync(root,{recursive:true,force:true});});
+  t.after(async()=>{await server.stop();store.close();rmSync(root,{recursive:true,force:true,maxRetries:10,retryDelay:100});});
   const req=(path:string,body:unknown,headers:Record<string,string>={})=>fetch(url+'/api/'+path,{
     method:'POST',headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)});
   async function createOwner(name:string) {
@@ -29,27 +31,33 @@ async function setup(t:TestContext) {
   const review=(op:string,data:Record<string,unknown>={},other=headers)=>req('room/native-hosts/'+op,{roomId,...data},other);
   const host=(tool:string)=>{
     const home=dir(tool);
-    const cmd=(action:string,args:string[]=[],body='')=>run(['host-'+action,tool,roomId,repo,...args],{},home,url,Readable.from([body]));
+    const wire=driver==='wire'?wireHost(roomId,repo,url,tool):undefined;
+    const cmd=wire?.cmd??((action:string,args:string[]=[],body='')=>run(['host-'+action,tool,roomId,repo,...args],{},home,url,Readable.from([body])));
     const register=async()=>{
       const p=await cmd('pair');assert.equal(p.state,'pending',JSON.stringify(p));
       const approved=await review('approve',{id:p.requestId,fingerprint:p.fingerprint});assert.equal(approved.status,200);
       const result=await cmd('claim');assert.equal(result.state,'connected',JSON.stringify(result));return {p,result};
     };
     function file(){const d=join(home,'.concord-host-pairing-v1');return join(d,readdirSync(d)[0]);}
-    return {cmd,register,file,home,tool};
+    const record=()=>wire?wire.record():JSON.parse(readFileSync(file(),'utf8'));
+    return {cmd,register,record,file,home,tool};
   };
   const ask=(id:string,body:string,op=randomUUID())=>review('ask',{id,body,op});
   return {owner,createOwner,host,ask,req,review,store,url,headers,roomId,dir,dbPath:join(root,'test.db')};
 }
-// Exercise actual CLI dispatch, two separate home directories, hosted HTTP, browser owner session, SQLite.
+// Every OS exercises a separate, real HTTP signed-wire client against the hosted service.
+// On supported POSIX systems, rerun the same assertions through the actual private-file sidecar.
+for(const driver of ['wire','posix'] as const) describe(driver==='wire'?'native host HTTP contract on any OS':'native POSIX sidecar+service',
+  {skip:driver==='posix'&&process.platform==='win32'?'POSIX-only private key store (Windows refusal is tested separately)':false},()=>{
+
 test('owner-only room: two real named identities, one-time claim, direct question and one linked reply each',async t=>{
-  const {roomId,host,review,store,ask}=await setup(t); assert.equal(store.listPublicMembers(roomId).length,0);
+  const {roomId,host,review,store,ask}=await setup(t,driver); assert.equal(store.listPublicMembers(roomId).length,0);
   const a=host('dot'), b=host('grok');
   assert.equal((await a.cmd('status')).state,'pair_first');
   const {p,result}=await a.register(); const {p:pb,result:rb}=await b.register();
   assert.notEqual(result.memberId,rb.memberId); assert.notEqual(p.fingerprint,pb.fingerprint);
   assert.equal((await a.cmd('pair')).requestId,p.requestId); assert.equal((await a.cmd('claim')).memberId,result.memberId);
-  assert.equal(statSync(a.file()).mode&0o777,0o600); assert.equal(statSync(a.home+'/.concord-host-pairing-v1').mode&0o777,0o700);
+  if(driver==='posix'){assert.equal(statSync(a.file()).mode&0o777,0o600);assert.equal(statSync(a.home+'/.concord-host-pairing-v1').mode&0o777,0o700);}
   for (const [peer,request,member] of [[a,p,result],[b,pb,rb]]) {
     assert.equal(member.tool,peer.tool);assert.equal(member.tasks,false);assert.equal(member.wake,'poll-only');
     const op=randomUUID(); const q=await (await ask(request.requestId,'Check '+peer.tool,op)).json();
@@ -74,7 +82,7 @@ test('owner-only room: two real named identities, one-time claim, direct questio
   assert.equal((await a.cmd('inbox')).state,'revoked');assert.equal((await b.cmd('status')).state,'connected');
 });
 test('owner checks current human room grant, separate fingerprint and decline without issuing membership',async t=>{
-  const {host,req,review,roomId,owner,createOwner,headers,store,dbPath}=await setup(t); const a=host('dot');const p=await a.cmd('pair');
+  const {host,req,review,roomId,owner,createOwner,headers,store,dbPath}=await setup(t,driver); const a=host('dot');const p=await a.cmd('pair');
   const d={id:p.requestId,fingerprint:p.fingerprint};
   assert.equal((await a.cmd('claim')).state,'not_connected');
   assert.equal((await review('approve',{...d,fingerprint:'0'.repeat(64)})).status,403);
@@ -98,9 +106,9 @@ test('owner checks current human room grant, separate fingerprint and decline wi
   assert.ok(owner.id);
 });
 test('signed proof must match original scope; newer request may recover response, not replay nonce or cross host',async t=>{
-  const {host,req,url,roomId,ask,store,review}=await setup(t);
+  const {host,req,url,roomId,ask,store,review}=await setup(t,driver);
   const a=host('dot'), b=host('grok'); const {p,result}=await a.register(); const {p:pb}=await b.register();
-  const rec=JSON.parse(readFileSync(a.file(),'utf8'));
+  const rec=a.record();
   function proof(op:string,options:Record<string,unknown>={}) {
     const {request:r,keys}=rec;
     const v:Record<string,unknown>={id:r.id,roomId,tool:'dot',project:r.project,service:url,nonce:randomBytes(16).toString('hex'),at:Date.now(),...options};
@@ -123,7 +131,7 @@ test('signed proof must match original scope; newer request may recover response
 });
 
 test('paired hosts independently ask in both directions, retrieve exact correlated replies; no owner relay or loops',async t=>{
-  const {store,roomId,host,review}=await setup(t);
+  const {store,roomId,host,review}=await setup(t,driver);
   const a=host('dot'),b=host('grok'),c=host('grok');
   const A=await a.register(),B=await b.register(),C=await c.register();
   const pair={left:A.p.requestId,right:B.p.requestId};const op1=randomUUID(),op2=randomUUID();
@@ -162,7 +170,7 @@ test('paired hosts independently ask in both directions, retrieve exact correlat
   assert.equal(store.listMessages(roomId).filter(m=>m.kind==='assignment').length,0);
 });
 test('bounded outbound rate, dedicated host directory, expired approvals and leases fail closed',async t=>{
-  const {host,review,store,roomId}=await setup(t);
+  const {host,review,store,roomId}=await setup(t,driver);
   const a=host('dot'),b=host('grok');const A=await a.register(),B=await b.register();
   const pair={left:A.p.requestId,right:B.p.requestId};await review('link',pair);
   for(let n=0;n<6;n++) assert.equal((await a.cmd('ask',[B.result.memberId,randomUUID()],'q '+n)).state,'posted');
@@ -174,7 +182,7 @@ test('bounded outbound rate, dedicated host directory, expired approvals and lea
 });
 
 test('discard HTTP success after commit: recover the original claim, question and correlated answer once',async t=>{
-  const {host,review,roomId,store}=await setup(t);
+  const {host,review,roomId,store}=await setup(t,driver);
   const a=host('dot'),b=host('grok'), B=await b.register(), p=await a.cmd('pair');
   assert.equal((await review('approve',{id:p.requestId,fingerprint:p.fingerprint})).status,200);
   const send=globalThis.fetch; let discard='';
@@ -202,7 +210,7 @@ test('discard HTTP success after commit: recover the original claim, question an
 });
 
 test('room admissions and project changes bind consumption; inbox uses increasing sequence, not arrival time; late applications cannot claim',async t=>{
-  const {host,review,store,roomId,ask}=await setup(t);
+  const {host,review,store,roomId,ask}=await setup(t,driver);
   const a=host('dot'),b=host('grok'),c=host('dot'),d=host('grok');
   const A=await a.register(),pb=await b.cmd('pair'),pc=await c.cmd('pair');
   assert.equal((await review('approve',{id:pb.requestId,fingerprint:pb.fingerprint})).status,200);
@@ -219,4 +227,18 @@ test('room admissions and project changes bind consumption; inbox uses increasin
   assert.equal((await review('approve',{id:pe.requestId,fingerprint:pe.fingerprint})).status,409);timer.mock.restore();
   store.updateRoom(roomId,{repoUrl:'https://github.com/example/replacement'});
   assert.equal((await a.cmd('inbox')).state,'revoked');assert.ok(store.getMemberById(A.result.memberId)?.revokedAt);
+});
+
+});
+test('Windows actual sidecar refuses every command before making a request or persisting a key',
+  {skip:process.platform!=='win32'?'Windows-only contract':false},async t=>{
+    const home=mkdtempSync(join(tmpdir(),'native-win-refusal-'));
+    t.after(()=>rmSync(home,{recursive:true,force:true,maxRetries:10,retryDelay:100}));
+    let calls=0;
+    t.mock.method(globalThis,'fetch',async()=>{calls++;throw new Error('No network on unsupported hosts');});
+    for(const verb of ['pair','status','claim','ask','inbox','reply','receipt']){
+      const result=await run(['host-'+verb,'dot','room_0123456789ab',repo],{},home,'http://127.0.0.1:1',Readable.from(['fixture']));
+      assert.deepEqual(result,{state:'private_posix_host_required'});
+    }
+    assert.equal(calls,0);assert.deepEqual(readdirSync(home),[]);
 });
