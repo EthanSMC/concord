@@ -755,7 +755,8 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
       title: 'Read or report a task receipt',
       description: 'Recipient reads the addressed goal. Check permission before working. Begin each effect with a stable step ID, ' +
         'execute only on execute=true, resolve its outcome. Reconcile unknown results. Sender may cancel before start. ' +
-        'Room readers see the goal, actual status and optional summary. Accept acknowledges receipt. Start reports work underway.',
+        'Room readers see the goal, actual status and optional summary. The optional deliveryMethod is a recent transport report only. ' +
+        'Steered reached the active turn, queued is waiting, unconfirmed must not be resent. Accept acknowledges receipt. Start reports work underway.',
       inputSchema: {
         seq: z.number().int().positive().safe(),
         action: z.enum(['status','read','accept','start','block','decline','finish','check','begin','resolve','cancel']).default('status'),

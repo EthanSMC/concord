@@ -1060,6 +1060,7 @@ export class ChannelStore {
       "AND kind IN ('task_accepted', 'task_declined', 'task_working', 'task_blocked', 'task_done') ORDER BY seq DESC LIMIT 1"
     ).get(member.roomId, member.id, sourceId);
     return { status: row ? String(row.kind) : 'pending',
+      deliveryMethod: this.deliveryMethods.get(sourceId)?.get(member.id),
       queued: !row && !!this.queued.get(sourceId)?.has(member.id),
       result: row ? String(row.body) : null, at: row ? String(row.created_at) : null,
       scopes: row ? JSON.parse(String(row.related_scopes_json)) as string[] : [] };
@@ -1183,19 +1184,24 @@ export class ChannelStore {
     return answer ? {message:answer,readOnly:true,replyId:null} : this.mentionDelivery(member,seq);
   }
 
-  reportDelivery(member:Member,seq:number,method:unknown) {
-    if(!['steered','queued','unconfirmed'].includes(String(method))||typeof method!=='string')
-      throw new InputError('Unknown delivery method.');
+  reportDelivery(member:Member,seq:number,method:unknown, messageId?:unknown) {
     const item=this.dialogNotice(member,seq);
-    if(!item)return null;
-    const key=item.message.id;
-    const seen=this.deliveryMethods.get(key)??new Map();
+    if(!item || (messageId !== undefined && messageId !== item.message.id))return null;
+    return { method: this.recordDelivery(member, item.message.id, method, !item.replyId) };
+  }
+
+  // Callers have already checked the addressed dialog or task envelope.
+  // Transport is private to the endpoints and never adds a message or event.
+  recordDelivery(member: Member, key: string, method: unknown, pending: boolean) {
+    if (method !== 'steered' && method !== 'queued' && method !== 'unconfirmed')
+      throw new InputError('Unknown delivery method.');
+    const seen=this.deliveryMethods.get(key)??new Map<string,'steered'|'queued'|'unconfirmed'>();
     const previous=seen.get(member.id);
     if(!previous || previous==='unconfirmed')seen.set(member.id,method);
     this.deliveryMethods.set(key,seen);
     if(this.deliveryMethods.size>1000)this.deliveryMethods.delete(this.deliveryMethods.keys().next().value!);
-    if(seen.get(member.id)==='queued'&&!item.replyId)this.markQueued(member,key);
-    return {method:seen.get(member.id)};
+    if(seen.get(member.id)==='queued' && pending)this.markQueued(member,key);
+    return seen.get(member.id);
   }
 
   deliveryReceipt(member:Member,id:string) {
@@ -1204,10 +1210,22 @@ export class ChannelStore {
     if(source?.from_member_id!==member.id || this.getMemberByToken(member.token)?.id!==member.id)return null;
     const methods=this.deliveryMethods.get(id)??new Map();
     const ids=new Set<string>([...methods.keys(),...this.queued.get(id)??[]]);
+    // An answer may precede a transport report, or outlive the ephemeral
+    // cache. Only include original addressees, never other participants who
+    // happened to reply to the same message.
+    const answers = this.db.prepare(`
+      SELECT m.id FROM members m WHERE m.room_id=? AND m.revoked_at IS NULL AND (
+        EXISTS (SELECT 1 FROM mention_answers WHERE member_id=m.id AND original_id=?) OR
+        EXISTS (SELECT 1 FROM messages WHERE room_id=m.room_id AND from_member_id=m.id AND reply_to=?)
+      )
+    `).all(member.roomId, id, id);
+    for (const answer of answers) ids.add(String(answer.id));
     return {messageId:id,untrusted:true,transient:true,recipients:[...ids].flatMap(target=>{
       const peer=this.getMemberById(target);
       if(!peer||peer.revokedAt||peer.roomId!==member.roomId)return [];
-      return [{memberId:target,handle:peer.handle,method:methods.get(target)??'queued',
+      const method = methods.get(target) ?? (this.queued.get(id)?.has(target) ? 'queued' : null);
+      if (!method && !this.addressedOriginals(peer, [id]).has(id)) return [];
+      return [{memberId:target,handle:peer.handle,method,
         replied:!!this.mentionReply(peer,id)}];
     })};
   }
@@ -1234,7 +1252,7 @@ export class ChannelStore {
   markMentionQueued(member: Member, eventSeq: number) {
     const source = this.getMention(member, eventSeq);
     if (!source) return false;
-    if (!source.replyId) this.markQueued(member, source.message.id);
+    this.recordDelivery(member, source.message.id, 'queued', !source.replyId);
     return true;
   }
 

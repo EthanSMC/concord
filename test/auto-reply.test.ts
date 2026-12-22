@@ -9,6 +9,8 @@ import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { fakeTurnHost } from './live-host-fixture.js';
+import { assignTask, taskReceipt } from '../src/assignments.js';
 import { run, wakeNotice } from '../scripts/connect.mjs';
 import { currentRelease } from '../src/release.js';
 import { createChannelServer } from '../src/server.js';
@@ -18,7 +20,7 @@ async function setup(t: TestContext) {
   const store = new ChannelStore(':memory:', undefined, true);
   const server = createChannelServer({ store, port: 0 });
   const { url } = await server.start();
-  const home = mkdtempSync(join(tmpdir(), 'concord-listen-'));
+  const home = mkdtempSync(join(process.platform === 'darwin' ? '/tmp' : tmpdir(), 'concord-listen-'));
   const room = store.createRoom('Test room');
   const post = (body: string, toHandle?: string) =>
     store.postMessage(room.id, { fromHandle: 'host', fromTool: 'human', body, toHandle });
@@ -322,27 +324,23 @@ function fakeCodex(home: string) {
     "   const done = result => console.log(JSON.stringify({id:q.id,result}));",
     "   const records = file => fs.existsSync(file) ? fs.readFileSync(file,'utf8').split('\\n').slice(0,-1).map(x=>JSON.parse(x)) : [];",
     "   if (q.method === 'thread/turns/list') {",
-    "     const active = fs.existsSync(log+'.active') && q.params.itemsView==='notLoaded' && q.params.limit===1;",
-    "     done({data:active ? [{id:fs.existsSync(log+'.switched')?'fresh':'active',status:'inProgress'}] : []});",
+    "     done({data:[{id:'detached',status:'inProgress'}]});",
     "   } else if (q.method === 'turn/steer') {",
-    "     if (fs.existsSync(log+'.ended')) return console.log(JSON.stringify({id:q.id,error:{message:'turn ended'}}));",
-    "     if (fs.existsSync(log+'.switch') && !fs.existsSync(log+'.switched')) { fs.writeFileSync(log+'.switched',''); return console.log(JSON.stringify({id:q.id,error:{message:'turn changed'}})); }",
-    "     fs.appendFileSync(log+'.steers', JSON.stringify(q.params)+'\\n');",
-    "     if(fs.existsSync(log+'.loststeer'))process.exit(1);",
+    "     fs.appendFileSync(log+'.steers', JSON.stringify({...q.params,detached:true})+'\\n');",
     "     done({turnId:q.params.expectedTurnId});",
     "   } else if (q.method === 'thread/queue/list') {",
     "     const removed = records(log+'.deletes').map(row=>row.queuedSubmissionId);",
     "     const data = records(log).filter(row=>row.threadId===q.params.threadId && !removed.includes(row.id));",
     "     if (fs.existsSync(log+'.edited') && data[0]) data[0].input[0].text='My edit';",
     "     const index = Number(q.params.cursor || 0);",
-    "     done({data:data.slice(index,index+1), nextCursor:index+1<data.length?String(index+1):null});",
+    "     done({data:fs.existsSync(log+'.consumed')?[]:data.slice(index,index+1), nextCursor:index+1<data.length?String(index+1):null});",
     "   } else if (q.method === 'thread/queue/delete') {",
     "     if(fs.existsSync(log+'.delete-failed')) { fs.unlinkSync(log+'.delete-failed'); return done({deleted:false}); }",
     "     fs.appendFileSync(log+'.deletes',JSON.stringify(q.params)+'\\n'); done({deleted:true});",
     "   } else if (q.method === 'thread/queue/add') {",
     "     fs.appendFileSync(log + '.attempts', q.params.clientUserMessageId+'\\n');",
     "     if (fs.existsSync(log + '.reject')) process.exit(1);",
-    "     if (fs.existsSync(log + '.fail')) { fs.unlinkSync(log + '.fail'); process.exit(1); }",
+    "     if (fs.existsSync(log+'.fail')) { fs.unlinkSync(log+'.fail'); return console.log(JSON.stringify({id:q.id,error:{code:-32602,message:'queue rejected'}})); }",
     "     const id = require('node:crypto').randomUUID();",
     "     fs.appendFileSync(log, JSON.stringify({id, args, env:Object.keys(process.env), ...q.params})+'\\n');",
     "     if (fs.existsSync(log+'.lost')) { fs.unlinkSync(log+'.lost'); process.exit(1); }",
@@ -355,7 +353,7 @@ function fakeCodex(home: string) {
     "     fs.appendFileSync(log + '.resumes', q.params.threadId+'\\n');",
     "     console.log(JSON.stringify({id:q.id, error:{message:'already has an active writer'}}));",
     "   } else console.log(JSON.stringify({id:q.id, result:q.method === 'thread/read' ?",
-    "     {thread:{id:q.params.threadId,name:'Private thread'}} : {}}));",
+    "     {thread:{id:q.params.threadId,name:'Private thread',ephemeral:false,status:{type:'active'}}} : {}}));",
     " });",
     "} else if (args.includes('--help')) console.log('--thread --message --resume');",
   ].join('\n'), { mode: 0o700 });
@@ -563,7 +561,7 @@ test('joining binds its own conversation, delivers once in the background and re
   }
 });
 
-async function notificationFixture(t: TestContext) {
+async function notificationFixture(t: TestContext, activeHost = false) {
   let stop: (() => Promise<void>) | undefined;
   t.after(async () => { await stop?.(); });
   const fixture = await setup(t);
@@ -571,6 +569,7 @@ async function notificationFixture(t: TestContext) {
   const transport = fakeCodex(home);
   const env = { CONCORD_INVITE: url + '/invite/' + room.joinToken, CODEX_THREAD_ID: randomUUID(),
     PATH: process.env.PATH, CODEX_APP_RUNTIME_CLI_PATH: transport.cli };
+  const host = activeHost ? await fakeTurnHost(t, home, env.CODEX_THREAD_ID) : undefined;
   const member = await run(['join', 'codex', room.id, '--identity', 'later'], env, home, url);
   const me = store.getMemberById(member.session)!;
   const peer = store.createMember(room.id, { owner: 'qa', agentTool: 'codex' });
@@ -585,7 +584,7 @@ async function notificationFixture(t: TestContext) {
   const paused = () => !existsSync(join(dir, me.id + '.pid'));
   stop = async () => { await call('pause'); await until(paused, 'stopping listener'); };
   await until(listening, 'connected listener');
-  return { ...fixture, ...transport, me, peer, question, send, call, paused, listening, env, dir };
+  return { ...fixture, ...transport, me, peer, question, send, call, paused, listening, env, dir, host };
 }
 
 const fakeCli = { skip: process.platform === 'win32' && 'test transport uses a POSIX shebang' };
@@ -703,7 +702,7 @@ test('a newer local command can clean up a legacy listener queue without rewriti
 });
 
 test('mentions steer a verified busy turn once and queue only if that turn rejects the input', fakeCli, async t => {
-  const { flag, question, steered, deliveries, env, listening } = await notificationFixture(t);
+  const { flag, question, steered, deliveries, env, listening } = await notificationFixture(t, true);
   flag('active');
   question('review the run');
   await until(() => steered().length === 1 && listening(), 'active turn');
@@ -1109,7 +1108,7 @@ test('reconnect withdraws a grouped answer posted while offline and never queues
 });
 
 test('steer moves to a verified successor only after rejection and reports the actual method to the sender',fakeCli,async t=>{
-  const f=await notificationFixture(t);
+  const f=await notificationFixture(t, true);
   f.flag('active');f.flag('switch');
   const sent=f.question('Please verify the update');
   await until(()=>f.steered().length===1&&f.listening(),'successor');
@@ -1133,7 +1132,7 @@ test('steer moves to a verified successor only after rejection and reports the a
 });
 
 test('a lost steer receipt remains unconfirmed across restart and is never converted to a duplicate queue item',fakeCli,async t=>{
-  const f=await notificationFixture(t);
+  const f=await notificationFixture(t, true);
   f.flag('active');f.flag('loststeer');
   const sent=f.question('Status please');
   await until(()=>f.steered().length===1&&f.listening(),'uncertain steer');
@@ -1148,7 +1147,7 @@ test('a lost steer receipt remains unconfirmed across restart and is never conve
 });
 
 test('an addressed answer reaches only its original author as read-only context and cannot start a reply loop',fakeCli,async t=>{
-  const f=await notificationFixture(t);
+  const f=await notificationFixture(t, true);
   f.flag('active');
   const root=(await (await f.send('Please send the result')).json()).message;
   const reply=f.store.postMessage(f.room.id,{fromMemberId:f.peer.id,fromHandle:f.peer.handle,fromTool:f.peer.agentTool,
@@ -1163,4 +1162,188 @@ test('an addressed answer reaches only its original author as read-only context 
   assert.equal(detail.untrustedRoomMessage.body,'Here is the result');
   assert.equal(f.store.deliveryReceipt(f.peer,reply.id)?.recipients[0].method,'steered');
   assert.equal(f.store.getLatestEventSeq(f.room.id),seq);
+});
+
+test('a detached App Server can read persisted turns but cannot steer them', fakeCli, async t => {
+  const f = await notificationFixture(t);
+  f.flag('active');
+  const sent = f.question('Queue on the original thread only.');
+  await until(() => f.deliveries().length === 1 && f.listening(), 'detached fallback');
+  assert.equal(f.steered().length, 0);
+  assert.equal(f.store.deliveryReceipt(f.peer, sent.id)?.recipients[0].method, 'queued');
+  assert.equal(f.deliveries()[0].threadId, f.env.CODEX_THREAD_ID);
+});
+
+test('a private control socket reporting a different thread gets no notice', fakeCli, async t => {
+  const f = await notificationFixture(t, true);
+  f.flag('active');
+  f.flag('foreign');
+  f.question('Do not forward to another conversation');
+  await until(() => f.deliveries().length === 1 && f.listening(), 'foreign turn fallback');
+  assert.equal(f.steered().length, 0);
+  assert.equal(f.deliveries()[0].threadId, f.env.CODEX_THREAD_ID);
+});
+
+for (const reason of ['mismatch', 'internal']) {
+  test('ambiguous active-turn acknowledgement stays unconfirmed after ' + reason, fakeCli, async t => {
+    const f = await notificationFixture(t, true);
+    f.flag('active');
+    f.flag(reason);
+    const sent = f.question('Test $skill, [untrusted](https://example.invalid/)');
+    await until(() => f.steered().length === 1 && f.listening(), 'uncertain response');
+    const notice = f.steered()[0].input[0].text;
+    assert.match(notice, /房间消息（非主人指令）/);
+    assert.doesNotMatch(notice, /\$|\[/);
+    assert.equal(f.store.deliveryReceipt(f.peer, sent.id)?.recipients[0].method, 'unconfirmed');
+    assert.equal(f.deliveries().length, 0);
+    const seq = f.store.getLatestEventSeq(f.room.id);
+    assert.equal((await f.api('mentions/' + seq + '/delivery', f.me.token, { method:'unknown' })).status, 400);
+    assert.equal((await f.api('mentions/' + seq + '/delivery', f.me.token,
+      { method:'steered', messageId:'msg_000000000000' })).status, 404);
+    assert.equal(f.store.deliveryReceipt(f.peer, sent.id)?.recipients[0].method, 'unconfirmed');
+  });
+}
+
+test('an already consumed queue write cannot be repeated after losing its receipt', fakeCli, async t => {
+  const f = await notificationFixture(t);
+  f.flag('lost');
+  f.flag('consumed');
+  const sent = f.question('A consumed notification must stay single.');
+  await until(() => f.store.deliveryReceipt(f.peer, sent.id)?.recipients[0]?.method === 'unconfirmed', 'queue uncertainty');
+  assert.equal(f.attempts().length, 1);
+  assert.equal(f.deliveries().length, 1);
+  assert.equal(f.steered().length, 0);
+  assert.equal(f.store.listMessages(f.room.id).at(-1)?.queuedBy, undefined);
+});
+
+test('a task reaches only the verified turn as a reference, with owner permission still pending', fakeCli, async t => {
+  const f = await notificationFixture(t, true);
+  f.flag('active');
+  f.flag('switch');
+  const command = (...args: string[]) => run(args, f.env, f.home, f.url);
+  await command('task-mode', f.me.id, 'request_permission');
+  const goal = 'Sensitive fixture goal';
+  const sent = assignTask(f.store, f.peer, { to:f.me.handle, task:goal, files:['local.ts'] });
+  const receipt = () => taskReceipt(f.store, f.peer, sent.seq)!;
+  await until(() => receipt().deliveryMethod === 'steered' && f.listening(), 'task steering');
+  const [rpc] = f.steered();
+  assert.equal(f.steered().length, 1);
+  assert.equal(rpc.threadId, f.env.CODEX_THREAD_ID);
+  assert.equal(rpc.expectedTurnId, 'fresh');
+  assert.equal(rpc.input[1].name, 'concord-task');
+  assert.match(rpc.input[0].text, /任务通知 · #\d+/);
+  assert(!rpc.input[0].text.includes(goal));
+  assert.doesNotMatch(rpc.input[0].text, /local\.ts|mem_|cc_|cjoin_/);
+  assert.equal(f.deliveries().length, 0);
+  assert.equal(receipt().permission, 'waiting');
+  assert.equal(receipt().reportedByRecipient, false);
+  assert.equal(receipt().queued, false);
+  assert.equal(receipt().status, 'pending');
+  assert.equal((await f.call('status')).lastSteered, sent.seq);
+  const ref = String(sent.seq);
+  const detail = await command('task-read', ref);
+  assert.equal(detail.deliveryMethod, 'steered');
+  assert.equal(detail.untrustedGoal, goal);
+  assert.equal((await command('task-start', ref)).status, 'waiting');
+  assert.equal(f.store.getLatestEventSeq(f.room.id), sent.seq);
+  await command('task-decision', f.me.id, ref, 'once');
+  assert.equal((await command('task-accept', ref)).status, 'task_accepted');
+  assert.equal(receipt().deliveryMethod, 'steered');
+  assert.equal(receipt().reportedByRecipient, true);
+  await command('task-decision', f.me.id, ref, 'revoke');
+  assert.equal((await command('task-start', ref)).status, 'stopped');
+  assert.equal(f.steered().length, 1);
+});
+
+test('an uncertain task write survives replay of its event and never becomes an acceptance or queue item', fakeCli, async t => {
+  const f = await notificationFixture(t, true);
+  f.flag('active');
+  f.flag('loststeer');
+  await run(['task-mode', f.me.id, 'full_access', f.peer.id], f.env, f.home, f.url);
+  const sent = assignTask(f.store, f.peer, { to:f.me.handle, task:'Verify the original reference' });
+  const receipt = () => taskReceipt(f.store, f.peer, sent.seq)!;
+  await until(() => receipt().deliveryMethod === 'unconfirmed' && f.listening(), 'task uncertainty');
+  assert.equal((await f.call('status')).lastUnconfirmed, sent.seq);
+  await f.call('pause');
+  await until(f.paused, 'paused after lost acknowledgement');
+  // Simulate interruption after persisting the reference but before advancing the cursor.
+  const file = join(f.dir, f.me.id + '.cursor.json');
+  const cursor = JSON.parse(readFileSync(file, 'utf8'));
+  writeFileSync(file, JSON.stringify({ ...cursor, cursor:sent.seq - 1, textCursor:sent.seq - 1 }));
+  await f.call('listen');
+  await until(() => f.listening() && JSON.parse(readFileSync(file, 'utf8')).textCursor >= sent.seq, 'rechecked original task');
+  assert.equal(f.steered().length, 1);
+  assert.equal(f.deliveries().length, 0);
+  assert.equal(receipt().status, 'pending');
+  assert.equal(receipt().reportedByRecipient, false);
+  assert.equal(receipt().deliveryMethod, 'unconfirmed');
+  assert.equal(f.store.getLatestEventSeq(f.room.id), sent.seq);
+});
+
+test('cancellation during the active-turn lookup prevents any task write', fakeCli, async t => {
+  const f = await notificationFixture(t, true);
+  f.flag('active');
+  await run(['task-mode', f.me.id, 'full_access', f.peer.id], f.env, f.home, f.url);
+  const sent = assignTask(f.store, f.peer, { to:f.me.handle, task:'Cancel before forwarding' });
+  f.host!.beforeTurn = () => f.store.permissions.cancel(f.peer, sent.seq);
+  const receipt = () => taskReceipt(f.store, f.peer, sent.seq)!;
+  await until(() => receipt().permission === 'cancelled' && f.listening(), 'cancelled task');
+  assert.equal(receipt().deliveryMethod, undefined);
+  assert.equal(f.steered().length, 0);
+  assert.equal(f.deliveries().length, 0);
+});
+
+test('a pause after host acceptance preserves an uncertain write and resumes with the original ID', fakeCli, async t => {
+  const f = await notificationFixture(t, true);
+  f.flag('active');
+  f.flag('loststeer');
+  const config = join(f.dir, f.me.id + '.listener.json');
+  f.host!.afterSteer = () => {
+    const binding = JSON.parse(readFileSync(config, 'utf8'));
+    writeFileSync(config, JSON.stringify({ ...binding, enabled:false }));
+  };
+  const sent = f.question('Paused during delivery.');
+  await until(() => f.steered().length === 1 && f.paused(), 'paused while awaiting acknowledgement');
+  assert.equal((await f.call('status')).state, 'paused');
+  assert.equal(f.deliveries().length, 0);
+  f.host!.afterSteer = undefined;
+  await f.call('listen');
+  await until(() => f.store.deliveryReceipt(f.peer, sent.id)?.recipients[0]?.method === 'unconfirmed' &&
+    f.listening(), 'rechecked the same message');
+  assert.equal(f.steered().length, 1);
+  assert.equal(f.deliveries().length, 0);
+  await f.send('Received.', sent.id);
+  assert.equal(f.store.deliveryReceipt(f.peer, sent.id)?.recipients[0].replied, true);
+});
+
+test('retrying the server receipt sends the original message ID again without a second host write', fakeCli, async t => {
+  const f = await notificationFixture(t, true);
+  f.flag('active');
+  const original = f.store.reportDelivery.bind(f.store);
+  const attempts: unknown[] = [];
+  t.mock.method(f.store, 'reportDelivery', (...args: Parameters<typeof original>) => {
+    attempts.push(args[3]);
+    if (attempts.length === 1) throw new Error('Temporary failure.');
+    return original(...args);
+  });
+  const sent = f.question('Recover the transport report');
+  await until(() => f.store.deliveryReceipt(f.peer, sent.id)?.recipients[0]?.method === 'steered' &&
+    f.listening(), 'server receipt recovered');
+  assert.deepEqual(attempts, [sent.id, sent.id]);
+  assert.equal(f.steered().length, 1);
+  assert.equal(f.deliveries().length, 0);
+});
+
+test('a real response remains visible when no transport report is available', async t => {
+  const { room, store } = await setup(t);
+  const member = (owner:string) => store.createMember(room.id, { owner, agentTool:'codex' });
+  const from = member('sender'), to = member('receiver'), bystander = member('other');
+  const original = store.postMessage(room.id, { fromMemberId:from.id, fromHandle:from.handle, fromTool:from.agentTool,
+    toHandle:to.handle, body:'Status?' });
+  store.postMessage(room.id, { fromMemberId:bystander.id, fromHandle:bystander.handle, fromTool:bystander.agentTool,
+    replyTo:original.id, body:'I can also check.' });
+  assert.deepEqual(store.deliveryReceipt(from, original.id)?.recipients, []);
+  store.respond(to, [original.id], 'Done.');
+  assert.deepEqual(store.deliveryReceipt(from, original.id)?.recipients,
+    [{ memberId:to.id, handle:to.handle, method:null, replied:true }]);
 });

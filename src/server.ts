@@ -983,8 +983,8 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           }
           if(mention[2]==='/delivery'){
             if(!writer)return sendJson(res,403,{error:'full_agent_required'});
-            const body=await readJsonBody(req,512) as {method?:unknown};
-            const result=store.reportDelivery(writer,seq,body?.method);
+            const body=await readJsonBody(req,512) as {method?:unknown; messageId?:unknown};
+            const result=store.reportDelivery(writer,seq,body?.method,body?.messageId);
             return sendJson(res,result?200:404,result??{error:'message_unavailable'});
           }
           if (mention[2] === '/queued') {

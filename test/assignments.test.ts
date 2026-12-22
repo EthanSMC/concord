@@ -203,6 +203,8 @@ test('MCP assignments use the same authenticated state as REST and chat cannot s
     assert.equal(JSON.parse(snapshot).message.body, spec.task);
     assert.equal((await call(path, other.token, { action: 'queued' })).status, 404);
     assert.equal((await call(path, receiver.token, { action: 'queued' })).status, 200);
+    const queued = await client.callTool({ name: 'channel_task', arguments: { seq } });
+    assert.equal(JSON.parse((queued.content as any[])[0].text).deliveryMethod, 'queued');
     const pending = await (await call('tasks', human.token)).json();
     assert.equal(pending.tasks.length, 1);
     assert.equal(pending.tasks[0].queued, true);
@@ -238,6 +240,26 @@ test('MCP assignments use the same authenticated state as REST and chat cannot s
     assert.ok(!goal.isError);
     const route = 'agent/tasks/' + store.getLatestEventSeq(room.id);
     assert.equal((await (await call(route, receiver.token)).json()).protocol, 'receipt-v1');
+    const messageId = store.listMessages(room.id).at(-1)!.id;
+    const transport = { action:'delivery', messageId, method:'steered' };
+    const cursor = store.getLatestEventSeq(room.id);
+    for (const token of [sender.token, other.token]) assert.equal((await call(route, token, transport)).status, 404);
+    for (const input of [{ ...transport, method:'other' }, { ...transport, method: ['steered'] },
+      { ...transport, messageId:'msg_000000000000' }, { ...transport, result:'done' }]) {
+      assert.equal((await call(route, receiver.token, input)).status, 400);
+    }
+    assert.equal((await call(route, receiver.token, { ...transport, method:'unconfirmed' })).status, 200);
+    assert.equal((await (await call(route + '?view=receipt', sender.token)).json()).deliveryMethod, 'unconfirmed');
+    assert.equal((await call(route, receiver.token, transport)).status, 200);
+    assert.equal((await call(route, receiver.token, { action:'queued' })).status, 200);
+    const delivered = await client.callTool({ name:'channel_task', arguments:{ seq:cursor } });
+    const report = JSON.parse((delivered.content as any[])[0].text);
+    assert.equal(report.deliveryMethod, 'steered');
+    assert.equal(report.queued, false);
+    assert.equal(report.status, 'pending');
+    assert.equal(report.reportedByRecipient, false);
+    assert.equal(store.getLatestEventSeq(room.id), cursor);
+    assert.equal(store.taskPage(room.id).tasks[0].queued, false);
     assert.equal((await call(route, sender.token, { action: 'start', files: spec.files })).status, 404);
     assert.equal((await call(route, receiver.token, { action: 'accept' })).status, 200);
     assert.equal((await call(route, receiver.token, {action:'finish', result:'Read-only review finished'})).status, 200);

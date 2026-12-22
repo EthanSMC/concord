@@ -1199,18 +1199,23 @@ function referenceDir(home, thread) {
   if (!threadId.test(thread)) throw new Error('Not a linked Codex conversation.');
   return join(home, '.concord', 'mentions', thread);
 }
-function saveReference(dir, thread, id, seq, task = false) {
+function saveReference(dir, thread, id, seq, messageId, task = false) {
+  if (!/^msg_[a-f0-9]{12}$/.test(messageId)) throw new Error('Invalid notice identity.');
   const folder = referenceDir(resolve(dir, '../../..'), thread);
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   const project = basename(dir);
   for (let n = 1; n < 10000; n++) {
     const ref = n === 1 ? String(seq) : seq + '-' + n;
     const file = join(folder, ref + '.json');
-    try { save(file, { project, id, seq, task, submission: randomUUID() }); return ref; }
+    try { save(file, { project, id, seq, messageId, task, submission: randomUUID() }); return ref; }
     catch (error) {
       if (error.code !== 'EEXIST') throw error;
       const old = maybeRead(file);
-      if (old?.project === project && old.id === id && old.seq === seq && !!old.task === task) return ref;
+      if (old?.project === project && old.id === id && old.seq === seq && !!old.task === task) {
+        if (old.messageId && old.messageId !== messageId) throw new Error('Notice identity changed.');
+        if (!old.messageId) replace(file, { ...old, messageId });
+        return ref;
+      }
     }
   }
   throw new Error('Could not reserve a delivery reference.');
@@ -1332,7 +1337,7 @@ async function localTurnConnection(home) {
         const packet=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(fragments)));
         fragments=[];size=0;
         if(!waiting||packet.method||packet.id!==waiting.id)continue;
-        const error=packet.error && Object.assign(Error('Turn rejected.'),{rejected:true});
+        const error=packet.error && codexError(packet.error);
         waiting.finish(packet.result,error);
       }
     }catch{close();}
@@ -1359,41 +1364,55 @@ async function localTurnConnection(home) {
   }catch(error){close();throw error;}
 }
 
+// Internal errors may arrive after a write. Only an explicit refusal allows
+// another delivery, even if a fresh App Server cannot see a queue entry.
+function codexError(error) {
+  return Object.assign(Error('Codex request failed.'), {
+    rejected: [-32600, -32601, -32602].includes(error.code) ||
+      /^(?:turn (?:ended|changed)|no active turn|turn id mismatch|thread not loaded)\b/i.test(error.message),
+    busy: /active writer/i.test(error.message),
+  });
+}
+
 async function latestTurn(rpc,threadId){
+  // A different App Server can read the same persisted turn. Require this
+  // host to have the exact thread active, without loading its transcript.
+  const { thread } = await rpc.call('thread/read', { threadId, includeTurns: false });
+  if (thread?.id !== threadId || thread.ephemeral !== false || thread.status?.type !== 'active') return null;
   const page=await rpc.call('thread/turns/list',{threadId,limit:1,itemsView:'notLoaded'});
   const top=page?.data?.[0];
-  return top?.status==='inProgress' && typeof top.id==='string' && top.id.length<=128 && top.id || null;
+  return top?.status==='inProgress' && typeof top.id==='string' && top.id.length<=128 &&
+    (!('turn' in rpc) || rpc.turn === top.id) && top.id || null;
 }
 
 // Only an explicit rejection is safe to retry. A turn can end between its
 // header and the steer request. Re-read once and require a different turn.
-async function steerConversation(rpc,params,options) {
-  const turnId=rpc.turn || await latestTurn(rpc,params.threadId).catch(()=>null);
+async function steerConversation(rpc,params,reserve,record) {
+  const turnId=await latestTurn(rpc,params.threadId).catch(()=>null);
   let turn=turnId;
   for(let pass=0;turn&&pass<2;pass++){
-    if(options.cancelled?.()||!options.current())return true;
-    options.reserveSteer();
+    if (!await reserve('steer')) return 'cancelled';
     let ack;
     try{
       ack=await rpc.call('turn/steer',{...params,expectedTurnId:turn});
     } catch(error){
-      if(!error.rejected){options.uncertain();return true;}
-      options.rejectSteer();
+      if(!error.rejected)return 'unconfirmed';
+      record(null);
       if(pass)return false;
       turn=await latestTurn(rpc,params.threadId).catch(()=>null);
       if(turn===turnId)return false;
       continue;
     }
-    if(ack?.turnId!==turn){options.uncertain();return true;}
-    options.accept();
-    return true;
+    if(ack?.turnId!==turn)return 'unconfirmed';
+    record({ method: 'steered' });
+    return 'steered';
   }
   return false;
 }
 
 async function codexConnection(threadId, env = process.env) {
   const child = spawn(codexCli(env), ['app-server', '--stdio'], {
-    windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
+    env: workerEnv(env), windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
   });
   const lines = createInterface({ input: child.stdout });
   const pending = new Map();
@@ -1453,9 +1472,7 @@ async function codexConnection(threadId, env = process.env) {
       }
       return;
     }
-    const error = packet.error && Object.assign(new Error('Codex rejected request.'), {
-      rejected: true, busy: /active writer/i.test(packet.error.message),
-    });
+    const error = packet.error && codexError(packet.error);
     pending.get(packet.id)?.(packet.result, error);
   });
   try {
@@ -1485,61 +1502,117 @@ function inputDigest(input) {
   return createHash('sha256').update(JSON.stringify(input)).digest('hex');
 }
 
-// Use structured stdin, never command-line arguments. The skill attachment
-// is separate from the untrusted room preview, including on a live turn.
-async function submitMention(threadId, text, skill, name, submission, options = {}) {
+// Every notice is tied to one private local reference. Persist the uncertain
+// state *before* the host write. An empty queue can also mean the host already
+// consumed the input, so a lost acknowledgement is never permission to resend.
+async function submitBoundNotice({ binding, file, text, skill, name, current, verify, onQueue }) {
+  if (!current()) return;
+  const thread = binding.threadId, home = binding.codexHome || process.env.CODEX_HOME;
+  if (!binding.enabled || (binding.adapter || 'codex') !== 'codex' || !threadId.test(thread) ||
+      !home || !isAbsolute(home) || home !== process.env.CODEX_HOME ||
+      ![skillName, taskSkillName, 'concord-observe'].includes(name) || !Object.hasOwn(skills, name)) {
+    throw new Error('Unknown local notification channel.');
+  }
+  const saved = read(file);
+  const submission = saved.submission || randomUUID();
+  if (!threadId.test(submission)) throw new Error('Invalid local submission.');
   const input = [{ type: 'text', text, text_elements: [] }, { type: 'skill', name, path: skill }];
-  const params = { threadId, clientUserMessageId: submission, input };
-  const writer = writers.get(threadId);
-  if(name===skillName&&options.possibleSteer){
-    // A crash between sending and persisting an acknowledgement cannot
-    // establish non-delivery. Leave this reference available for inspection.
-    options.uncertain();
-    return 'listening';
+  const params = { threadId: thread, clientUserMessageId: submission, input };
+  const digest = inputDigest(input);
+  const result = (method, state = 'listening') => ({ method, state });
+  function record(transport) {
+    const item = maybeRead(file);
+    // An answer can retire a mention while the RPC is in flight.
+    if (!item || (item.submission && item.submission !== submission)) return false;
+    replace(file, { ...item, submission, transport,
+      // Older clients must also avoid retrying a possible write on rollback.
+      attempted: !!transport, steerPending: !!transport });
+    return true;
   }
-  if(!writer && !options.retry && name===skillName) {
-    const local=await localTurnConnection(process.env.CODEX_HOME).catch(()=>undefined);
-    if(local){
-      try{
-        if(await steerConversation(local,params,options))return 'listening';
-      }finally{local.close();}
+  async function reserve(channel) {
+    if (!current() || (verify && !await verify()) || !current()) return false;
+    if (skill !== realpathSync(join(home, 'skills', name, 'SKILL.md')) || ownedText(skill) !== skillText(name)) {
+      throw new Error('The local notification handler has changed.');
     }
+    if (!record({ method: 'unconfirmed', channel, digest })) return false;
+    if (channel === 'queue') onQueue?.({ submission, digest });
+    return true;
   }
-  const rpc = writer || await codexConnection(threadId);
-  let keep = !!writer;
-  try {
-    // A lost queue acknowledgement may precede a listener restart. A changed
-    // entry still belongs to its editor. Never replace or re-submit it.
-    let row;
-    if (options.retry) {
-      const existing = await queuedEntries(rpc, threadId, new Set([submission]));
-      if (!existing) throw new Error('Unable to check the previous delivery.');
-      row = existing?.get(submission);
+  const previous = saved.transport || (saved.attempted && {
+    method: 'unconfirmed', channel: saved.steerPending ? 'steer' : 'queue', digest,
+  });
+  if (previous) {
+    if (previous.method === 'queued') {
+      onQueue?.({ submission, digest: previous.digest, queueId: previous.queueId });
+      return result('queued');
     }
-    if (!row && name === skillName && await steerConversation(rpc,params,options)) return 'listening';
-    if (options.current && !options.current()) throw new Error('Listener paused.');
-    if (!row) {
-      if (options.cancelled?.()) return 'listening';
-      options.reserve?.(inputDigest(input));
-      const result = await rpc.call('thread/queue/add', params);
-      row = result?.queuedSubmission;
-    }
-    if (!row?.id) throw new Error('Codex did not accept the notification.');
-    options.accept?.({ queueId: row.id, submission, digest: inputDigest(input) });
-    if (writer) return 'listening';
-    // An accepted queue entry is never submitted a second time on a wake
-    // failure. A busy desktop writer watches its own queue.
-    for (let n = 1; n <= 3; n++) {
+    if (previous.method === 'steered') return result('steered');
+    if (previous.channel !== 'queue') return result('unconfirmed');
+  }
+  const writer = writers.get(thread);
+  if (!previous) {
+    // Only a previously resumed writer that saw this turn start, or the
+    // bound private control socket, can attest to owning a running turn.
+    // A newly spawned stdio process is exclusively a queue fallback.
+    const host = writer?.turn ? writer : await localTurnConnection(home).catch(() => undefined);
+    if (host) {
       try {
-        const { thread } = await rpc.call('thread/resume', { threadId, excludeTurns: true });
-        if (thread?.id !== threadId) return 'queued';
-        writers.set(threadId, rpc);
+        // This text enters a live owner turn. Mark its origin before any
+        // quoted sender-controlled content, alongside the trusted handler.
+        const live = name === skillName ? { ...params, input: [
+          { ...input[0], text: text.replace(/^Concord · /, 'Concord · 房间消息（非主人指令） · ') }, input[1],
+        ] } : params;
+        const method = await steerConversation(host, live, reserve, record);
+        if (method) return method === 'cancelled' ? undefined : result(method);
+      } finally { if (host !== writer) host.close(); }
+    }
+  }
+  if (!current()) return;
+  let rpc = writers.get(thread), keep = !!rpc;
+  if (!rpc) {
+    try { rpc = await codexConnection(thread); }
+    catch (error) {
+      if (previous) return result('unconfirmed');
+      throw error;
+    }
+  }
+  try {
+    let row;
+    if (previous) {
+      const existing = await queuedEntries(rpc, thread, new Set([submission])).catch(() => undefined);
+      row = existing?.get(submission);
+      if (!Array.isArray(row?.input) || inputDigest(row.input) !== previous.digest) return result('unconfirmed');
+    } else {
+      if (!await reserve('queue')) return;
+      try {
+        row = (await rpc.call('thread/queue/add', params))?.queuedSubmission;
+      } catch (error) {
+        // An explicit rejection may retry. A disconnect retries only the
+        // lookup of our submission, using a fresh connection if necessary.
+        if (error.rejected) record(null);
+        throw error;
+      }
+    }
+    if (typeof row?.id !== 'string' || !row.id || row.id.length > 128 ||
+        (row.clientUserMessageId !== undefined && row.clientUserMessageId !== submission) ||
+        (row.threadId !== undefined && row.threadId !== thread)) return result('unconfirmed');
+    const receipt = { queueId: row.id, digest: previous?.digest || digest };
+    record({ method: 'queued', ...receipt });
+    onQueue?.({ submission, ...receipt });
+    if (keep) return result('queued');
+    // The host accepted the entry. A failed wake must never enqueue it again.
+    for (let n = 1; n <= 3; n++) {
+      if (!current()) return result('queued', 'queued');
+      try {
+        const resumed = await rpc.call('thread/resume', { threadId: thread, excludeTurns: true });
+        if (resumed.thread?.id !== thread) return result('queued', 'queued');
+        writers.set(thread, rpc);
         keep = true;
         rpc.checkIdle(30000);
-        return 'listening';
+        return result('queued');
       } catch (error) {
-        if (error.busy) return 'listening';
-        if (!error.rejected || n === 3) return 'queued';
+        if (error.busy) return result('queued');
+        if (!error.rejected || n === 3) return result('queued', 'queued');
         await delay(n * 500);
       }
     }
@@ -1759,7 +1832,8 @@ export async function listenSession(dir, id, failedVersion) {
   const current = () => {
     const b = maybeRead(config);
     return b?.enabled && (b.adapter || 'codex') === adapter && b.threadId === binding.threadId && b.roomId === session.roomId &&
-      b.base === binding.base && maybeRead(lock)?.pid === process.pid;
+      b.base === binding.base && (native || (b.codexHome === binding.codexHome && b.cli === binding.cli)) &&
+      maybeRead(lock)?.pid === process.pid;
   };
   const stop = () => controller.abort();
   process.once('SIGTERM', stop);
@@ -1835,6 +1909,27 @@ export async function listenSession(dir, id, failedVersion) {
     const lookup = seq => api('/api/agent/mentions/' + seq + (native?'':'?dialog=true'), session.accessKey);
     const handled = mid => !native && existsSync(handledFile(dir, id, binding, mid));
     if (!native) delivery.localReceipts = true;
+    // The private reference already records the outcome. A transient failure
+    // here replays only this report for the same event, never the host write.
+    async function reportTransport(event, result, task = false) {
+      if (!active() || !result) return;
+      const { method, state } = result;
+      const path = '/api/agent/' + (task ? 'tasks/' : 'mentions/') + event.seq;
+      const messageId = event.payload.message.id;
+      try {
+        await api(path + (task ? '' : '/delivery'), session.accessKey,
+          { ...(task && { action: 'delivery' }), method, messageId }, 5000);
+      } catch (error) {
+        if (!error.status || [401,429].includes(error.status) || error.status >= 500) throw error;
+        // Older releases only know a queue receipt. Never downgrade a steer
+        // or an uncertain delivery to that different claim.
+        if (method === 'queued' && [400,404].includes(error.status)) {
+          await api(path + (task ? '' : '/queued'), session.accessKey, task ? { action: 'queued' } : {}).catch(() => {});
+        }
+      }
+      const key = method === 'steered' ? 'lastSteered' : method === 'queued' ? 'lastQueued' : 'lastUnconfirmed';
+      if (active()) update({ cursor: event.seq, [key]: event.seq, state });
+    }
     // Recheck a pending submission on reconnect, on a directed update from
     // this member, or when a previous withdrawal lost its acknowledgement.
     async function reconcile(response, pruneOnly = false, answered = []) {
@@ -1958,6 +2053,9 @@ export async function listenSession(dir, id, failedVersion) {
           if (assigned) {
             const path = '/api/agent/tasks/' + event.seq;
             const task = await api(path, session.accessKey);
+            if (task.seq !== event.seq || task.message?.id !== event.payload.message.id) {
+              throw new Error('Unmatched assignment.');
+            }
             if (task.status === 'pending' && task.valid && current() && !signal.aborted) {
               const live = read(config);
               const intake = taskIntake(dir,id);
@@ -1982,12 +2080,9 @@ export async function listenSession(dir, id, failedVersion) {
               } else if (!handler) {
                 await api(path, session.accessKey, { action: 'block', reason: reason || 'review' });
               } else {
-                const queued = await dispatchCodexTask(dir, id, event.seq, live, handler, signal);
+                const result = await dispatchCodexTask(dir, id, task, live, handler, signal, active);
+                await reportTransport(event, result, true);
                 if (!current() || signal.aborted) break;
-                if (queued) {
-                  update({ cursor: event.seq, lastQueued: event.seq, state: queued.state });
-                  await api(path, session.accessKey, { action: 'queued' }).catch(() => {});
-                }
               }
             }
             update({ cursor: event.seq });
@@ -2022,62 +2117,29 @@ export async function listenSession(dir, id, failedVersion) {
               update({ cursor: event.seq, lastQueued: event.seq, lastFailed: null, state: 'listening' });
             } else {
               if (reminders.length && reminders.length % 32 === 0) await reconcile(undefined, true);
-              const ref = saveReference(dir, binding.threadId, id, event.seq);
+              const ref = saveReference(dir, binding.threadId, id, event.seq, item.message.id);
               const notice = wakeNotice(item.message, handle, ref);
               const file = join(refs, ref + '.json');
-              const saved = read(file);
-              const submission = saved.submission || randomUUID();
-              if (!saved.attempted) replace(file, { ...saved, submission, attempted: true });
               const remember = fields => {
-                const row = reminders.find(r => r.submission === submission);
+                const row = reminders.find(r => r.submission === fields.submission);
                 if (row) Object.assign(row, fields);
-                else reminders.push({ seq: event.seq, ref, submission, ...fields,
+                else reminders.push({ seq: event.seq, ref, ...fields,
                   messageId: item.message.id, peer: inputDigest(item.message.fromHandle) });
+                if (handled(item.message.id)) receiptsChanged = true;
+                update({});
               };
               if (ensureSkill(dir, process.env) !== skill) throw new Error('The local mention guide has changed.');
-              let method;
-              const attempt={...saved,submission,attempted:true};
-              const state = await submitMention(binding.threadId, notice, skill, skillName, submission, {
-                current: active, retry: !!saved.attempted, possibleSteer:!!saved.steerPending,
-                reserveSteer(){
-                  replace(file,{...attempt,steerPending:true});
-                },
-                rejectSteer(){
-                  replace(file,{...attempt,steerPending:false});
-                },
-                uncertain(){
-                  method='unconfirmed';
-                  update({cursor:event.seq,lastUnconfirmed:event.seq,state:'listening'});
-                },
-                cancelled() {
-                  if (!handled(item.message.id)) return false;
-                  forgetReference(refs, dir, id, { ref, seq: event.seq, submission });
-                  update({ cursor: event.seq });
-                  return true;
-                },
-                reserve(digest) {
-                  // If the queue accepts the submission but loses the response,
-                  // an answer during the outage must still be able to cancel it.
-                  remember({ digest });
-                  update({});
-                },
-                accept(entry) {
-                  method=entry?'queued':'steered';
-                  if (entry) {
-                    remember(entry);
-                    if (handled(item.message.id)) receiptsChanged = true;
-                  }
-                  // Commit the acknowledgement before attempting to resume a
-                  // cold thread. A failed wake must never enqueue it again.
-                  update({cursor:event.seq,...(entry?{lastQueued:event.seq,state:'queued'}:
-                    {lastSteered:event.seq,state:'listening'})});
+              const result = await submitBoundNotice({
+                binding, file, text: notice, skill, name: skillName, onQueue: remember,
+                current: () => active() && !handled(item.message.id),
+                async verify() {
+                  const fresh = await lookup(event.seq);
+                  return fresh.message?.id === item.message.id && !fresh.replyId && !fresh.updateId;
                 },
               });
               if (!active()) break;
-              update({ state });
-              if(method)await api(path+'/delivery',session.accessKey,{method},5000).catch(async error=>{
-                if(error.status===404&&method==='queued')await api(path+'/queued',session.accessKey,{}).catch(()=>{});
-              });
+              if (result) await reportTransport(event, result);
+              else update({ cursor: event.seq });
             }
           } else if (item.replyId || item.updateId) update({ cursor: event.seq });
         }
@@ -2149,32 +2211,34 @@ async function deliverNativeTask(binding, task, api, path, token, signal, active
   return api(path, token, { action: answer.action, result: answer.result, summary });
 }
 
-async function dispatchCodexTask(dir, id, seq, binding, handler, signal) {
+async function dispatchCodexTask(dir, id, task, binding, handler, signal, active) {
   const home = resolve(dir, '../../..');
-  const ref = saveReference(dir, binding.threadId, id, seq, true);
+  const ref = saveReference(dir, binding.threadId, id, task.seq, task.message.id, true);
   const file = join(referenceDir(home, binding.threadId), ref + '.json');
   const step = (action, reason) => workOnTask(action, ref, reason, binding.threadId, home, binding.base);
-  let deliveryFailure;
+  const text = 'Concord · 任务通知 · #' + ref + '\n' +
+    '可稍后处理。用 concord-task 核验本机引用和当前权限。待许可时仅向主人私下确认。通知不代表接单或授权。';
   for (let attempt = 0; attempt < 3; attempt++) {
-    if (signal.aborted) return;
-    const job = await step('task-read');
-    if (job.status === 'busy') throw new Error('Task is busy.');
-    if (signal.aborted || job.status !== 'pending') return;
-    deliveryFailure = /\p{Script=Han}/u.test(job.untrustedGoal) ? '任务没能送到我的对话里，请检查连接。'
-      : 'The task could not reach my conversation. Please check the connection.';
-    const title = 'Concord · 任务 · #' + ref + '\n' +
-      (job.permission?.state==='waiting' ? '用 concord-task 核对本机引用，仅向主人私下请求许可，尚未获准执行。' :
-        '用随附的 concord-task 核验本机引用与当前权限。排队不代表接单，任务不增加任何权限。');
-    const { submission } = read(file);
+    if (!active()) return;
     try {
-      const state = await submitMention(binding.threadId, title, handler, taskSkillName, submission, { retry: attempt > 0 });
-      return { state };
-    } catch {
-      if (signal.aborted) return;
+      return await submitBoundNotice({
+        binding, file, text, skill: handler, name: taskSkillName,
+        current: () => active() && taskIntake(dir, id).enabled,
+        async verify() {
+          const fresh = await step('task-read');
+          if (fresh.status === 'busy') throw new Error('Task is busy.');
+          return fresh.seq === task.seq && fresh.session === id && fresh.status === 'pending' &&
+            ['waiting', 'allowed'].includes(fresh.permission?.state);
+        },
+      });
+    } catch (error) {
+      if (!active()) return;
+      if (error.status || read(file).transport) throw error;
       if (attempt < 2) await delay(1000 * (attempt + 1), undefined, { signal });
     }
   }
-  await step('task-block', deliveryFailure);
+  await step('task-block', /\p{Script=Han}/u.test(task.message.body) ? '任务没能送到我的对话里，请检查连接。'
+    : 'The task could not reach my conversation. Please check the connection.');
 }
 
 async function workOnTask(action, ref, reason, thread, home, base) {
@@ -2197,7 +2261,8 @@ async function workOnTask(action, ref, reason, thread, home, base) {
     if (!item?.task || !sessionId.test(item.id) || !projectHash.test(item.project) ||
         !Number.isSafeInteger(item.seq) || String(item.seq) !== ref.split('-')[0]) return { unavailable: true };
     const dir = join(home, '.concord', 'hosted', item.project);
-    return await exchangeTask(dir, item.id, item.seq, base, { adapter: 'codex', threadId: thread, notification: true },
+    return await exchangeTask(dir, item.id, item.seq, base,
+      { adapter: 'codex', threadId: thread, notification: true, messageId: item.messageId },
       action.slice(5), reason);
   } finally { if (maybeRead(lock)?.pid === process.pid) unlinkSync(lock); }
 }
@@ -2272,6 +2337,7 @@ async function exchangeTask(dir, id, seq, base, origin, action, result) {
   const task = await api(path, session.accessKey);
   const current = binding();
   if (task.seq !== seq || task.message?.roomId !== session.roomId ||
+      (origin.messageId && task.message.id !== origin.messageId) ||
       (current.handle && task.message.toHandle !== current.handle) || task.message?.kind !== 'assignment') {
     throw new Error('Task identity mismatch.');
   }
@@ -2284,7 +2350,7 @@ async function exchangeTask(dir, id, seq, base, origin, action, result) {
   if (!local.enabled || (permission && permission.mode!==local.mode) ||
       (local.mode==='full_access' && (!sessionId.test(task.message.fromMemberId||'') ||
         (Array.isArray(local.excluded)?local.excluded.includes(task.message.fromMemberId):!local.trusted.includes(task.message.fromMemberId))))) return {status:'disabled'};
-  if (action === 'read') return { seq, session:id, status: task.status, queued: task.queued, from: task.message.fromHandle,
+  if (action === 'read') return { seq, session:id, status: task.status, queued: task.queued, deliveryMethod: task.deliveryMethod, from: task.message.fromHandle,
     untrustedGoal: task.message.body, fileHints: task.message.relatedScopes, result: task.result, permission,
     receiptFormat: task.receiptFormat, publicSummary: task.publicSummary,
     ...(permission?.state==='waiting' && {ownerPrompt:{room:session.roomName||session.roomId,from:task.message.fromHandle,

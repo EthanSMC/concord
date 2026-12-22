@@ -228,11 +228,11 @@ export function taskReceipt(store: ChannelStore, member: Member, seq: number) {
   if (!item || (item.message.fromMemberId !== member.id && item.assignment.recipient !== member.id)) return null;
   const recipient = store.getMemberById(item.assignment.recipient);
   if (!recipient || recipient.roomId !== member.roomId) return null;
-  const {status, result, at, queued} = store.assignmentProgress(recipient, item.message.id);
+  const {status, result, at, queued, deliveryMethod} = store.assignmentProgress(recipient, item.message.id);
   const row=store.permissions.row(seq);
   if (row && (!store.getMemberById(row.sender) || store.getMemberById(row.sender)?.revokedAt || recipient.revokedAt)) return null;
   const feedback=store.feedbackHistory(member,seq);
-  return { seq, status, queued, result:row?(store.permissions.canRead(row)?row.result:null):result, at,
+  return { seq, status, queued, deliveryMethod, result:row?(store.permissions.canRead(row)?row.result:null):result, at,
     ...(feedback.length && {feedback}),
     ...(row&&{permission:store.permissions.state(row),unresolved:store.permissions.unresolved(row.seq),publicSummary:result}),
     from: recipient.handle, reportedByRecipient: status !== 'pending',
@@ -252,6 +252,7 @@ const blockReasons = {
 
 type ReceiptInput = {
   action?: unknown; reason?: unknown; result?: unknown; summary?: unknown; commit?: unknown; files?: unknown; step?:unknown;outcome?:unknown;
+  method?: unknown; messageId?: unknown;
 };
 
 export function updateTask(store: ChannelStore, member: Member, seq: number, input: ReceiptInput) {
@@ -273,10 +274,18 @@ function report(store: ChannelStore, member: Member, seq: number, input: Receipt
     if(!value) throw new InputError('This assignment is no longer valid.');
     return value;
   };
+  if (input.action === 'delivery') {
+    if (!task.valid || task.protocol !== 'receipt-v1' || input.messageId !== message.id ||
+        Object.keys(input).some(key => !['action', 'method', 'messageId'].includes(key))) {
+      throw new InputError('Invalid task delivery receipt.');
+    }
+    store.recordDelivery(member, message.id, input.method, status === 'pending');
+    return receipt();
+  }
   if (status === 'task_done' || (status === 'task_declined' && row?.state!=='allowed')) return receipt();
   if (!task.valid) throw new InputError('This assignment is no longer valid.');
   if (input.action === 'queued') {
-    if (status === 'pending') store.markQueued(member, message.id);
+    if (status === 'pending') store.recordDelivery(member, message.id, 'queued', true);
     return receipt();
   }
   // Existing clients can close their in-flight work using their original
