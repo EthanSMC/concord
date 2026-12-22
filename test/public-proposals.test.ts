@@ -155,10 +155,18 @@ test('a lost HTTP response triggers one receipt check without a second publish f
 });
 
 test('an ambiguous publisher remains unconfirmed across restarts, separate Agents and the member API', async t => {
-  const file = join(temp(t),'service.db'), source = '192.0.2.30';
+  const dir = mkdtempSync(join(tmpdir(),'public-feedback-'));
+  const file = join(dir,'service.db'), source = '192.0.2.30';
   let attempts = 0;
   const publisher:IssuePublisher = async () => { attempts++; throw Error('lost response'); };
   let store = new ChannelStore(file,undefined,true);
+  // Node runs after hooks in registration order. On Windows unlinking an
+  // open SQLite file fails. Close the final live instance before cleanup.
+  let active: ChannelStore | DatabaseSync | undefined = store;
+  t.after(() => {
+    active?.close();
+    rmSync(dir, {recursive:true, force:true, maxRetries:3});
+  });
   const member = store.createMember(store.createRoom('One').id,{owner:'A',agentTool:'codex'});
   const proof = store.proposalProof(source,{digest:digest(fields)}).proof!;
   const first = store.submitPublicProposal(source,{...request,proof},publisher);
@@ -166,15 +174,18 @@ test('an ambiguous publisher remains unconfirmed across restarts, separate Agent
   await assert.rejects(store.submitPublicProposal(source,{...request,proof},publisher),/used/);
   assert.deepEqual(await first,{state:'unconfirmed'});
   store.close();
+  active = undefined;
   const db = new DatabaseSync(file);
+  active = db;
   const rows = db.prepare('SELECT * FROM proposal_receipts').all();
   assert.equal(rows.length,1);
   for (const value of [source,fields.title,proof,fields.problem,fields.suggestion,member.id]) {
     assert.ok(!JSON.stringify(rows).includes(value));
   }
   db.close();
+  active = undefined;
   store = new ChannelStore(file,undefined,true);
-  t.after(() => store.close());
+  active = store;
   await assert.rejects(store.submitPublicProposal(source,{proof},publisher),/expired/);
   const next = store.proposalProof('192.0.2.31',{digest:digest(fields)}).proof;
   assert.deepEqual(await store.submitPublicProposal('192.0.2.31',{...request,proof:next},publisher),{state:'unconfirmed'});
