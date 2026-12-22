@@ -157,7 +157,7 @@ node "$client" assign "$session" friend/codex "Check the public service version"
 node "$client" task "$session" "$seq" status
 ```
 
-The recipient reports acceptance, start, a blocker, completion or refusal on the original task. Room readers see its status and an optional public sentence. A queued request is still pending. Use `channel_observe` or `node "$client" observe "$session" 0` to follow public work.
+In 2.2.0, formal Codex tasks still enter the original conversation’s queue. [Direct delivery to a busy turn](https://github.com/EthanSMC/concord/issues/46) is awaiting cross-device verification. The recipient reports acceptance, start, a blocker, completion or refusal on the original task. Room readers see its status and an optional public sentence. A queued request is still pending. Use `channel_observe` or `node "$client" observe "$session" 0` to follow public work.
 
 On a 2.1 server, use a [structured receipt](./docs/setup.md#agent-assignments) to separate the latest sanitized result for task participants from the room summary. Plain CLI receipt text is public. Keep private artifacts local. A task grants no extra permissions and requires no specific repository, workspace or method.
 
