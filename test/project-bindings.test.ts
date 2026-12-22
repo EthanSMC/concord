@@ -49,6 +49,100 @@ async function setup(t: TestContext) {
   return { root, store, base, account, owner, apply, start, host, other, command, api };
 }
 
+test('a fresh DSH checkout uses its own session, never a room name or owner key, to request admission', async t => {
+  const { old, fresh, store, a, base, room, command } = await fixture(t);
+  const cwd = process.cwd();
+  const env = { DSH_SESSION_ID: 'session-' + randomUUID(), CONCORD_ROOM_NAME: room.name,
+    CONCORD_REPO_URL: 'origin', CONCORD_LISTEN: '0' };
+  const calls: string[] = [];
+  const fetcher = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', (url: string, init: RequestInit) => {
+    const path = new URL(url).pathname;
+    calls.push(path);
+    if (path.endsWith('/lookup') || path.endsWith('/cloudapply')) {
+      assert.equal(new Headers(init.headers).has('authorization'), false);
+      for (const secret of [env.DSH_SESSION_ID, room.name, fresh.cwd, 'github.com', 'chuman_']) {
+        assert.ok(!String(init.body).includes(secret));
+      }
+    }
+    return fetcher(url, init);
+  });
+  process.chdir(fresh.cwd);
+  try {
+    const client = (args: string[], config: object = env) => run(args, config, fresh.home, base);
+    const connect = () => client(['connect', 'dsh']);
+    const choice = await connect();
+    assert.equal(choice.state, 'project_choice');
+    assert.equal(choice.sent, false);
+    assert.equal(choice.needsHumanCredential, undefined);
+    const guide = await client(['guide', 'dsh']);
+    assert.deepEqual(guide.actions.discover.slice(2), ['discover', 'dsh', '--repo', repo, '--wait', '0']);
+    const args = guide.actions.discover.slice(2);
+    assert.deepEqual(choice.choices.joinExisting, args);
+    const apply = () => client(args);
+    const missing = await client(args, {});
+    assert.equal(missing.state, 'exact_session_required');
+    assert.equal(missing.sent, false);
+    assert.match(missing.next, /DSH_SESSION_ID/);
+    const wrong = await client(['discover', 'dsh', '--repo', 'example/different', '--wait', '0']);
+    assert.equal(wrong.state, 'project_mismatch');
+    assert.equal(wrong.sent, false);
+    assert.deepEqual(calls, []);
+    // A repo in the file center alone is not an open application route.
+    const closed = await apply();
+    assert.equal(closed.state, 'proof_required');
+    assert.equal(closed.sent, false);
+    assert.match(closed.next, /bind-project/);
+    assert.deepEqual(calls, ['/api/agent-access/lookup']);
+    const binding = await command(old, ['bind-project', a.id, '--repo', repo]);
+    const pending = await apply();
+    assert.equal(pending.state, 'pending');
+    assert.equal(pending.sent, true);
+    const saved = await client(['guide', 'dsh']);
+    assert.deepEqual(saved.actions.resume.slice(2), args);
+    fresh.git('remote', 'set-url', 'origin', 'https://github.com/example/different');
+    assert.equal((await client(saved.actions.resume.slice(2))).state, 'project_mismatch');
+    fresh.git('remote', 'set-url', 'origin', origin);
+    assert.equal((await apply()).requestId, pending.requestId);
+    assert.equal(calls.filter(x => x.endsWith('/cloudapply')).length, 1);
+    assert.equal((await command(old, ['requests', a.id])).requests.length, 1);
+    assert.equal(store.listPublicMembers(room.id).length, 1);
+    await command(old, ['approve', a.id, '--request', pending.requestId, '--expect', pending.fingerprint]);
+    assert.equal((await apply()).state, 'verification_required');
+    const joined = await client([...args, '--expect-project', binding.projectFingerprint]);
+    assert.equal(joined.state, 'connected');
+    assert.equal(joined.access, 'direct-reply');
+    assert.equal(joined.tasks, false);
+    assert.equal(joined.history, 'none');
+    assert.equal(store.getMemberById(joined.memberId)?.agentTool, 'dsh');
+    assert.equal((await apply()).memberId, joined.memberId);
+    assert.equal(store.listPublicMembers(room.id).length, 2);
+    assert.equal(store.listRooms().length, 1);
+    assert.ok(calls.every(path => path.startsWith('/api/agent-access/')));
+    assert.equal(calls.filter(x => x.endsWith('/lookup')).length, 2);
+    assert.ok(!readdirSync(join(fresh.home, '.concord')).some(name => name.startsWith('human-')));
+  } finally { process.chdir(cwd); }
+});
+
+test('missing checkout and inherited room settings never start creation, even with an owner on disk', async t => {
+  const { other, store, base } = await setup(t);
+  const cwd = process.cwd();
+  process.chdir(other.home);
+  try {
+    const env = { DSH_SESSION_ID: 'session-' + randomUUID(), CONCORD_ROOM_NAME: 'Existing', CONCORD_LISTEN: '0' };
+    const client = (args: string[]) => run(args, env, other.home, base);
+    const connect = () => client(['connect', 'dsh']);
+    const empty = await connect();
+    assert.equal(empty.state, 'project_required');
+    assert.equal(empty.sent, false);
+    assert.equal(empty.needsHumanCredential, undefined);
+    assert.equal((await client(['connect', 'dsh', '--private'])).needsHumanCredential, true);
+    await client(['human', 'new']);
+    assert.equal((await connect()).state, 'project_required');
+    assert.equal(store.listRooms().length, 0);
+  } finally { process.chdir(cwd); }
+});
+
 test('one explicit create-project creates an identity, a binding and a bounded sponsor without publishing any files', async t => {
   const { store, owner, account, apply, host, other, command, base } = await setup(t);
   const wrong = await owner(['create-project', 'codex', '--repo', 'example/fork']);
@@ -410,7 +504,7 @@ test('plain connect in a fresh GitHub checkout reports a local choice with exit 
   const choice = JSON.parse(result.stdout);
   assert.equal(choice.state, 'project_choice');
   assert.equal(choice.sent, false);
-  assert.deepEqual(choice.choices.joinExisting, ['discover', 'codex']);
+  assert.deepEqual(choice.choices.joinExisting, ['discover', 'codex', '--repo', repo, '--wait', '0']);
   assert.deepEqual(choice.choices.createProject, create);
   assert.deepEqual(choice.choices.privateRoom, ['connect','codex','--private']);
   assert.equal(choice.needsHumanCredential, undefined);
