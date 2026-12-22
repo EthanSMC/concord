@@ -1034,8 +1034,14 @@ async function configureFollow(dir, id, home, base, env, args) {
   const before = await call('status', 0, '', page ? Number(args[2]) : undefined);
   if (action === 'status') return before;
   if (action === 'on') {
-    checkAccess(active() && ensureSkill(dir, env, followHandler), 'listener_required');
-    checkAccess(isRunning(filesFor(dir, id).lock), 'listener_required');
+    // A second room may be finishing an atomic guide installation in the
+    // very same profile. Only recheck the local files, never retry consent.
+    for (let n = 0; ; n++) {
+      checkAccess(active() && isRunning(filesFor(dir, id).lock), 'listener_required');
+      if (ensureSkill(dir, env, followHandler)) break;
+      checkAccess(n < 3, 'private_guide_unavailable');
+      await delay(25 * (n + 1));
+    }
   }
   const result = await call(action, before.revision);
   // Interrupt just this listener's long wait. No changes to the listener
@@ -2111,7 +2117,11 @@ export async function listenSession(dir, id, failedVersion) {
       replace(progress, delivery);
     };
     const api = makeApi(binding.base, signal);
-    if (!native) ensureSkill(dir, process.env, generalSkillName);
+    if (!native) {
+      ensureSkill(dir, process.env, generalSkillName);
+      // Complete local handler setup before reporting the listener ready.
+      ensureSkill(dir, process.env, followHandler);
+    }
     const skill = !native && ensureSkill(dir, process.env);
     if (!native && !skill) throw new Error('The local mention handler is unavailable.');
     if (!current()) return;
