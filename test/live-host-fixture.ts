@@ -46,7 +46,9 @@ export async function fakeTurnHost(t: TestContext, home: string, thread: string)
             status: { type: flag('active') ? 'active' : 'idle' } } });
         } else if (method === 'thread/turns/list' && params.itemsView === 'notLoaded' && params.limit === 1) {
           hooks.beforeTurn?.();
-          send({ data: [{ id: flag('switched') ? 'fresh' : 'active', status: 'inProgress' }] });
+          const next = { data: [{ id: flag('switched') ? 'fresh' : 'active', status: 'inProgress' }] };
+          if (flag('switched') && flag('slow-successor')) setTimeout(() => send(next), 1950);
+          else send(next);
         } else if (method === 'turn/steer') {
           if (flag('ended')) { reject('turn ended'); continue; }
           if (flag('switch') && !flag('switched')) {

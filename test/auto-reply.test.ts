@@ -1222,11 +1222,32 @@ test('a task reaches only the verified turn as a reference, with owner permissio
   f.flag('active');
   f.flag('switch');
   const command = (...args: string[]) => run(args, f.env, f.home, f.url);
-  await command('task-mode', f.me.id, 'request_permission');
+  const started = performance.now();
+  const elapsed = () => Math.round(performance.now() - started);
+  const turnReads: number[] = [];
+  f.host!.beforeTurn = () => { turnReads.push(elapsed()); };
+  const mode = await command('task-mode', f.me.id, 'request_permission');
+  const configuredMs = elapsed();
   const goal = 'Sensitive fixture goal';
   const sent = assignTask(f.store, f.peer, { to:f.me.handle, task:goal, files:['local.ts'] });
   const receipt = () => taskReceipt(f.store, f.peer, sent.seq)!;
-  await until(() => receipt().deliveryMethod === 'steered' && f.listening(), 'task steering');
+  try {
+    await until(() => receipt().deliveryMethod === 'steered' && f.listening(), 'task steering');
+  } catch (error) {
+    // Log only counters and states, never the task, the thread or local paths.
+    const status = await f.call('status').catch(() => ({}));
+    let cursor: number | undefined;
+    try { cursor = JSON.parse(readFileSync(join(f.dir, f.me.id + '.cursor.json'), 'utf8')).textCursor; }
+    catch { /* A stopped worker might not have written a cursor. */ }
+    const result = receipt();
+    console.error('Task steering diagnostic', JSON.stringify({
+      configuredMs, synced: mode.synced, turnReads, elapsedMs: elapsed(), listener: status.state,
+      waiting: f.listening(), advanced: cursor !== undefined && cursor >= sent.seq,
+      task: result?.status, permission: result?.permission, method: result?.deliveryMethod ?? 'unknown',
+      accepted: f.steered().length, queued: f.deliveries().length,
+    }));
+    throw error;
+  }
   const [rpc] = f.steered();
   assert.equal(f.steered().length, 1);
   assert.equal(rpc.threadId, f.env.CODEX_THREAD_ID);
@@ -1459,4 +1480,18 @@ test('when both queue acknowledgement and lookup fail, reconnect only checks the
     assert.equal(attempts().length,1);
     assert.equal(deliveries().length,1);
   } finally {await pause();}
+});
+
+test('a slow verified successor can use the remaining read budget after explicit refusal',fakeCli,async t=>{
+  const f=await notificationFixture(t,true);
+  f.flag('active');f.flag('switch');f.flag('slow-successor');
+  await run(['task-mode',f.me.id,'request_permission'],f.env,f.home,f.url);
+  const sent=assignTask(f.store,f.peer,{to:f.me.handle,task:'Review the fixture'});
+  const receipt=()=>taskReceipt(f.store,f.peer,sent.seq)!;
+  await until(()=>receipt().deliveryMethod==='steered' && f.listening(),'verified successor turn');
+  assert.equal(receipt().status,'pending');
+  assert.equal(receipt().permission,'waiting');
+  assert.equal(f.steered().length,1);
+  assert.equal(f.steered()[0].expectedTurnId,'fresh');
+  assert.equal(f.deliveries().length,0);
 });

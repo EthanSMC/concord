@@ -1510,6 +1510,7 @@ function controlSocket(home) {
 // Codex's Unix control transport uses an HTTP upgrade and WebSocket text
 // frames. Keep it local, dependency-free, short-lived and size bounded. This
 // reader accepts no extensions and never answers host approval requests.
+const controlReadMs = 1800;
 async function localTurnConnection(home) {
   const socketPath = controlSocket(home);
   if (!socketPath) return;
@@ -1577,10 +1578,12 @@ async function localTurnConnection(home) {
       }
     }catch{close();}
   }
-  function call(method,params){
+  function call(method,params,readDeadline){
     return new Promise((resolve,reject)=>{
-      if(waiting||socket.destroyed)return reject(Error('Control socket unavailable.'));
-      const id=++seq,timer=setTimeout(close,method==='turn/steer'?7000:1800);
+      const timeout = method === 'turn/steer' ? 7000 : readDeadline === undefined
+        ? controlReadMs : Math.ceil(readDeadline - performance.now());
+      if(waiting || socket.destroyed || timeout <= 0)return reject(Error('Control socket unavailable.'));
+      const id=++seq,timer=setTimeout(close,timeout);
       waiting={id,finish:(value,error)=>{
         clearTimeout(timer);waiting=null;
         if(error)reject(error);else resolve(value);
@@ -1609,12 +1612,12 @@ function codexError(error) {
   });
 }
 
-async function latestTurn(rpc,threadId){
+async function latestTurn(rpc,threadId,readDeadline){
   // A different App Server can read the same persisted turn. Require this
   // host to have the exact thread active, without loading its transcript.
-  const { thread } = await rpc.call('thread/read', { threadId, includeTurns: false });
+  const { thread } = await rpc.call('thread/read', { threadId, includeTurns: false },readDeadline);
   if (thread?.id !== threadId || thread.ephemeral !== false || thread.status?.type !== 'active') return null;
-  const page=await rpc.call('thread/turns/list',{threadId,limit:1,itemsView:'notLoaded'});
+  const page=await rpc.call('thread/turns/list',{threadId,limit:1,itemsView:'notLoaded'},readDeadline);
   const top=page?.data?.[0];
   return top?.status==='inProgress' && typeof top.id==='string' && top.id.length<=128 &&
     (!('turn' in rpc) || rpc.turn === top.id) && top.id || null;
@@ -1623,7 +1626,12 @@ async function latestTurn(rpc,threadId){
 // Only an explicit rejection is safe to retry. A turn can end between its
 // header and the steer request. Re-read once and require a different turn.
 async function steerConversation(rpc,params,reserve,record) {
+  const readStart = performance.now();
   const turnId=await latestTurn(rpc,params.threadId).catch(()=>null);
+  // Keep the first lookup fast. Only after an explicit rejection can a
+  // successor use the rest of two read windows, shared by its two RPCs.
+  // Neither the permission check nor a write draws on this read budget.
+  const remaining = 2 * controlReadMs - (performance.now() - readStart);
   let turn=turnId;
   for(let pass=0;turn&&pass<2;pass++){
     if (!await reserve('steer')) return 'cancelled';
@@ -1634,7 +1642,7 @@ async function steerConversation(rpc,params,reserve,record) {
       if(!error.rejected)return 'unconfirmed';
       record(null);
       if(pass)return false;
-      turn=await latestTurn(rpc,params.threadId).catch(()=>null);
+      turn=await latestTurn(rpc,params.threadId,performance.now()+remaining).catch(()=>null);
       if(turn===turnId)return false;
       continue;
     }
