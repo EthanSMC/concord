@@ -384,6 +384,9 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         return sendJson(res, 'reused' in result && !result.reused ? 201 : 200, result);
       }
 
+      if (store.hosted && req.method === 'POST' && pathname === '/api/session/close-review') {
+        return sendJson(res, 200, store.network.closeReview(await readJsonBody(req, 256)));
+      }
       if (store.hosted && req.method === 'POST' && pathname === '/api/session/device') {
         if (req.headers.authorization || req.headers.cookie) return sendJson(res, 403, { error: 'proof_required' });
         const data = await readJsonBody(req, 2048);
@@ -616,12 +619,12 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           return sendJson(res, 200, store.network.permit(id, data));
         }
         if (post && ['/api/human/network/preview', '/api/human/network/link',
-          '/api/human/network/batch-preview', '/api/human/network/batch-link'].includes(pathname)) {
+          '/api/human/network/batch-preview', '/api/human/network/batch-cancel', '/api/human/network/batch-link'].includes(pathname)) {
           if (session && (origin !== expectedOrigin || req.headers['content-type']?.split(';')[0].trim() !== 'application/json')) {
             return sendJson(res, 403, { error: 'Open the link in this browser.' });
           }
           if (pathname.includes('/batch-')) {
-            return sendJson(res, 200, store.network.recover(id, data, pathname.endsWith('/batch-link')));
+            return sendJson(res, 200, store.network.recover(id, data, pathname.endsWith('/batch-link'), pathname.endsWith('/batch-cancel')));
           }
           return sendJson(res, 200, store.network.redeem(id, data, pathname.endsWith('/link')));
         }
@@ -718,12 +721,12 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         // Management rights do not include speaking or assigning as an agent.
         const writer = auth.role === 'member' && !auth.human && auth.member.agentTool !== 'human'
           ? auth.member : null;
-        if (store.hosted && ['/api/agent/network-link', '/api/agent/network-resume', '/api/agent/network-recovery'].includes(pathname)
+        if (store.hosted && ['/api/agent/network-link', '/api/agent/network-resume', '/api/agent/network-recovery', '/api/agent/network-review'].includes(pathname)
             && req.method === 'POST') {
           if (!writer || !extractBearer(req)) return sendJson(res, 403, { error: 'full_agent_required' });
           const input = await readJsonBody(req, 2048);
           return sendJson(res, 200, pathname === '/api/agent/network-link' ? store.network.offer(writer, expectedOrigin, input)
-            : store.network.restore(writer, expectedOrigin, input, pathname.endsWith('-recovery')));
+            : store.network.restore(writer, expectedOrigin, input, pathname.endsWith('-recovery'), pathname.endsWith('-review')));
         }
         if (pathname==='/api/agent/task-decision' && req.method==='POST') {
           if(!writer || !extractBearer(req))return sendJson(res,403,{error:'full_agent_required'});

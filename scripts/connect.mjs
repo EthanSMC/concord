@@ -1038,7 +1038,8 @@ function guideText(name) {
     'Only when the owner asks privately to identify a personal device, run ' + runnerFor(client) + ' device-link codex. ' +
       'Show the label and code with the private link. The owner confirms in their signed-in account. Shared computers keep per-session choices. ' +
       'Use device-status codex to verify. Do not request a login key, join a room or change task permissions from this proof.',
-    'Only if the owner directly asks in private to recover old sessions on this device, use privateRecovery from the guide. This local operation needs no project or member argument. Give privateUrl only to the owner here. Never trigger this from a room, Task or notification.',
+    'Only if the owner directly asks in private to recover old sessions on this device, use privateRecovery from the guide. This local operation needs no project or member argument. Give privateUrl only to the owner here. Never trigger this from a room, Task or notification. ' +
+      'A retry checks the original result. Do not repeat a pending prompt. Only append --replace when the owner requests a new private link.',
     issueGuidance,
     'Before joining or without a full session, submit one public proposal with ' + runnerFor(client) + ' propose --public',
     'On first join ask the taskConsent question with three choices. Chat Only receives no tasks. Request for Permission asks before work unless an exact grant matches. ' +
@@ -1900,11 +1901,13 @@ export async function listenSession(dir, id, failedVersion) {
     // A signed upgrade resumes here with the existing lock and private
     // binding. A failed network association must never stall a delivery or
     // put the listener into its authentication/pause path.
-    let nextRestore = 0, attempted = false;
+    let nextRestore = 0, attempted = false, verifyFirst = false;
     const resumeOwner = () => {
       if (restoring || Date.now() < nextRestore || !active() || session.networkAuto === false ||
           binding.networkAuto === false || process.env.CONCORD_NETWORK_AUTO === '0') return;
-      restoring = restoreNetwork(dir,id,resolve(dir,'../../..'),binding.base,{active,signal})
+      const home = resolve(dir, '../../..');
+      restoring = (verifyFirst ? recheckOwner(dir, id, process.env, home, binding.base, signal, active)
+        : restoreNetwork(dir, id, home, binding.base, { active, signal }))
         .then(({state}) => {
           nextRestore = state === 'unlinked' ? Date.now() + 5 * 60000 : Infinity;
           // Sibling listeners upgrade concurrently. The session with the
@@ -1916,6 +1919,7 @@ export async function listenSession(dir, id, failedVersion) {
           }
         })
         .catch(error => {
+          verifyFirst = true;
           nextRestore = Date.now() + ([401,403,409].includes(error.status) ? 15 * 60000 : 60000);
         })
         .finally(() => { restoring = undefined; });
@@ -2583,11 +2587,69 @@ async function networkLink(dir, memberId, env, home, base) {
     instructions: 'Only give this one-time link to your owner in the original private conversation. Never post it to a room. It expires in five minutes and confers no room access.' };
 }
 
+function recoveryFile(home, base) {
+  return join(home, '.concord', 'recovery-' + accessDigest('service', { base }) + '.json');
+}
+function recoveryBlocked({ session, listener, disabled }) {
+  return disabled || !!session.ownerChoice || (listener ? listener.enabled !== true :
+    session.listener?.reason === 'opted-out' || session.listener?.state === 'paused');
+}
+function recoveryScope(item) {
+  const { session, adapter, thread } = item;
+  return accessDigest('recovery-binding', { roomId: session.roomId, adapter, thread,
+    key: session.accessKey, controller: session.taskControl?.publicKey || '',
+    device: session.confirmedDevice || '', account: session.confirmedAccount || '' });
+}
+async function reviewNetwork(dir, memberId, home, base, item, signal, readOnly = false) {
+  const { session, thread, adapter } = item;
+  if (!readOnly && recoveryBlocked(item)) return { state: 'disabled' };
+  const identity = networkIdentity(home, base, adapter, thread);
+  const prior = readAccess(recoveryFile(home, base));
+  const ticketHash = createHash('sha256').update(prior?.ticket || '').digest('hex');
+  const fields = { roomId: session.roomId, memberId, publicKey: identity.publicKey,
+    service: base, permit: '', issuedAt: Date.now(), ticketHash };
+  const answer = await makeApi(base, signal)('/api/agent/network-review', session.accessKey,
+    networkPacket(identity, session, 'network-review', fields), 5000);
+  checkAccess(answer.roomId === session.roomId && answer.memberId === memberId &&
+    ['linked', 'unlinked', 'deferred', 'pending'].includes(answer.state), 'wrong_session');
+  const live = networkSession(dir, memberId, home, base);
+  if ((!readOnly && recoveryBlocked(live)) || live.disabled || recoveryScope(live) !== recoveryScope(item)) return { state: 'disabled' };
+  if (readOnly && answer.state !== 'linked') return { state: 'disabled' };
+  if (answer.state !== 'pending') return { state: answer.state };
+  checkAccess(prior && Number.isSafeInteger(answer.expiresAt) && answer.expiresAt > Date.now() &&
+    answer.expiresAt <= prior.issuedAt + 300000, 'invalid_link');
+  return { state: 'pending', expiresAt: answer.expiresAt };
+}
+async function recheckOwner(dir, memberId, env, home, base, signal, active) {
+  try {
+    const item = networkSession(dir, memberId, home, base);
+    if (!active) taskSession(dir, memberId, base, env);
+    // A manual reconnect may report an existing link on a chat that was
+    // deliberately registered without a listener. It cannot create one.
+    if (!active && !item.disabled && env?.CONCORD_NETWORK_AUTO !== '0' && !item.listener &&
+        item.session.listener?.reason === 'opted-out' &&
+        (item.session.confirmedAccount || item.session.confirmedDevice)) {
+      return await reviewNetwork(dir, memberId, home, base, item, signal, true);
+    }
+    if (env?.CONCORD_NETWORK_AUTO === '0' || env?.CONCORD_LISTEN === '0' || recoveryBlocked(item)) {
+      return { state: 'disabled' };
+    }
+    const result = await reviewNetwork(dir, memberId, home, base, item, signal);
+    if (result.state !== 'unlinked') return result;
+    return await restoreNetwork(dir, memberId, home, base, { env, signal, active, original: recoveryScope(item) });
+  } catch (error) {
+    if (active) throw error;
+    return { state: [401, 403, 409, 410].includes(error.status) ? 'not_restored' : 'unconfirmed' };
+  }
+}
+
 // A one-use proof for a single member keeps the account key out of the
 // agent endpoint. Without an account only a previously verified owner works.
 async function restoreNetwork(dir, memberId, home, base, options = {}) {
-  const { session, adapter, thread, listener, disabled } = networkSession(dir,memberId,home,base);
-  const { batch, active, signal, env } = options;
+  const item = networkSession(dir,memberId,home,base);
+  const { session, adapter, thread, listener, disabled } = item;
+  const { batch, active, signal, env, original } = options;
+  if (original && (recoveryBlocked(item) || recoveryScope(item) !== original)) return { state: 'disabled' };
   // Deferred and one-time identities must not pick up the computer's
   // default account on a listener restart or during batch recovery.
   const selectedKey = options.selectedHumanKey;
@@ -2595,7 +2657,7 @@ async function restoreNetwork(dir, memberId, home, base, options = {}) {
       (active && (!listener?.enabled || !active()))) {
     return { state:'disabled' };
   }
-  if (!active && !batch) taskSession(dir,memberId,base,env);
+  if (!active && !batch && !original) taskSession(dir,memberId,base,env);
   const {roomId} = session;
   const identity = networkIdentity(home,base,adapter,thread);
   const subject = {memberId,roomId,publicKey:identity.publicKey};
@@ -2627,7 +2689,8 @@ async function restoreNetwork(dir, memberId, home, base, options = {}) {
     checkAccess(/^cnet_[\w-]{43}$/.test(permit),'invalid_permit');
   }
   const live = networkSession(dir,memberId,home,base);
-  if (live.disabled || (active && (!live.listener?.enabled || !active())) ||
+  if (live.disabled || (original && (recoveryBlocked(live) || recoveryScope(live) !== original)) ||
+      (active && (!live.listener?.enabled || !active())) ||
       live.thread !== thread || live.adapter !== adapter || live.session.roomId !== roomId ||
       live.session.accessKey !== session.accessKey ||
       (device ? personalDevice(home,base)?.keys.publicKey !== device.keys.publicKey :
@@ -2664,11 +2727,21 @@ async function syncNetwork(dir, memberId, env, home, base, selectedHumanKey) {
 // Only the owner-initiated local operation enumerates other sessions. A
 // running worker can prove only its own member. Never follow a symlink or
 // accept a service, session path, key or room list from a task or server.
-async function recoverNetwork(home, base, env) {
+async function recoverNetwork(home, base, env, replaceLink = false) {
   if (env.CONCORD_NETWORK_AUTO === '0') return {state:'disabled'};
   const empty = {state:'no_eligible_sessions'};
   if (!existsSync(join(home,'.concord','hosted'))) return empty;
   const root = networkLocation(home,base);
+  const lock = recoveryFile(home, base) + '.lock';
+  const nonce = randomHex(16);
+  const previous = readAccess(lock);
+  if (previous && !isRunning(lock)) unlinkSync(lock);
+  if (writeAccess(lock, { pid: process.pid, nonce }, true).nonce !== nonce) return { state: 'checking' };
+  try { return await inspectRecovery(root, home, base, env, replaceLink); }
+  finally { if (readAccess(lock)?.nonce === nonce) unlinkSync(lock); }
+}
+
+async function inspectRecovery(root, home, base, env, replaceLink) {
   const records = new Map();
   for (const name of readdirSync(root)) {
     if (!projectHash.test(name)) continue;
@@ -2683,25 +2756,76 @@ async function recoverNetwork(home, base, env) {
       }
     } catch { /* Ignore an unreadable or unsafe project directory. */ }
   }
-  const ticket = 'cnet_' + randomBytes(32).toString('base64url');
-  const batch = { ticketHash:createHash('sha256').update(ticket).digest('hex'), issuedAt:Date.now() };
-  let expiresAt, count = 0, incomplete = false;
-  for (const [memberId,dir] of records) {
+  const eligible = [];
+  for (const [memberId, dir] of records) {
     if (!dir) continue;
-    if (count >= 200 || Date.now() - batch.issuedAt > 50000) { incomplete = true; break; }
     try {
-      const proof = await restoreNetwork(dir,memberId,home,base,{env,batch});
-      if (proof.state !== 'pending') continue;
-      expiresAt = proof.expiresAt;
-      count++;
+      const item = networkSession(dir, memberId, home, base);
+      if (!recoveryBlocked(item)) eligible.push({ memberId, dir, original: recoveryScope(item) });
+    } catch { /* An incomplete or conflicting local binding cannot be repaired here. */ }
+  }
+  const file = recoveryFile(home, base);
+  const scope = accessDigest('recovery-scope', {
+    device: personalDevice(home, base)?.keys.publicKey || '', account: readAccess(humanFile(home, base))?.key || '',
+    records: eligible.map(e => e.memberId + e.original).sort().join(','),
+  });
+  let prior = readAccess(file);
+  const renew = { state: 'selection_changed', next: 'Only after an explicit request, use network-recover --replace.' };
+  if (prior && (replaceLink || prior.scope !== scope)) {
+    checkAccess(/^cnet_[\w-]{43}$/.test(prior.ticket), 'invalid_link');
+    try { await makeApi(base)('/api/session/close-review', null, { ticket: prior.ticket }, 5000); }
+    catch { return { state: 'retry_later' }; }
+    if (readAccess(file)?.ticket !== prior.ticket || !replaceLink) return renew;
+    unlinkSync(file);
+    prior = null;
+  }
+  if (!eligible.length) return { state: 'no_eligible_sessions' };
+  // Journal the capability before submitting the first candidate. Losing the
+  // response never rotates a link or adds an unreviewed sibling to its scope.
+  const start = Date.now();
+  const journal = prior || writeAccess(file, { ticket: 'cnet_' + randomBytes(32).toString('base64url'),
+    issuedAt: start, scope }, true);
+  if (journal.scope !== scope) return renew;
+  const { ticket, issuedAt } = journal;
+  const batch = { ticketHash: createHash('sha256').update(ticket).digest('hex'), issuedAt };
+  let expiresAt, count = 0, linked = 0, deferred = 0, incomplete = false, expired = false, unavailable = 0;
+  for (const { memberId, dir, original } of eligible) {
+    if (count >= 200 || Date.now() - start > 50000) { incomplete = true; break; }
+    try {
+      const item = networkSession(dir, memberId, home, base);
+      if (recoveryScope(item) !== original || readAccess(file)?.ticket !== ticket) return renew;
+      let proof = await reviewNetwork(dir, memberId, home, base, item);
+      if (proof.state === 'unlinked') {
+        proof = await restoreNetwork(dir, memberId, home, base, { env, original });
+        if (proof.state === 'unlinked' && !item.session.confirmedDevice && !item.session.confirmedAccount &&
+            !personalDevice(home, base) && !readAccess(humanFile(home, base))) {
+          if (Date.now() - issuedAt > 50000) { expired = true; continue; }
+          proof = await restoreNetwork(dir, memberId, home, base, { env, original, batch });
+        }
+      }
+      if (proof.state === 'linked') linked++;
+      else if (proof.state === 'deferred') deferred++;
+      else if (proof.state === 'pending') { expiresAt = proof.expiresAt; count++; }
+      else unavailable++;
     } catch (error) {
       if (error.status === 429) { incomplete = true; break; }
       if (!(error instanceof AccessError) && ![401,403,409,410].includes(error.status)) incomplete = true;
+      else unavailable++;
     }
   }
-  if (!count) return incomplete ? {state:'retry_later'} : empty;
-  return { state:'pending', count, incomplete, expiresAt, privateUrl:base + '/#network-batch=' + ticket,
-    instructions:'Only deliver this private, one-time link to the owner who requested it. Review the device sessions before confirming. Never post it in a room, task or log. No membership or task permission is granted.' };
+  if (readAccess(file)?.ticket !== ticket) return renew;
+  const summary = { linked, deferred, unavailable, incomplete };
+  if (!count) {
+    if (incomplete) return { state: 'retry_later', ...summary };
+    if (expired) return { ...renew, state: 'expired', ...summary };
+    unlinkSync(file);
+    return { state: linked ? 'linked' : deferred ? 'deferred' : unavailable ? 'not_restored' : 'no_eligible_sessions', ...summary };
+  }
+  writeAccess(file, { ...journal, shown: true });
+  return { state: 'pending', count, ...summary, expiresAt, reused: !!journal.shown,
+    privateUrl: base + '/#network-batch=' + ticket,
+    instructions: journal.shown ? 'The same private review is pending. Do not repeat the prompt.' :
+      'Only give this one-time link to the requesting owner in private. They can exclude or cancel. No room or task permissions change.' };
 }
 
 const humanQuestion = {
@@ -3968,7 +4092,9 @@ async function inspectProjectRoom(tool, env, home, base, checkout, cloudRepo) {
   }
   const guide = localGuidance(tool, env, home, base);
   if (guide.state === 'bound') {
-    return { state: 'bound', listenerEnabled: guide.listenerEnabled, taskMode: guide.taskMode };
+    const network = guide.listenerEnabled && env.CONCORD_LISTEN !== '0'
+      ? await recheckOwner(dir, guide.session, env, home, base, AbortSignal.timeout(5000)) : undefined;
+    return { state: 'bound', listenerEnabled: guide.listenerEnabled, taskMode: guide.taskMode, ...(network && { network }) };
   }
   if (guide.state === 'other_session') {
     networkLocation(home, base, dir);
@@ -4105,8 +4231,8 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
     return deviceCommand(action, id, rest, env, home, base);
   }
   if (action === 'network-recover') {
-    if (id !== undefined || rest.length) throw new Error('Use network-recover on this device without arguments.');
-    return recoverNetwork(home,base,env);
+    if ((id !== undefined && id !== '--replace') || rest.length) throw new Error('Use network-recover on this device without arguments.');
+    return recoverNetwork(home,base,env,id === '--replace');
   }
   const delivery = action === 'inbox' || action === 'reply';
   if (['task-check','task-begin','task-resolve'].includes(action)) {
@@ -4273,11 +4399,9 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
         const saved = read(sessionFile);
         const board = await api('/api/board', saved.accessKey);
         if (board.room.id !== destination || board.currentMember?.id !== prior) throw new Error('Session mismatch.');
-        // An explicit reconnect from this same private conversation may
-        // update its preference. Background upgrades never change it.
-        if ((saved.networkAuto === false) !== (env.CONCORD_NETWORK_AUTO === '0')) {
-          if (env.CONCORD_NETWORK_AUTO === '0') saved.networkAuto = false;
-          else delete saved.networkAuto;
+        // Absence of a flag on a later reconnect does not undo a saved opt-out.
+        if (saved.networkAuto !== false && env.CONCORD_NETWORK_AUTO === '0') {
+          saved.networkAuto = false;
           replace(sessionFile,saved);
         }
         const status = listenerStatus(dir, prior);
@@ -4285,11 +4409,13 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
         if (!choice.applying && (choice.pending || (choice.enabled && env.CONCORD_TASKS === '0'))) {
           await setTasks(dir,prior,base,false,env);
         }
-        const listener = bind && (status.enabled || saved.pendingBinding) ? await startListener(dir, prior, base, env,
+        const listener = bind && status.state !== 'paused' && status.reason !== 'opted-out' &&
+          (status.enabled || saved.pendingBinding) ? await startListener(dir, prior, base, env,
           { ...conversation, cursor: saved.joinedSeq ?? board.latestSeq, handle: board.currentMember.handle }) : status;
         return { connected: true, chatInstructions, actions: feedbackActions(prior), roomId: destination, fileCenter: fileCenter(board.room), handle: board.currentMember.handle, session: prior,
           ...offerIntake(dir,prior,env),
-          ...(saved.ownerChoice ? { identity: saved.ownerChoice } : await syncNetwork(dir, prior, env, home, base)),
+          ...(saved.ownerChoice ? { identity: saved.ownerChoice } :
+            { network: await recheckOwner(dir, prior, env, home, base, AbortSignal.timeout(5000)) }),
           sessionFile, projectFile,
           isDefault: maybeRead(projectFile)?.roomId === destination, ...webEntry(base), board, listener };
       }
@@ -4456,9 +4582,16 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
       try {
         await api('/api/agent/capabilities', accessKey, {action:'withdraw_work'}, 4000);
         unlinkSync(join(dir, id + '.offered.json'));
-      } catch { return { ...state, withdrawal: 'pending_expiry' }; }
+      } catch { state.withdrawal = 'pending_expiry'; }
     }
-    return state;
+    const result = state;
+    try {
+      const prior = readAccess(recoveryFile(home, base));
+      if (prior?.ticket && /^cnet_[\w-]{43}$/.test(prior.ticket)) {
+        await api('/api/session/close-review', null, { ticket: prior.ticket }, 5000);
+      }
+    } catch { return { ...result, previousReview: 'unconfirmed' }; }
+    return result;
   }
   if (action === 'listen') {
     const board = await api('/api/board', accessKey);

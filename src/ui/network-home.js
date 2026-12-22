@@ -2413,6 +2413,21 @@ function createNetworkHome() {
       case 'approve':
         return checkLink(true);
       case 'dismiss':
+        if (link?.batch && link.ticket && !link.busy) {
+          const pending = link;
+          pending.busy = true;
+          el('confirm').textContent = t('Cancelling…', '正在取消…');
+          void humanRequest('human/network/batch-cancel', 'POST', { ticket: pending.ticket }).then(() => {
+            if (link !== pending) return;
+            link = null;
+            showLink();
+          }).catch(() => {
+            if (link !== pending) return;
+            link = { message: t('Cancellation unconfirmed. Check on the original device.', '尚未确认取消，请从原设备复查。') };
+            showLink();
+          });
+          return;
+        }
         if (link?.device && link.ticket) void deviceApi({ action: 'cancel', ticket: link.ticket }).catch(() => {});
         link = null;
         return showLink();

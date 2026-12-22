@@ -481,7 +481,10 @@ test('automatic linking is optional, origin-bound, and never replaces an explici
   assert.equal((await api(key, 'human/network/preview', { ticket: first })).status, 410);
   const again = await command(r, thread);
   assert.equal(again.session, a.session);
-  assert.equal(again.network.state, 'linked');
+  assert.equal(again.network.state, 'disabled');
+  assert.equal((await snapshot()).agents.length, 0);
+  const ticket = new URL(newer.privateUrl).hash.split('=')[1];
+  assert.equal((await api(key, 'human/network/link', { ticket, roomId: r.id, memberId: a.session })).status, 200);
   assert(!JSON.stringify(again.network).includes('cnet_'));
   assert(!(await command(r, thread, ['network-link', a.session])).privateUrl);
   assert.equal((await snapshot()).agents.length, 1);

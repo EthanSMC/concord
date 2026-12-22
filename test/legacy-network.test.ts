@@ -88,7 +88,8 @@ async function fixture(t: TestContext) {
     };
     return { m, config, file, lock, binding, dir, runListener };
   };
-  const batch = async (home = mini, env = {}) => run(['network-recover'], env, home, url);
+  const batch = async (home = mini, env = {}, renew = false) =>
+    run(['network-recover', ...(renew ? ['--replace'] : [])], env, home, url);
   const ticket = (response: any) => {
     const link = new URL(response.privateUrl);
     assert.equal(link.origin, url);
@@ -180,6 +181,8 @@ test('a remote machine without proof stays unlinked. One private batch can selec
   } finally {
     await stop();
   }
+  // Stop the test worker without withdrawing the owner's original consent.
+  save(one.config, one.binding);
   const original = [one, two, three].map(x => read(x.config));
   const result = await batch();
   assert.equal(result.state, 'pending');
@@ -230,16 +233,15 @@ test('a remote machine without proof stays unlinked. One private batch can selec
   } finally {
     await again();
   }
+  save(two.config, two.binding);
   const retry = await batch();
-  assert.equal(retry.count, 1);
-  const confirm = await post(humanKey, apply, {
-    ticket: ticket(retry),
-    members: [{ memberId: two.m.id, roomId: b.id }],
-  });
-  assert.equal(confirm.status, 200);
+  assert.equal(retry.state, 'linked');
+  assert.equal(retry.linked, 2);
+  assert.equal(retry.deferred, 1);
+  assert.equal(retry.privateUrl, undefined);
+  assert.equal((await batch(mini, {}, true)).deferred, 1);
   assert.equal(snapshot().agents.length, 2);
-  assert.equal(entries().length, 3);
-  assert.equal((await batch()).state, 'no_eligible_sessions');
+  assert.equal(entries().length, 2);
 });
 
 test('room owner and teammate names do not confer ownership, even with a saved room admin key', async t => {
@@ -271,6 +273,7 @@ test('room owner and teammate names do not confer ownership, even with a saved r
   } finally {
     await stop();
   }
+  save(good.config, good.binding);
   assert.equal((await batch(mini, { CONCORD_NETWORK_AUTO: '0' })).state, 'disabled');
   const result = await batch();
   assert.equal(result.count, 1);
@@ -297,8 +300,11 @@ test('a renewed batch invalidates the first, role or membership loss hides affec
   const four = old(mini, wide);
   const route = 'human/network/batch-preview',
     commit = 'human/network/batch-link';
-  const first = ticket(await batch()),
-    second = ticket(await batch());
+  const first = ticket(await batch());
+  const retried = await batch();
+  assert.equal(ticket(retried), first);
+  assert.equal(retried.reused, true);
+  const second = ticket(await batch(mini, {}, true));
   assert.notEqual(first, second);
   assert.equal((await post(humanKey, route, { ticket: first })).status, 410);
   const otherView = await (await post(other.key, route, { ticket: second })).json();
@@ -753,4 +759,91 @@ test('room-wide browser review covers the roster, future members and signed devi
   } finally {
     await stop();
   }
+});
+
+test('a lost successful link is read back using the original member and never resubmitted', async t => {
+  const { mbp, a, old, batch, entries, store } = await fixture(t);
+  const previous = old(mbp, a);
+  const info = read(previous.file);
+  const choices = store.intake.status(previous.m);
+  const seq = store.getLatestEventSeq(a.id);
+  const fetcher = globalThis.fetch;
+  const requests: string[] = [];
+  let suppress = true;
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    const path = new URL(url).pathname;
+    requests.push(path);
+    const result = await fetcher(url, init);
+    if (suppress && path.endsWith('network-resume')) {
+      suppress = false;
+      assert.equal(result.status, 200);
+      await result.text();
+      throw Error('response lost');
+    }
+    return result;
+  });
+  assert.equal((await batch(mbp)).state, 'retry_later');
+  assert.equal(entries().length, 1);
+  requests.length = 0;
+  const restored = await batch(mbp);
+  assert.equal(restored.state, 'linked');
+  assert.equal(restored.linked, 1);
+  assert.deepEqual(requests, ['/api/agent/network-review']);
+  assert.equal(store.getLatestEventSeq(a.id), seq);
+  assert.deepEqual(read(previous.file), info);
+  assert.deepEqual(store.intake.status(previous.m), choices);
+  assert.deepEqual(read(previous.config), previous.binding);
+});
+
+test('losing the batch response reuses the original review, and cancellation survives new requests', async t => {
+  const { mini, a, b, old, batch, ticket, post, humanKey, entries } = await fixture(t);
+  old(mini, a);
+  const paused = old(mini, b);
+  save(paused.config, { ...paused.binding, enabled: false });
+  const requests: string[] = [];
+  const fetcher = globalThis.fetch;
+  let first = true;
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    const path = new URL(url).pathname;
+    requests.push(path);
+    const result = await fetcher(url, init);
+    if (first && path.endsWith('network-recovery')) {
+      first = false;
+      await result.text();
+      throw Error('lost');
+    }
+    return result;
+  });
+  assert.equal((await batch()).state, 'retry_later');
+  requests.length = 0;
+  const pending = await batch();
+  assert.equal(pending.count, 1);
+  assert.deepEqual(requests, ['/api/agent/network-review']);
+  const body = { ticket: ticket(pending) };
+  assert.equal((await post(humanKey, 'human/network/batch-cancel', body)).status, 200);
+  assert.equal((await post(humanKey, 'human/network/batch-preview', body)).status, 410);
+  assert.equal((await batch()).state, 'deferred');
+  assert.equal((await batch(mini, {}, true)).state, 'deferred');
+  assert.equal(read(paused.config).enabled, false);
+  assert.deepEqual(entries(), []);
+});
+
+test('an old link cannot be re-used for a changed binding or a newly paused member', async t => {
+  const { mini, a, b, old, batch, ticket, post, humanKey, entries } = await fixture(t);
+  const first = old(mini, a), second = old(mini, b);
+  const original = ticket(await batch());
+  save(first.config, { ...first.binding, enabled: false });
+  const changed = await batch();
+  assert.equal(changed.state, 'selection_changed');
+  assert.equal(changed.privateUrl, undefined);
+  const path = 'human/network/batch-preview';
+  assert.equal((await post(humanKey, path, { ticket: original })).status, 410);
+  const next = await batch(mini, {}, true);
+  assert.equal(next.count, 1);
+  const preview = await (await post(humanKey, path, { ticket: ticket(next) })).json();
+  assert.deepEqual(preview.members.map((m: Member) => m.memberId), [second.m.id]);
+  save(second.config, { ...second.binding, threadId: conversation() });
+  assert.equal((await batch()).state, 'selection_changed');
+  assert.equal((await post(humanKey, path, { ticket: ticket(next) })).status, 410);
+  assert.deepEqual(entries(), []);
 });
