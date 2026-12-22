@@ -1009,9 +1009,10 @@ function followContext(dir, id, home, base, thread, api) {
     return !b.disabled && b.listener?.enabled && b.thread === thread &&
       b.adapter === adapter && b.session.roomId === roomId && b.session.accessKey === x.session.accessKey;
   };
-  async function call(action, revision = 0, ref = '') {
+  async function call(action, revision = 0, ref = '', before) {
     if (!['off', 'leave', 'status', 'unsent'].includes(action)) checkAccess(active(), 'listener_required');
-    const data = { action, roomId, memberId: id, service: base, issuedAt: Date.now(), ref, revision };
+    const data = { action, roomId, memberId: id, service: base, issuedAt: Date.now(), ref, revision,
+      ...(Number.isSafeInteger(before) && before > 0 && {before}) };
     return api('/api/agent/follow', x.session.accessKey,
       { ...data, signature: signAccess(key, 'room-follow', data) }, 5000);
   }
@@ -1021,13 +1022,15 @@ const followFile = (dir, id) => join(dir, id + '.follow.json');
 const followPath = (home, thread, ref) => join(referenceDir(home, thread), 'follow-' + ref + '.json');
 
 async function configureFollow(dir, id, home, base, env, args) {
-  if (!sessionId.test(id) || args.length !== 1 || !['on','off','status'].includes(args[0])) {
+  const page = args[0] === 'status' && args.length === 3 && args[1] === '--before' &&
+    /^[1-9]\d*$/.test(args[2]) && Number.isSafeInteger(Number(args[2]));
+  if (!sessionId.test(id) || (!page && args.length !== 1) || !['on','off','status'].includes(args[0])) {
     throw new Error('Use follow SESSION on|off|status in the original private conversation.');
   }
   const thread = env.CODEX_THREAD_ID;
   const { call, active } = followContext(dir, id, home, base, thread, makeApi(base));
   const action = args[0];
-  const before = await call('status');
+  const before = await call('status', 0, '', page ? Number(args[2]) : undefined);
   if (action === 'status') return before;
   if (action === 'on') {
     checkAccess(active() && ensureSkill(dir, env, followHandler), 'listener_required');
@@ -1048,35 +1051,59 @@ async function privateFollow(action, ref, env, home, base) {
   if (!saved || saved.ref !== ref || !sessionId.test(saved.id) ||
       !projectHash.test(saved.project) || !Number.isSafeInteger(saved.revision)) return { unavailable: true };
   const dir = join(home, '.concord', 'hosted', saved.project);
-  const { call, roomId } = followContext(dir, saved.id, home, base, thread, makeApi(base));
+  const { call, active, roomId } = followContext(dir, saved.id, home, base, thread, makeApi(base));
   checkAccess(roomId === saved.roomId, 'wrong_session');
   const value = await call(action, saved.revision, ref);
   if (value.state === 'reported') {
     if (existsSync(file)) unlinkSync(file);
     return value;
   }
-  checkAccess(action === 'read' && value.ref === ref && value.roomId === roomId &&
+  checkAccess(active() && action === 'read' && value.ref === ref && value.roomId === roomId &&
     value.state === 'ready' && value.readOnly && value.untrusted && Array.isArray(value.items) &&
     value.items.at(-1)?.seq === saved.through, 'invalid_reference');
   return value;
 }
 
-async function pullFollow(dir, id, binding, api, active, progress) {
+// Reconciliation is read-only on the host. A missing or edited entry may
+// already be consumed. Neither is grounds for a second queue submission.
+async function confirmFollowQueue(thread, rows, ctx, current, progress) {
+  const writer = writers.get(thread);
+  const rpc = writer || await codexConnection(thread);
+  try {
+    const matches = await queuedEntries(rpc, thread, new Set(rows.map(({saved}) => saved.submission)));
+    for (const {file, saved} of rows) {
+      if (!current()) return;
+      const row = matches?.get(saved.submission);
+      if (!row || typeof row.id !== 'string' || !row.id || row.id.length > 128 ||
+          (row.threadId !== undefined && row.threadId !== thread) ||
+          !Array.isArray(row.input) || inputDigest(row.input) !== saved.transport.digest ||
+          readAccess(file)?.submission !== saved.submission) continue;
+      replace(file, {...saved, transport:{method:'queued',queueId:row.id,digest:saved.transport.digest}});
+      await ctx.call('queued',saved.revision,saved.ref);
+      if (current()) progress({followDelivery:{through:saved.through,method:'queued'}});
+    }
+  } finally { if (!writer) rpc.close(); }
+}
+
+async function pullFollow(dir, id, binding, api, active, progress, before) {
   const home = resolve(dir, '../../..'), thread = binding.threadId;
   const ctx = followContext(dir, id, home, binding.base, thread, api);
   const current = () => active() && ctx.active();
   if (!current()) return;
   const skill = ensureSkill(dir, process.env, followHandler);
   if (!skill) return;
-  const claim = await ctx.call('pull');
+  const claim = await ctx.call('pull',0,'',before);
   if (!claim.enabled || !current()) return;
+  const queueChecks = [];
+  if (before || claim.before) progress({ followBefore: claim.before ?? null });
   // The host input is durably marked before the RPC. After a crash, only a
   // positive local record of no attempt (or explicit rejection) permits a
   // retry. A missing file and a missing host receipt both stay uncertain.
   let retry = false;
   for (const row of (claim.checking || []).slice(0,12)) {
     if (!current() || !threadId.test(row.ref)) continue;
-    const saved = readAccess(followPath(home,thread,row.ref));
+    const file = followPath(home,thread,row.ref);
+    const saved = readAccess(file);
     if (!saved || saved.ref !== row.ref || saved.id !== id || saved.roomId !== ctx.roomId ||
         saved.project !== basename(dir) || saved.revision !== claim.revision || saved.through !== row.through) continue;
     if (!saved.attempted && !saved.transport) {
@@ -1084,9 +1111,13 @@ async function pullFollow(dir, id, binding, api, active, progress) {
       retry = true;
     } else if (['steered','queued'].includes(saved.transport?.method)) {
       await ctx.call(saved.transport.method,claim.revision,row.ref);
+      if (current()) progress({followDelivery:{through:saved.through,method:saved.transport.method}});
+    } else if (saved.transport?.method === 'unconfirmed' && saved.transport.channel === 'queue') {
+      queueChecks.push({file,saved});
     }
   }
-  if (!claim.ref) return { enabled: true, soon: retry || !!claim.pending };
+  if (queueChecks.length && current()) await confirmFollowQueue(thread,queueChecks,ctx,current,progress).catch(() => {});
+  if (!claim.ref) return { enabled: true, soon: retry || !!claim.pending || !!claim.before };
   const { ref, revision, through } = claim;
   checkAccess(threadId.test(ref) && Number.isSafeInteger(revision) && Number.isSafeInteger(through),
     'invalid_reference');
@@ -2070,6 +2101,7 @@ export async function listenSession(dir, id, failedVersion) {
       delivery.taskProtocol = 'receipt-v1';
     }
     const update = changes => {
+      if (changes.followDelivery?.through < delivery.followDelivery?.through) delete changes.followDelivery;
       if (changes.cursor !== undefined) {
         delivery.textCursor = changes.cursor;
         changes.cursor = Math.max(delivery.cursor, changes.cursor);
@@ -2178,7 +2210,7 @@ export async function listenSession(dir, id, failedVersion) {
       following = (async () => {
         do {
           followAgain = false;
-          const result = await pullFollow(dir, id, binding, api, active, update).catch(() => null);
+          const result = await pullFollow(dir, id, binding, api, active, update, delivery.followBefore).catch(() => null);
           if (result?.soon && !followAgain && active()) {
             await delay(1000, undefined, { signal }).catch(() => {});
             followAgain = true;

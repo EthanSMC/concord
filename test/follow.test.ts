@@ -42,8 +42,8 @@ function fixture(t: TestContext) {
       ticketHash:createHash('sha256').update(ticket).digest('hex')});
     store.network.offer(member,service,packet);
     store.network.redeem(owner,{ticket,roomId:room.id,memberId:member.id},true);
-    const signed = (action:string, revision=0, ref='', name=service) => proof('room-follow',{
-      ...subject,service:name,issuedAt:Date.now(),action,revision,ref});
+    const signed = (action:string, revision=0, ref='', name=service, before?:number) => proof('room-follow',{
+      ...subject,service:name,issuedAt:Date.now(),action,revision,ref,...(before && {before})});
     const call = (action:string, revision=0, ref=''):any => store.follow.handle(member,service,signed(action,revision,ref));
     return { member, signed, call, pull:()=>call('pull'), step:(action:string, c:any)=>call(action,c.revision,c.ref) };
   };
@@ -237,4 +237,21 @@ test('losing human room access invalidates old batches and requires a fresh opt-
   const next=client.pull();
   client.step('begin',next);
   assert.deepEqual(client.step('read',next).items.map((i:any)=>i.body),['since new consent']);
+});
+
+test('an older uncertain delivery stays addressable beyond a page of receipts without retrying',t=>{
+  const {store,a,post,service}=fixture(t);
+  a.call('on');a.pull();
+  const refs=[];
+  for(let n=0;n<15;n++){
+    post('burst '+n);
+    const c=a.pull();a.step('begin',c);refs.push(c.ref);
+  }
+  const page=a.call('status');
+  assert.equal(page.checking.length,12);
+  assert.equal(page.batches.checking,15);
+  const next:any=store.follow.handle(a.member,service,a.signed('status',0,'',service,page.before));
+  assert.equal(next.checking.length,3);
+  assert.equal(next.checking.at(-1).ref,refs[0]);
+  assert(!a.pull().ref);
 });

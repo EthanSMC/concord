@@ -13,6 +13,7 @@ const packet = z.strictObject({
   issuedAt: z.number().int().positive().safe(),
   ref: z.union([z.literal(''), z.string().uuid()]),
   revision: z.number().int().nonnegative().safe(),
+  before: z.number().int().positive().safe().optional(),
   signature: z.string().regex(/^[a-zA-Z0-9_-]{86}$/),
 });
 
@@ -112,13 +113,16 @@ export class RoomFollow {
         }
       }
       const status = { enabled: !!setting.opener, revision: setting.revision };
-      const checking = () => this.db.prepare("SELECT id AS ref, end AS through FROM follow_batches " +
-        "WHERE person=? AND room=? AND reporter=? AND state='checking' ORDER BY end DESC LIMIT 12")
-        .all(person, room, id);
+      const checking = () => {
+        const rows = this.db.prepare("SELECT id AS ref, end AS through FROM follow_batches " +
+          "WHERE person=? AND room=? AND reporter=? AND state='checking' AND end<? ORDER BY end DESC LIMIT 13")
+          .all(person, room, id, fields.before ?? Number.MAX_SAFE_INTEGER);
+        return {checking: rows.slice(0,12), ...(rows.length > 12 && {before:rows[11].through})};
+      };
       if (action === 'on' || action === 'off' || action === 'status') {
         const rows = this.db.prepare(`SELECT state,count(*) AS n FROM follow_batches
           WHERE person=? AND room=? GROUP BY state`).all(person, room);
-        return { ...status, cursor: setting.cursor, checking: checking(), batches: Object.fromEntries(rows.map(r => [r.state,r.n])) };
+        return { ...status, cursor: setting.cursor, ...checking(), batches: Object.fromEntries(rows.map(r => [r.state,r.n])) };
       }
       requireAccess(current.status !== 'offline');
       if (action === 'pull') {
@@ -128,7 +132,7 @@ export class RoomFollow {
         for (const [k,v] of this.live) if (v.expires <= now) this.live.delete(k);
         this.live.set(id, { person, room, expires: now + 75_000 });
         if (!setting.opener) return status;
-        return { ...status, checking: checking(), ...this.reserve(m, person, setting, now) };
+        return { ...status, ...checking(), ...this.reserve(m, person, setting, now) };
       }
       requireAccess(ref && setting.opener && revision === setting.revision, 'not_available', 409);
       const batch = this.db.prepare('SELECT * FROM follow_batches WHERE id=? AND person=? AND room=? AND reporter=?')

@@ -329,6 +329,7 @@ function fakeCodex(home: string) {
     "     fs.appendFileSync(log+'.steers', JSON.stringify({...q.params,detached:true})+'\\n');",
     "     done({turnId:q.params.expectedTurnId});",
     "   } else if (q.method === 'thread/queue/list') {",
+    "     if (fs.existsSync(log+'.list-offline')) return console.log(JSON.stringify({id:q.id,error:{message:'offline'}}));",
     "     const removed = records(log+'.deletes').map(row=>row.queuedSubmissionId);",
     "     const data = records(log).filter(row=>row.threadId===q.params.threadId && !removed.includes(row.id));",
     "     if (fs.existsSync(log+'.edited') && data[0]) data[0].input[0].text='My edit';",
@@ -1424,4 +1425,38 @@ test('a later-linked human can follow, and explicit host rejection retries only 
   assert.equal((await call('follow-read',ref)).items[0].body,'an important update');
   assert.equal((await call('follow-reported',ref)).state,'reported');
   assert.equal((await call('follow',me.id,'status')).checking.length,0);
+});
+
+test('when both queue acknowledgement and lookup fail, reconnect only checks the same unedited submission',fakeCli,async t=>{
+  const {home,url,store}=await setup(t);
+  const {cli,flag,deliveries,attempts}=fakeCodex(home);
+  const env={ CODEX_THREAD_ID:randomUUID(), CODEX_APP_RUNTIME_CLI_PATH:cli, PATH:process.env.PATH };
+  await run(['human','new'],{},home,url);
+  const member=await run(['connect','codex','--private'],env,home,url);
+  const dir=dirname(member.sessionFile),id=member.session;
+  const call=(...args:string[])=>run(args,env,home,url);
+  const pause=async()=>{await call('pause',id);await until(()=>!existsSync(join(dir,id+'.pid')),'stopped');};
+  const receipt=()=>JSON.parse(readFileSync(join(dir,id+'.cursor.json'),'utf8')).followDelivery;
+  try {
+    await call('follow',id,'on');
+    await until(()=>store.follow.wakes(store.getMemberById(id)!),'active');
+    flag('lost');flag('list-offline');
+    store.postMessage(member.roomId,{fromHandle:'other',fromTool:'human',body:'new build'});
+    await until(()=>receipt()?.method==='unconfirmed','ambiguous delivery');
+    assert.equal((await call('follow',id,'status')).batches.checking,1);
+    await pause();
+    rmSync(join(home,'deliveries.list-offline'));
+    flag('edited');
+    await call('listen',id);
+    await until(()=>store.follow.wakes(store.getMemberById(id)!),'rechecking edited entry');
+    await delay(300);
+    assert.equal((await call('follow',id,'status')).batches.checking,1);
+    await pause();
+    rmSync(join(home,'deliveries.edited'));
+    await call('listen',id);
+    await until(()=>receipt()?.method==='queued','confirmed after reconnect');
+    assert.equal((await call('follow',id,'status')).batches.queued,1);
+    assert.equal(attempts().length,1);
+    assert.equal(deliveries().length,1);
+  } finally {await pause();}
 });
