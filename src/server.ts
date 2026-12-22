@@ -840,6 +840,12 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           return;
         }
 
+        if (store.hosted && req.method === 'POST' && pathname === '/api/agent/follow') {
+          if (!writer || !extractBearer(req) || req.headers.cookie || req.headers.origin) {
+            return sendJson(res, 403, { error: 'bound_agent_required' });
+          }
+          return sendJson(res, 200, store.follow.handle(writer, expectedOrigin, await readJsonBody(req, 2048)));
+        }
         if(req.method==='GET' && pathname==='/api/agent/observe'){
           if(!writer || !extractBearer(req))return sendJson(res,403,{error:'full_agent_required'});
           const value=(name:string)=>{
@@ -1090,6 +1096,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             includeTextAssignments: reqUrl.searchParams.get('include_text_assignments') === 'true',
             includeOwnResponses: reqUrl.searchParams.get('include_own_responses') === 'true',
             includeDialogReplies: reqUrl.searchParams.get('include_dialog_replies')==='true',
+            wakeFollow: store.hosted && reqUrl.searchParams.get('wake_follow') === 'true',
             signal: controller.signal,
           });
           if (!res.destroyed) sendJson(res, 200, mentionsOnly ? { ...resWait, mentionsOnly, version: currentRelease.id,

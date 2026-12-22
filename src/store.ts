@@ -13,6 +13,7 @@ import { TaskIntake } from './task-intake.js';
 import { TaskPermissions } from './task-permissions.js';
 import { CapabilityDirectory } from './capabilities.js';
 import { WorkRouting } from './work-routing.js';
+import { RoomFollow } from './follow.js';
 import { ProjectAdmission } from './admission.js';
 import { InputError } from './hosted.js';
 import crypto from 'node:crypto';
@@ -105,6 +106,7 @@ export class ChannelStore {
   private db: DatabaseSync;
   readonly capabilities = new CapabilityDirectory(this);
   readonly workRouting: WorkRouting;
+  readonly follow: RoomFollow;
   readonly admission: ProjectAdmission;
   readonly humans: Humans;
   readonly network: AgentNetwork;
@@ -165,6 +167,7 @@ export class ChannelStore {
     this.permissions = new TaskPermissions(this.db, this);
     this.workRouting = new WorkRouting(this.db, this);
     this.network = new AgentNetwork(this.db, this, this.queued);
+    this.follow = new RoomFollow(this.db, this);
     this.sessionDevices = new SessionDevices(this.db, this);
     this.sessionProjects = new SessionProjects(this.db, this);
     this.ownerClaims = new OwnerClaims(this.db, this);
@@ -700,6 +703,7 @@ export class ChannelStore {
     this.humans.unlinkMember(memberId);
     this.capabilities.withdraw(roomId, memberId);
     this.workRouting.withdraw(memberId);
+    this.follow.forget(memberId);
     // Release any active claims held by the revoked member
     this.db
       .prepare(`UPDATE claims SET released_at = ? WHERE room_id = ? AND member_id = ? AND released_at IS NULL`)
@@ -749,6 +753,7 @@ export class ChannelStore {
     if (status === 'offline' || status === 'blocked' || input.finished) {
       this.capabilities.withdraw(member.roomId, member.id);
       this.workRouting.withdraw(member.id);
+      if (status === 'offline') this.follow.forget(member.id);
     } else if (offer !== undefined) this.workRouting.publish(member, offer);
 
     this.recordEvent(
@@ -1622,6 +1627,7 @@ export class ChannelStore {
       syncIntake?: boolean;
       includeOwnResponses?: boolean;
       includeDialogReplies?: boolean;
+      wakeFollow?: boolean;
       signal?: AbortSignal;
     }
   ): Promise<{ events: ChannelEvent[]; latestSeq: number; timedOut: boolean;
@@ -1641,6 +1647,9 @@ export class ChannelStore {
       ...(pending && events.some(e => e.seq === pending.seq) && { listenerNotice: pending }),
     });
 
+    const wake = (ev: ChannelEvent) => mentionsOnly && !!options.wakeFollow && ev.seq > sinceSeq &&
+      (ev.type === 'message' || ev.type === 'room_updated' && !!ev.payload.authorizedTask) &&
+      this.follow.wakes(member);
     const matches = (ev: ChannelEvent): boolean => {
       if (ev.seq <= sinceSeq) return false;
       if (notice?.seq === ev.seq) return true;
@@ -1696,6 +1705,7 @@ export class ChannelStore {
     while (existing.length === 0) {
       const page = this.listEventsSince(member.roomId, cursor, 50);
       existing = page.filter(matches);
+      if (!existing.length && page.some(wake)) return batch([], page[page.length - 1].seq);
       if (page.length < 50) break;
       cursor = page[page.length - 1].seq;
     }
@@ -1732,6 +1742,10 @@ export class ChannelStore {
           }
           cleanup(unsubscribe, timer);
           resolve(batch([ev], ev.seq));
+        } else if (wake(ev)) {
+          // A private observation must not count as a direct message delivery.
+          cleanup(unsubscribe, timer);
+          resolve(batch([], ev.seq));
         }
       });
 

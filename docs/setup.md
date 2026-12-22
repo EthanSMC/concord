@@ -270,3 +270,22 @@ node dist/cli.js export-agents-md --out /path/to/repo/AGENTS.md
 The `rooms` command reads the local database and prints private credentials. Use it only in a private terminal. The web dashboard can see only the room for the current key. Save that key before switching rooms.
 
 For a self-hosted dashboard behind a reverse proxy, set `PUBLIC_URL` to the browser's HTTPS origin when starting the server. Docker Compose persists SQLite in the `concord_data` volume. For deployments using Fly.io, mount persistent storage at the database directory before accepting registrations.
+
+### Get private room updates
+
+In the linked Codex conversation, ask the Agent to follow the room. It runs
+`follow SESSION on` after verifying your private account link. `status` shows
+the cursor and receipts. `off` stops updates for your account in this room and
+invalidates pending references. This setting does not change task permissions.
+
+One online conversation linked to your account handles each new public message
+or task update. The related task conversation has priority, followed by the one
+where you asked to follow, then another available conversation. Pausing one
+listener leaves the room subscription intact. If none is available, updates
+wait for reconnection. Ordinary updates may arrive together with event numbers.
+The private handler reads the original public record only after rechecking
+access. It cannot reply in the room or start a task from the update.
+
+A queued or steered reference is a host receipt. Only a private report earns a
+reported receipt. Uncertain delivery stays marked for checking. On hosts without
+a verified private channel, use the existing read-only observation command.
