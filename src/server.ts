@@ -4,10 +4,10 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { hostedLimiter, InputError } from './hosted.js';
+import { hostedLimiter, InputError, proposalSource } from './hosted.js';
 import { inviteGuide, inviteHtml, inviteText } from './invite.js';
 import { publicRepoUrl } from './repository.js';
-import { submitTask, assignedTask, taskReceipt, updateTask } from './assignments.js';
+import { dispatchStatus, submitTask, assignedTask, taskReceipt, updateTask } from './assignments.js';
 import { currentRelease } from './release.js';
 import { feedbackPolicy, type IssuePublisher } from './proposals.js';
 import { createConcordMcpServer, type McpAuthContext } from './mcp.js';
@@ -225,6 +225,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
   const allowRequest = hostedLimiter();
   const allowSignup = hostedLimiter();
   const allowCloudAdmission = hostedLimiter();
+  const allowPublicProposal = hostedLimiter();
   const activeSseResponses = new Set<ServerResponse>();
   const activeIntervals = new Set<NodeJS.Timeout>();
 
@@ -362,6 +363,35 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
       if (req.method === 'GET' && pathname === '/health') {
         sendJson(res, 200, { ok: true, service: 'concord', version: currentRelease.id });
         return;
+      }
+
+      if (req.method === 'POST' && (pathname === '/api/public/proposals/proof' || pathname === '/api/public/proposals')) {
+        if (req.headers.authorization !== undefined || req.headers.cookie !== undefined ||
+            req.headers.origin !== undefined || reqUrl.search || req.headers['content-type']?.split(';')[0].trim() !== 'application/json') {
+          return sendJson(res, 403, { error: 'Use the standalone proposal client without credentials.' });
+        }
+        const proofRequest = pathname.endsWith('/proof');
+        const source = proposalSource(req, store.hosted && secure);
+        const limited = (retryAfterSeconds: number) => {
+          res.setHeader('Retry-After', String(retryAfterSeconds));
+          return sendJson(res, 429, { state: 'rate_limited', retryAfterSeconds });
+        };
+        if (!allowPublicProposal(req, proofRequest, source)) return limited(60);
+        const input = await readJsonBody(req, proofRequest ? 256 : 12 * 1024);
+        const result = proofRequest ? store.proposalProof(source, input)
+          : await store.submitPublicProposal(source, input, options.issuePublisher);
+        if ('retryAfterSeconds' in result && result.retryAfterSeconds) return limited(result.retryAfterSeconds);
+        return sendJson(res, 'reused' in result && !result.reused ? 201 : 200, result);
+      }
+
+      if (store.hosted && req.method === 'POST' && pathname === '/api/session/close-review') {
+        return sendJson(res, 200, store.network.closeReview(await readJsonBody(req, 256)));
+      }
+      if (store.hosted && req.method === 'POST' && ['/api/session/device', '/api/session/project'].includes(pathname)) {
+        if (req.headers.authorization || req.headers.cookie) return sendJson(res, 403, { error: 'proof_required' });
+        const data = await readJsonBody(req, 2048);
+        const handler = pathname.endsWith('/device') ? store.sessionDevices : store.sessionProjects;
+        return sendJson(res, 200, handler.prove(data, expectedOrigin));
       }
 
       // Do not accept a dashboard cookie, URL key or join token here. New
@@ -558,6 +588,13 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         if (req.method === 'GET' && pathname === '/api/human/rooms') {
           return sendJson(res, 200, { id, rooms: people.rooms(id, true) });
         }
+        if (post && ['/api/human/network/device', '/api/human/network/project'].includes(pathname)) {
+          if (!session || origin !== expectedOrigin || req.headers['content-type']?.split(';')[0].trim() !== 'application/json') {
+            return sendJson(res, 403, { error: 'human_session_required' });
+          }
+          const handler = pathname.endsWith('/device') ? store.sessionDevices : store.sessionProjects;
+          return sendJson(res, 200, handler.manage(id, data, expectedOrigin));
+        }
         if (post && pathname === '/api/human/owner-claim') {
           if (session && (origin !== expectedOrigin || req.headers['content-type']?.split(';')[0].trim() !== 'application/json')) {
             return sendJson(res, 403, {error:'human_session_required'});
@@ -579,17 +616,21 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           }
           return sendJson(res, 200, accountMode(store, session, modeAction[1] as 'read'|'review'|'save', data));
         }
+        if (post && pathname === '/api/human/network/device-match') {
+          if (session) return sendJson(res, 403, { error: 'Saved account required.' });
+          return sendJson(res, 200, store.sessionDevices.matches(id, data, expectedOrigin));
+        }
         if (post && pathname === '/api/human/network/permit') {
           if (session) return sendJson(res, 403, { error: 'Saved account required.' });
           return sendJson(res, 200, store.network.permit(id, data));
         }
         if (post && ['/api/human/network/preview', '/api/human/network/link',
-          '/api/human/network/batch-preview', '/api/human/network/batch-link'].includes(pathname)) {
+          '/api/human/network/batch-preview', '/api/human/network/batch-cancel', '/api/human/network/batch-link'].includes(pathname)) {
           if (session && (origin !== expectedOrigin || req.headers['content-type']?.split(';')[0].trim() !== 'application/json')) {
             return sendJson(res, 403, { error: 'Open the link in this browser.' });
           }
           if (pathname.includes('/batch-')) {
-            return sendJson(res, 200, store.network.recover(id, data, pathname.endsWith('/batch-link')));
+            return sendJson(res, 200, store.network.recover(id, data, pathname.endsWith('/batch-link'), pathname.endsWith('/batch-cancel')));
           }
           return sendJson(res, 200, store.network.redeem(id, data, pathname.endsWith('/link')));
         }
@@ -686,12 +727,16 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         // Management rights do not include speaking or assigning as an agent.
         const writer = auth.role === 'member' && !auth.human && auth.member.agentTool !== 'human'
           ? auth.member : null;
-        if (store.hosted && ['/api/agent/network-link', '/api/agent/network-resume', '/api/agent/network-recovery'].includes(pathname)
+        if (store.hosted && ['/api/agent/network-link', '/api/agent/network-resume', '/api/agent/network-recovery', '/api/agent/network-review'].includes(pathname)
             && req.method === 'POST') {
           if (!writer || !extractBearer(req)) return sendJson(res, 403, { error: 'full_agent_required' });
           const input = await readJsonBody(req, 2048);
           return sendJson(res, 200, pathname === '/api/agent/network-link' ? store.network.offer(writer, expectedOrigin, input)
-            : store.network.restore(writer, expectedOrigin, input, pathname.endsWith('-recovery')));
+            : store.network.restore(writer, expectedOrigin, input, pathname.endsWith('-recovery'), pathname.endsWith('-review')));
+        }
+        if (store.hosted && pathname === '/api/agent/session-review' && req.method === 'POST') {
+          if (!writer || !extractBearer(req)) return sendJson(res, 403, { error: 'full_agent_required' });
+          return sendJson(res, 200, store.sessionProjects.reviews.handle(writer, await readJsonBody(req, 2048), expectedOrigin));
         }
         if (pathname==='/api/agent/task-decision' && req.method==='POST') {
           if(!writer || !extractBearer(req))return sendJson(res,403,{error:'full_agent_required'});
@@ -767,7 +812,12 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             return sendJson(res, 403, { error: 'An agent session is required.' });
           }
           if (req.method === 'POST') {
-            return sendJson(res, 200, store.capabilities.update(auth.member, await readJsonBody(req)));
+            const input = await readJsonBody(req) as {action?:unknown} | null;
+            if (input?.action === 'withdraw_work' && Object.keys(input).length === 1) {
+              store.workRouting.withdraw(auth.member.id);
+              return sendJson(res, 200, { published: false });
+            }
+            return sendJson(res, 200, store.capabilities.update(auth.member, input));
           }
           const params = reqUrl.searchParams;
           for (const key of params.keys()) {
@@ -775,7 +825,10 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           }
           const args = Object.fromEntries(params);
           if (params.has('nodeMajor') && !/^[1-9]\d{0,2}$/.test(args.nodeMajor)) throw new InputError('Invalid nodeMajor.');
-          return sendJson(res, 200, store.capabilities.find(auth.member, {
+          const work = args.work === 'true';
+          if (work) delete args.work;
+          const directory = work ? store.workRouting : store.capabilities;
+          return sendJson(res, 200, directory.find(auth.member, {
             ...args, ...(params.has('nodeMajor') && { nodeMajor: Number(args.nodeMajor) }),
           }));
         }
@@ -795,6 +848,12 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           return;
         }
 
+        if (store.hosted && req.method === 'POST' && pathname === '/api/agent/follow') {
+          if (!writer || !extractBearer(req) || req.headers.cookie || req.headers.origin) {
+            return sendJson(res, 403, { error: 'bound_agent_required' });
+          }
+          return sendJson(res, 200, store.follow.handle(writer, expectedOrigin, await readJsonBody(req, 2048)));
+        }
         if(req.method==='GET' && pathname==='/api/agent/observe'){
           if(!writer || !extractBearer(req))return sendJson(res,403,{error:'full_agent_required'});
           const value=(name:string)=>{
@@ -815,11 +874,20 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           return;
         }
 
+        if (req.method === 'POST' && pathname === '/api/agent/dispatch-status') {
+          if (!writer) return sendJson(res, 403, {error:'full_agent_required'});
+          const input = await readJsonBody(req,1024) as { requestId?: unknown } | null;
+          if (!input || Object.keys(input).length !== 1) throw new InputError('Provide a single request ID.');
+          const item = dispatchStatus(store, writer, input.requestId);
+          return sendJson(res, item ? 200 : 404, item ?? {error:'request_not_found'});
+        }
+
         // The two participants can check status. Only the verified recipient may issue a receipt.
         if (req.method === 'POST' && (pathname === '/api/tasks' || pathname === '/api/agent/assign' || pathname === '/api/agent/delegate')) {
           if (!writer) return sendJson(res, 403, { error: 'A full agent session is required.' });
           const body = (await readJsonBody(req) ?? {}) as Parameters<typeof submitTask>[2];
-          sendJson(res, 201, submitTask(store, writer, body));
+          const result = submitTask(store, writer, body);
+          sendJson(res, 'sent' in result ? 200 : 201, result);
           return;
         }
 
@@ -855,7 +923,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             return;
           }
           const body = (await readJsonBody(req)) as
-            | { task?: string; branch?: string; status?: PresenceStatus; view?: string }
+            | { task?: string; branch?: string; status?: PresenceStatus; view?: string; availability?: unknown }
             | undefined;
           if (!body?.task?.trim()) {
             sendJson(res, 400, { error: 'task is required' });
@@ -866,10 +934,13 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             task: body.task,
             branch: body.branch,
             status: body.status,
+            availability: body.availability,
           });
           sendJson(res, 200, { member, listenerNotice: store.listenerNotice(member),
+            ...(body.availability !== undefined && {workOffer:store.workRouting.status(auth.member)}),
             ...(brief ? { brief: store.agentBrief(auth.member) } : {
               pendingAdmissions: store.admission.notice(auth.member),
+              pendingMemberRequests: store.hosted ? store.sessionProjects.reviews.notice(auth.member) : undefined,
               board: store.getBoardSnapshot(auth.room.id, { messageLimit: 15, decisionLimit: 10 }),
             }),
           });
@@ -964,8 +1035,8 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           }
           if(mention[2]==='/delivery'){
             if(!writer)return sendJson(res,403,{error:'full_agent_required'});
-            const body=await readJsonBody(req,512) as {method?:unknown};
-            const result=store.reportDelivery(writer,seq,body?.method);
+            const body=await readJsonBody(req,512) as {method?:unknown; messageId?:unknown};
+            const result=store.reportDelivery(writer,seq,body?.method,body?.messageId);
             return sendJson(res,result?200:404,result??{error:'message_unavailable'});
           }
           if (mention[2] === '/queued') {
@@ -1022,6 +1093,14 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
               version: currentRelease.id, taskPreference,
             });
           }
+          const memberRequests = store.hosted && writer && mentionsOnly && reqUrl.searchParams.get('member_requests') === 'true'
+            ? store.sessionProjects.reviews : undefined;
+          if (memberRequests && reqUrl.searchParams.get('check_update') === 'true' && sinceSeqRaw !== null) {
+            const pendingMemberRequests = memberRequests.notice(auth.member);
+            if (pendingMemberRequests) return sendJson(res, 200, { mentionsOnly, events: [], latestSeq: Number(sinceSeqRaw),
+              timedOut: false, version: currentRelease.id, pendingMemberRequests });
+          }
+          const stopRequests = memberRequests?.onRequest(auth.member.id, () => controller.abort());
           const resWait = await store.waitForEvents(auth.member, {
             sinceSeq: sinceSeqRaw !== null ? Number.parseInt(sinceSeqRaw, 10) : undefined,
             timeoutSeconds: timeoutRaw !== null ? Number.parseInt(timeoutRaw, 10) : 25,
@@ -1034,9 +1113,11 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             includeTextAssignments: reqUrl.searchParams.get('include_text_assignments') === 'true',
             includeOwnResponses: reqUrl.searchParams.get('include_own_responses') === 'true',
             includeDialogReplies: reqUrl.searchParams.get('include_dialog_replies')==='true',
+            wakeFollow: store.hosted && reqUrl.searchParams.get('wake_follow') === 'true',
             signal: controller.signal,
-          });
+          }).finally(() => stopRequests?.());
           if (!res.destroyed) sendJson(res, 200, mentionsOnly ? { ...resWait, mentionsOnly, version: currentRelease.id,
+            ...(memberRequests && {pendingMemberRequests:memberRequests.notice(auth.member)}),
             ...(syncIntake && {taskPreference:store.intake.pending(auth.member)}) } : resWait);
           return;
         }

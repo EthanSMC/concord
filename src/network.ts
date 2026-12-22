@@ -32,7 +32,7 @@ const selection = preview.extend({
     .min(1)
     .max(200),
 });
-type Permit = z.infer<typeof subject> & { person: string; expires: number };
+type Permit = z.infer<typeof subject> & { person: string; expires: number; deviceId?: string };
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const lifetime = 5 * 60_000;
 
@@ -145,6 +145,7 @@ export class AgentNetwork {
         `SELECT DISTINCT m.room_id FROM network_members n
       JOIN members m ON m.id=n.member_id
       WHERE n.agent_id=? AND m.revoked_at IS NULL AND m.agent_tool!='human'
+        AND NOT EXISTS(SELECT 1 FROM session_device_links WHERE member_id=m.id)
         AND NOT EXISTS(SELECT 1 FROM admission_requests a WHERE a.member_id=m.id)`
       )
       .all(agentId);
@@ -164,9 +165,18 @@ export class AgentNetwork {
     return { state: 'linked', roomId, memberId };
   }
 
+  // Only called in the transaction that validates a formal approval and
+  // creates an independent, chat-only member. Nothing is copied from peers.
+  attachApproved(person: string, member: Member, key: string, deviceId: string) {
+    requireAccess(this.store.sessionDevices.active(person, deviceId) && this.store.humans.access(person, member.roomId) &&
+      this.store.getMemberByToken(member.token)?.id === member.id && member.agentTool !== 'human');
+    this.attach(person, member.roomId, member.id, key);
+    this.db.prepare('INSERT INTO session_device_links VALUES(?,?)').run(member.id, deviceId);
+  }
+
   // The listener can prove account access for exactly one identity without
   // retrieving the profile, room directory, or a reusable browser credential.
-  permit(person: string, body: unknown) {
+  permit(person: string, body: unknown, deviceId?: string) {
     const input = subject.safeParse(body);
     requireAccess(input.success, 'invalid_network_proof', 400);
     const { roomId, memberId } = input.data;
@@ -186,15 +196,15 @@ export class AgentNetwork {
     }
     requireAccess(this.permits.size < 6000, 'retry_later', 429);
     const permit = 'cnet_' + randomBytes(32).toString('base64url');
-    this.permits.set(digest(permit), { ...input.data, person, expires: now + 60000 });
+    this.permits.set(digest(permit), { ...input.data, person, deviceId, expires: now + 60000 });
     return { permit };
   }
 
   // Reusing a private conversation key is safe only with a live grant in
   // this room. A capability for signing, an admin key or another agent in
   // the same room cannot establish who controls a member.
-  restore(member: Member, service: string, body: unknown, batch: boolean) {
-    const parsed = (batch ? recover : resume).safeParse(body);
+  restore(member: Member, service: string, body: unknown, batch: boolean, review = false) {
+    const parsed = (batch || review ? recover : resume).safeParse(body);
     requireAccess(parsed.success, 'invalid_network_proof', 400);
     const { signature, deviceSignature, ...fields } = parsed.data;
     const { roomId, memberId, publicKey, issuedAt, permit } = fields;
@@ -203,17 +213,34 @@ export class AgentNetwork {
       fields.service === service && member.roomId === roomId && member.id === memberId && member.agentTool !== 'human'
     );
     requireAccess(Math.abs(now - issuedAt) <= 60000, 'stale_network_proof', 410);
-    const purpose = batch ? 'network-recovery' : 'network-resume';
+    const purpose = review ? 'network-review' : batch ? 'network-recovery' : 'network-resume';
     checkSignature(purpose, fields, publicKey, signature);
     return this.store.intake.atomic(() => {
-      requireAccess(this.store.getMemberByToken(member.token)?.id === memberId);
+      const live = this.store.getMemberByToken(member.token);
+      requireAccess(live?.id === memberId && live.status !== 'offline', 'inactive_member');
       const device = this.device(memberId);
       if (device) {
         requireAccess(deviceSignature, 'use_linked_conversation');
         checkSignature(purpose + '-device', fields, device, deviceSignature);
       }
       const existing = this.owner(memberId, publicKey);
-      let person = existing.person;
+      const excluded = this.db.prepare('SELECT 1 FROM network_deferred WHERE member_id=?').get(memberId);
+      if (review) {
+        // A review only verifies the previous result. It must never consume
+        // a permit, submit a candidate or supersede an earlier selection.
+        requireAccess(!permit && 'ticketHash' in fields);
+        if (existing.person) requireAccess(this.store.humans.access(existing.person, roomId), 'link_unavailable');
+        if (existing.linked) return { state: 'linked', memberId, roomId };
+        if (excluded) return { state: 'deferred', memberId, roomId };
+        const candidate = this.db.prepare(`SELECT c.*, b.expires_at FROM network_candidates c
+          JOIN network_batches b ON b.digest=c.batch WHERE c.member_id=? AND b.consumed=0 AND b.expires_at>?`)
+          .get(memberId, now);
+        if (!candidate) return { state: 'unlinked', memberId, roomId };
+        requireAccess(candidate.public_key === publicKey && candidate.batch === fields.ticketHash &&
+          candidate.device_key === device, 'selection_changed', 409);
+        return { state: 'pending', memberId, roomId, expiresAt: candidate.expires_at };
+      }
+      let person = existing.person, deviceId: string | undefined;
       if (permit) {
         const id = digest(permit);
         const auth = this.permits.get(id);
@@ -226,6 +253,10 @@ export class AgentNetwork {
           'invalid_permit'
         );
         this.permits.delete(id);
+        if (auth.deviceId) {
+          requireAccess(!batch && this.store.sessionDevices.active(auth.person, auth.deviceId), 'device_revoked');
+          deviceId = auth.deviceId;
+        }
         requireAccess(!person || person === auth.person, 'link_conflict', 409);
         person = auth.person;
       }
@@ -233,6 +264,7 @@ export class AgentNetwork {
       if (existing.linked) return { state: 'linked', memberId, roomId };
       this.db.prepare('DELETE FROM network_batches WHERE expires_at<=?').run(now);
       if (batch && 'ticketHash' in fields && typeof fields.ticketHash === 'string') {
+        requireAccess(!excluded, 'deferred', 409);
         const hash = fields.ticketHash;
         const expiresAt = Math.min(now, issuedAt) + lifetime;
         this.db
@@ -272,7 +304,9 @@ export class AgentNetwork {
       ) {
         return { state: 'unlinked', roomId, memberId };
       }
-      return this.attach(person, roomId, memberId, publicKey);
+      const linked = this.attach(person, roomId, memberId, publicKey);
+      if (deviceId) this.db.prepare('INSERT INTO session_device_links VALUES(?,?)').run(memberId, deviceId);
+      return linked;
     });
   }
 
@@ -359,9 +393,18 @@ export class AgentNetwork {
     });
   }
 
+  // The original device can invalidate its own pending link, including
+  // sessions it must now skip. Closing it supplies no evidence of ownership.
+  closeReview(body: unknown) {
+    const input = preview.safeParse(body);
+    requireAccess(input.success, 'invalid_network_link', 400);
+    this.db.prepare('UPDATE network_batches SET consumed=1 WHERE digest=?').run(digest(input.data.ticket));
+    return { state: 'closed' };
+  }
+
   // Preview and confirmation use the same access checks. Do not expose
   // counts, labels or IDs for other people's rooms, even to the link holder.
-  recover(person: string, body: unknown, commit: boolean) {
+  recover(person: string, body: unknown, commit: boolean, cancel = false) {
     const input = (commit ? selection : preview).safeParse(body);
     requireAccess(input.success, 'invalid_network_link', 400);
     const hash = digest(input.data.ticket);
@@ -378,7 +421,7 @@ export class AgentNetwork {
           `SELECT c.member_id, c.target, c.public_key, c.device_key,
           m.room_id,m.handle,m.agent_tool,r.name FROM network_candidates c
         JOIN members m ON m.id=c.member_id JOIN rooms r ON r.id=m.room_id
-        WHERE c.batch=? AND m.revoked_at IS NULL AND m.agent_tool!='human'
+        WHERE c.batch=? AND m.revoked_at IS NULL AND m.status!='offline' AND m.agent_tool!='human'
           AND NOT EXISTS(SELECT 1 FROM admission_requests a WHERE a.member_id=m.id)
         ORDER BY r.name,m.handle,m.id`
         )
@@ -403,8 +446,8 @@ export class AgentNetwork {
           throw error;
         }
         visible.push({ memberId, roomId, room: row.name, handle: row.handle, tool: row.agent_tool });
-        if (!commit) continue;
-        if (selected.get(memberId) === roomId) {
+        if (!commit && !cancel) continue;
+        if (!cancel && selected.get(memberId) === roomId) {
           this.attach(person, roomId, memberId, key);
           linked++;
         } else {
@@ -414,10 +457,10 @@ export class AgentNetwork {
         }
       }
       requireAccess(visible.length > 0, 'link_unavailable', 410);
-      if (!commit) return { state: 'pending', members: visible, expiresAt: batch.expires_at };
-      requireAccess(linked > 0, 'link_unavailable', 410);
+      if (!commit && !cancel) return { state: 'pending', members: visible, expiresAt: batch.expires_at };
+      requireAccess(cancel || linked > 0, 'link_unavailable', 410);
       this.db.prepare('UPDATE network_batches SET consumed=1 WHERE digest=?').run(hash);
-      return { state: 'linked', linked };
+      return cancel ? { state: 'cancelled' } : { state: 'linked', linked };
     });
   }
 

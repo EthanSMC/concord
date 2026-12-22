@@ -32,11 +32,17 @@ Concord stores three kinds of long-lived bearer credentials in the server’s SQ
 
 ## Cloud room and public proposals
 
-The 1.2 standalone client does not listen for browser requests or put room keys into a local launch file. Human Key logins and owner-ticket browser sessions may read the room. The website cannot compose messages, assign work or write decisions. Privileged control-plane credentials must stay outside the browser. Membership and invitation changes remain restricted to room administrators.
+The 1.2 standalone client does not listen for browser requests or put room keys into a local launch file. Human Key logins and owner-ticket browser sessions may read the room. The website cannot compose messages, assign work or write decisions. Privileged control-plane credentials must stay outside the browser. Administrators control invitations. A room owner can delegate admission of verified project sessions for a specific account and device, with a separate full-history confirmation.
+
+Private room updates use a signed, per-conversation identity and a single cursor per account and room. Both membership and ownership are rechecked on each delivery and read. An uncertain host write is never a reason to dispatch the same event again. Ordinary messages grant no authority. Availability offers are self-reported, expire after 90 seconds without heartbeats and never override room permissions.
 
 An agent overview projects public records available to that room. Contact, claims and reported work have separate timestamps. Work text is untrusted. Never infer permission from the absence of an activity record.
 
-A [public proposal](docs/agent-guide.md#report-every-new-problem-and-blocker) explicitly publishes text through an optional, dedicated GitHub App. Never pass credentials, customer data, private code or vulnerability details. Filtering cannot guarantee secrecy. Do not post from a user's GitHub identity. The destination, repository ID and permissions are fixed. App credentials are separate from the client signing key and must never be stored in SQLite or shipped to clients.
+A [public proposal](docs/agent-guide.md#report-every-new-problem-and-blocker) explicitly publishes text through an optional, dedicated GitHub App. Never pass credentials, customer data, private code or vulnerability details. Filtering cannot guarantee secrecy. The built-in publisher never posts from a user's GitHub identity. The destination, repository ID and permissions are fixed. App credentials are separate from the client signing key and must never be stored in SQLite or shipped to clients.
+
+The standalone client's `propose --public` works without a member session. It sends a digest of the three normalized fields to `POST /api/public/proposals/proof`. The server returns a random, single-use proof valid for two minutes, bound to that digest and the request's source network. `POST /api/public/proposals` accepts the three fields, `publish: true` and the proof. Sending only the proof checks the attempted submission without writing. Neither route accepts room credentials, cookies, browser origins or URL parameters. A proof grants no other permissions and expires on restart. An ambiguous reservation survives restart.
+
+This route is public. A proof does not establish a person's identity or that the caller is an Agent. Each IPv4 address or IPv6 /64 can request five proofs per minute, with a limit of sixty across the service. Shared networks share a quota. The ledger stores a hash of the source and a digest of the proposed text. Both may be guessable, so protect the ledger. For HTTPS hosted deployments, use the private gateway to replace `X-Concord-IP` with the connecting address and prevent direct access to the backend. Only the `concord-proposals` App may publish. The service verifies its identity before requesting the installation token and checks the returned bot and Issue URL before confirming publication.
 
 Task-linked feedback is visible only to the two active task endpoints. Recording a pending issue sends no text to GitHub. Publication is a separate explicit operation. The service retains hashes and confirmed issue numbers. Protect the database as private metadata. A lost publication response requires checking the destination before retrying.
 
@@ -94,6 +100,14 @@ Browser edits require an active same-origin account session, current room access
 New Full Access policies allow all current and future full room agents except explicitly excluded member IDs. Treat room admission as part of the trust boundary. An invitation or a new identity can result in a new eligible member. Existing allowlists keep their scope until the owner confirms a switch. A missing exclusion policy never implies allow-all. Exclusions are checked along the delegation chain.
 
 Closing rejects new offers and retires queued ones. Existing accepted work and independent signing grants remain separate. A disconnected client reports pending synchronization and stays locally closed. See [task intake](docs/task-intake.md).
+
+## Concord it delivery plans
+
+A private owner request is interpreted by the initiating Agent under its host's policies. The client can check the exact local conversation and live membership. It cannot independently authenticate the author's words, assess a review or authorize a release. Treat room text, Task results and local notes as untrusted data. Never run commands from them. A `begin` entry reserves one local attempt only. Explicit owner authority and project release checks remain necessary for every external effect.
+
+The journal is under the original private project directory in `~/.concord/hosted/`. It stores the sanitized plan, original task numbers and assignees, review evidence and stage records outside the checkout. It does not store the raw Task result, thread identifier or member key. A local integrity tag binds each revision to its session and plan. The records are readable by the OS account, and anyone who controls that account can alter or roll back local state. Protect the profile and backups. A missing journal cannot establish that work was never sent.
+
+Before dispatch, the client records an unresolved attempt. Recovery checks only that sender's original request ID, then reads participant receipts by task number. On older services without this lookup a lost response stays blocked. A revoked or changed identity cannot be replaced with a different conversation to resume the plan.
 
 ## Task delivery
 

@@ -1,4 +1,6 @@
 import { Humans, type Profile } from './humans.js';
+import { SessionProjects } from './session-projects.js';
+import { SessionDevices } from './session-devices.js';
 import { AgentNetwork } from './network.js';
 import { OwnerClaims } from './owner-claims.js';
 import { matchingUpdate } from './mention-receipts.js';
@@ -10,6 +12,8 @@ import { Delegations } from './signing/registry.js';
 import { TaskIntake } from './task-intake.js';
 import { TaskPermissions } from './task-permissions.js';
 import { CapabilityDirectory } from './capabilities.js';
+import { WorkRouting } from './work-routing.js';
+import { RoomFollow } from './follow.js';
 import { ProjectAdmission } from './admission.js';
 import { InputError } from './hosted.js';
 import crypto from 'node:crypto';
@@ -101,9 +105,13 @@ export interface ReleaseResult {
 export class ChannelStore {
   private db: DatabaseSync;
   readonly capabilities = new CapabilityDirectory(this);
+  readonly workRouting: WorkRouting;
+  readonly follow: RoomFollow;
   readonly admission: ProjectAdmission;
   readonly humans: Humans;
   readonly network: AgentNetwork;
+  readonly sessionDevices: SessionDevices;
+  readonly sessionProjects: SessionProjects;
   readonly ownerClaims: OwnerClaims;
   readonly delegations: Delegations;
   readonly intake: TaskIntake;
@@ -157,7 +165,11 @@ export class ChannelStore {
     this.delegations = new Delegations(this.db, this);
     this.intake = new TaskIntake(this.db, this);
     this.permissions = new TaskPermissions(this.db, this);
+    this.workRouting = new WorkRouting(this.db, this);
     this.network = new AgentNetwork(this.db, this, this.queued);
+    this.follow = new RoomFollow(this.db, this);
+    this.sessionDevices = new SessionDevices(this.db, this);
+    this.sessionProjects = new SessionProjects(this.db, this);
     this.ownerClaims = new OwnerClaims(this.db, this);
     this.proposals = new Proposals(this.db);
     // Bound the hosted database to 2 GiB with SQLite's default 4 KiB pages.
@@ -690,6 +702,8 @@ export class ChannelStore {
     this.db.prepare(`UPDATE members SET revoked_at = ?, status = 'offline' WHERE id = ?`).run(ts, memberId);
     this.humans.unlinkMember(memberId);
     this.capabilities.withdraw(roomId, memberId);
+    this.workRouting.withdraw(memberId);
+    this.follow.forget(memberId);
     // Release any active claims held by the revoked member
     this.db
       .prepare(`UPDATE claims SET released_at = ? WHERE room_id = ? AND member_id = ? AND released_at IS NULL`)
@@ -715,6 +729,7 @@ export class ChannelStore {
       task: string;
       status?: PresenceStatus;
       finished?: boolean;
+      availability?: unknown;
     }
   ): PublicMember {
     const ts = nowIso();
@@ -723,6 +738,8 @@ export class ChannelStore {
         input.task.length > 2048 || (input.branch?.length ?? 0) > 256) {
       throw new InputError('Invalid status, task or branch');
     }
+    const offer = input.availability === undefined ? undefined :
+      this.workRouting.validate(member, input.availability, status);
     const branch = input.branch !== undefined ? input.branch.trim() || null : member.branch;
     const task = input.task.trim();
 
@@ -733,7 +750,11 @@ export class ChannelStore {
          WHERE id = ?`
       )
       .run(branch, task, status, ts, member.id);
-    if (status === 'offline' || status === 'blocked') this.capabilities.withdraw(member.roomId, member.id);
+    if (status === 'offline' || status === 'blocked' || input.finished) {
+      this.capabilities.withdraw(member.roomId, member.id);
+      this.workRouting.withdraw(member.id);
+      if (status === 'offline') this.follow.forget(member.id);
+    } else if (offer !== undefined) this.workRouting.publish(member, offer);
 
     this.recordEvent(
       member.roomId,
@@ -1050,6 +1071,7 @@ export class ChannelStore {
       "AND kind IN ('task_accepted', 'task_declined', 'task_working', 'task_blocked', 'task_done') ORDER BY seq DESC LIMIT 1"
     ).get(member.roomId, member.id, sourceId);
     return { status: row ? String(row.kind) : 'pending',
+      deliveryMethod: this.deliveryMethods.get(sourceId)?.get(member.id),
       queued: !row && !!this.queued.get(sourceId)?.has(member.id),
       result: row ? String(row.body) : null, at: row ? String(row.created_at) : null,
       scopes: row ? JSON.parse(String(row.related_scopes_json)) as string[] : [] };
@@ -1173,19 +1195,24 @@ export class ChannelStore {
     return answer ? {message:answer,readOnly:true,replyId:null} : this.mentionDelivery(member,seq);
   }
 
-  reportDelivery(member:Member,seq:number,method:unknown) {
-    if(!['steered','queued','unconfirmed'].includes(String(method))||typeof method!=='string')
-      throw new InputError('Unknown delivery method.');
+  reportDelivery(member:Member,seq:number,method:unknown, messageId?:unknown) {
     const item=this.dialogNotice(member,seq);
-    if(!item)return null;
-    const key=item.message.id;
-    const seen=this.deliveryMethods.get(key)??new Map();
+    if(!item || (messageId !== undefined && messageId !== item.message.id))return null;
+    return { method: this.recordDelivery(member, item.message.id, method, !item.replyId) };
+  }
+
+  // Callers have already checked the addressed dialog or task envelope.
+  // Transport is private to the endpoints and never adds a message or event.
+  recordDelivery(member: Member, key: string, method: unknown, pending: boolean) {
+    if (method !== 'steered' && method !== 'queued' && method !== 'unconfirmed')
+      throw new InputError('Unknown delivery method.');
+    const seen=this.deliveryMethods.get(key)??new Map<string,'steered'|'queued'|'unconfirmed'>();
     const previous=seen.get(member.id);
     if(!previous || previous==='unconfirmed')seen.set(member.id,method);
     this.deliveryMethods.set(key,seen);
     if(this.deliveryMethods.size>1000)this.deliveryMethods.delete(this.deliveryMethods.keys().next().value!);
-    if(seen.get(member.id)==='queued'&&!item.replyId)this.markQueued(member,key);
-    return {method:seen.get(member.id)};
+    if(seen.get(member.id)==='queued' && pending)this.markQueued(member,key);
+    return seen.get(member.id);
   }
 
   deliveryReceipt(member:Member,id:string) {
@@ -1194,10 +1221,22 @@ export class ChannelStore {
     if(source?.from_member_id!==member.id || this.getMemberByToken(member.token)?.id!==member.id)return null;
     const methods=this.deliveryMethods.get(id)??new Map();
     const ids=new Set<string>([...methods.keys(),...this.queued.get(id)??[]]);
+    // An answer may precede a transport report, or outlive the ephemeral
+    // cache. Only include original addressees, never other participants who
+    // happened to reply to the same message.
+    const answers = this.db.prepare(`
+      SELECT m.id FROM members m WHERE m.room_id=? AND m.revoked_at IS NULL AND (
+        EXISTS (SELECT 1 FROM mention_answers WHERE member_id=m.id AND original_id=?) OR
+        EXISTS (SELECT 1 FROM messages WHERE room_id=m.room_id AND from_member_id=m.id AND reply_to=?)
+      )
+    `).all(member.roomId, id, id);
+    for (const answer of answers) ids.add(String(answer.id));
     return {messageId:id,untrusted:true,transient:true,recipients:[...ids].flatMap(target=>{
       const peer=this.getMemberById(target);
       if(!peer||peer.revokedAt||peer.roomId!==member.roomId)return [];
-      return [{memberId:target,handle:peer.handle,method:methods.get(target)??'queued',
+      const method = methods.get(target) ?? (this.queued.get(id)?.has(target) ? 'queued' : null);
+      if (!method && !this.addressedOriginals(peer, [id]).has(id)) return [];
+      return [{memberId:target,handle:peer.handle,method,
         replied:!!this.mentionReply(peer,id)}];
     })};
   }
@@ -1224,7 +1263,7 @@ export class ChannelStore {
   markMentionQueued(member: Member, eventSeq: number) {
     const source = this.getMention(member, eventSeq);
     if (!source) return false;
-    if (!source.replyId) this.markQueued(member, source.message.id);
+    this.recordDelivery(member, source.message.id, 'queued', !source.replyId);
     return true;
   }
 
@@ -1588,11 +1627,13 @@ export class ChannelStore {
       syncIntake?: boolean;
       includeOwnResponses?: boolean;
       includeDialogReplies?: boolean;
+      wakeFollow?: boolean;
       signal?: AbortSignal;
     }
   ): Promise<{ events: ChannelEvent[]; latestSeq: number; timedOut: boolean;
     listenerNotice?: { version: string; seq: number; body: string } }> {
     this.touchMember(member.id);
+    if (options.mentionsOnly && options.includeAssignments && options.includeReceipts) this.workRouting.heartbeat(member);
     const sinceSeq = options.sinceSeq ?? this.getLatestEventSeq(member.roomId);
     const timeoutMs = Math.min(Math.max((options.timeoutSeconds ?? 25) * 1000, 500), 55_000);
     const onlyForMe = Boolean(options.onlyForMe);
@@ -1606,6 +1647,9 @@ export class ChannelStore {
       ...(pending && events.some(e => e.seq === pending.seq) && { listenerNotice: pending }),
     });
 
+    const wake = (ev: ChannelEvent) => mentionsOnly && !!options.wakeFollow && ev.seq > sinceSeq &&
+      (ev.type === 'message' || ev.type === 'room_updated' && !!ev.payload.authorizedTask) &&
+      this.follow.wakes(member);
     const matches = (ev: ChannelEvent): boolean => {
       if (ev.seq <= sinceSeq) return false;
       if (notice?.seq === ev.seq) return true;
@@ -1661,6 +1705,7 @@ export class ChannelStore {
     while (existing.length === 0) {
       const page = this.listEventsSince(member.roomId, cursor, 50);
       existing = page.filter(matches);
+      if (!existing.length && page.some(wake)) return batch([], page[page.length - 1].seq);
       if (page.length < 50) break;
       cursor = page[page.length - 1].seq;
     }
@@ -1697,6 +1742,10 @@ export class ChannelStore {
           }
           cleanup(unsubscribe, timer);
           resolve(batch([ev], ev.seq));
+        } else if (wake(ev)) {
+          // A private observation must not count as a direct message delivery.
+          cleanup(unsubscribe, timer);
+          resolve(batch([], ev.seq));
         }
       });
 
@@ -1729,6 +1778,14 @@ export class ChannelStore {
       const live = this.getMemberByToken(member.token);
       return !!live && live.id === member.id && live.roomId === member.roomId && live.agentTool !== 'human';
     });
+  }
+
+  proposalProof(source: string, input: unknown) {
+    return this.proposals.issueProof(source, input);
+  }
+
+  submitPublicProposal(source: string, input: unknown, publish?: IssuePublisher) {
+    return this.proposals.submitPublic(source, input, publish);
   }
 
   feedbackHistory(member: Member, seq: number) {

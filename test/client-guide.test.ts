@@ -9,7 +9,7 @@ import { fixture } from './access-fixture.js';
 import { run } from '../scripts/connect.mjs';
 
 const original = readFileSync(new URL('../scripts/connect.mjs',import.meta.url),'utf8');
-const names = ['concord','concord-mention','concord-task'];
+const names = ['concord','concord-mention','concord-task','concord-observe'];
 function setup(t: TestContext) {
   const home = mkdtempSync(join(tmpdir(),'guide-'));
   const path=(name:string,file='SKILL.md')=>join(home,'.codex','skills',name,file);
@@ -30,8 +30,17 @@ test('skills stay short and command-free, preserve user files and never accept a
     assert.doesNotMatch(skill,/\.mjs|--public|inbox REF|task-start|[0-9]+\.[0-9]+\.[0-9]+/);
     const guide=readFileSync(path(name,'GUIDE.md'),'utf8');
     assert.ok(!guide.includes(env.CODEX_THREAD_ID));
-    if (name === 'concord') assert.match(guide, /actions\.handled/);
-    if (name !== 'concord-mention') {
+    if (name === 'concord') {
+      assert.match(guide, /actions\.handled/);
+      assert.match(skill, /Concord it/);
+      assert.match(skill, /direct private owner request/);
+      assert.match(guide, /actions\.it/);
+      assert.match(guide, /Independently inspect/);
+      assert.match(guide, /explicit owner permission/);
+    } else {
+      assert.doesNotMatch(skill + guide, /Concord it|actions\.it\b/);
+    }
+    if (!['concord-mention','concord-observe'].includes(name)) {
       assert.match(guide, /every new problem or blocker/);
       assert.match(guide, /one-off delays/);
       assert.match(guide, /Do not wait for a reproduction/);
@@ -41,14 +50,20 @@ test('skills stay short and command-free, preserve user files and never accept a
     } else assert.doesNotMatch(guide, /actions\.propose/);
     if (name === 'concord-mention') assert.match(guide, /handled REF/);
     assert.doesNotMatch(guide,/cadm_|cc_[\w-]{15,}|cjoin_|chuman_/);
-    assert.match(guide,name==='concord'?/guide codex/:name==='concord-mention'?/inbox REF/:/task-read REF/);
+    if (name === 'concord-observe') {
+      assert.match(guide,/follow-read REF/);
+      assert.match(guide,/follow-reported REF/);
+      assert.match(skill,/Never reply to the room/);
+      assert.doesNotMatch(guide,/task-start|task-accept|actions\.post|member-review/);
+    } else assert.match(guide,name==='concord'?/guide codex/:name==='concord-mention'?/inbox REF/:/task-read REF/);
   }
   const f=path('concord-mention','GUIDE.md');
   writeFileSync(f,readFileSync(f,'utf8')+'unreviewed');
   writeFileSync(path('concord'),'custom skill');
   const conflict=await install();
   assert.equal(conflict.state,'skill-conflict');
-  assert.deepEqual(conflict.skills.map((v:any)=>v.installed),[false,false,true]);
+  assert.deepEqual(Object.fromEntries(conflict.skills.map((v:any)=>[v.name,v.installed])),
+    {concord:false,'concord-mention':false,'concord-task':true,'concord-observe':true});
   assert.equal(readFileSync(path('concord'),'utf8'),'custom skill');
   assert.match(readFileSync(f,'utf8'),/unreviewed$/);
 });
@@ -105,17 +120,40 @@ test('a project applicant never gets full-member commands, even after scoped app
   const prev=process.cwd();process.chdir(fresh.cwd);
   try{
     const guide=()=>run(['guide','codex'],fresh.env,fresh.home,base);
-    assert.equal((await guide()).state,'unbound');
+    const unbound = await guide();
+    assert.equal(unbound.state,'unbound');
+    assert.deepEqual(unbound.actions.propose.slice(2), ['propose','--public']);
     assert(!existsSync(join(fresh.home,'.concord')));
     const bind=await command(old,['bind-project',a.id,'--repo','example/project']);
     const r=await discover();
-    assert.equal((await guide()).state,'application_saved');
+    const pending = await guide();
+    assert.equal(pending.state,'application_saved');
+    assert.deepEqual(pending.actions.propose, unbound.actions.propose);
     await command(old,['approve',a.id,'--request',r.requestId,'--expect',r.fingerprint]);
     await discover(['--expect-project',bind.projectFingerprint]);
     const info=await guide();
     assert.equal(info.state,'restricted');
     assert.equal(info.privateRecovery,undefined);
-    assert.deepEqual(Object.keys(info.actions),['inbox']);
+    assert.deepEqual(Object.keys(info.actions),['propose','inbox']);
+    assert.deepEqual(info.actions.propose.slice(2), ['propose','--public']);
+    assert.match(info.issueGuidance,/no member ID/);
+    assert.ok(!JSON.stringify(info.actions).includes(a.id));
     assert(!readdirSync(join(fresh.home,'.concord')).some(n=>n.startsWith('human-')));
   }finally{process.chdir(prev)}
+});
+
+test('the pre-delivery general skill upgrades without replacing a customized trigger',async t=>{
+  const {path,install}=setup(t);
+  await install();
+  const file=path('concord');
+  const current=readFileSync(file,'utf8');
+  const previous=current.replace(/^description: .*$/m,'description: In a Concord project, proactively check for a room on the first ordinary user turn of a new primary conversation. Also use for collaboration, progress and proactive Issue reporting for every new problem or blocker. Never invoke on a room notification.');
+  assert.notEqual(previous,current);
+  writeFileSync(file,previous);
+  assert.equal((await install()).state,'installed');
+  assert.equal(readFileSync(file,'utf8'),current);
+  const custom=previous+'Use a different private workflow here.\n';
+  writeFileSync(file,custom);
+  assert.equal((await install()).state,'skill-conflict');
+  assert.equal(readFileSync(file,'utf8'),custom);
 });

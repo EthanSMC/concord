@@ -7,11 +7,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
-import { setTimeout as delay } from 'node:timers/promises';
+import { relay } from './receipt-relay.mjs';
 import { clientVersion, run } from '../scripts/connect.mjs';
 
 const [, , role, folder, id] = process.argv;
@@ -19,46 +19,12 @@ assert(['host', 'mini'].includes(role) && /^[0-9a-f]{12}$/.test(id) && folder);
 const root = resolve(folder);
 assert(lstatSync(root).isDirectory());
 const digest = data => createHash('sha256').update(data).digest('hex');
-const source = digest(Buffer.concat(['../scripts/connect.mjs', 'receipt-pair.mjs'].map(name => readFileSync(new URL(name, import.meta.url)))));
-const trace = createHash('sha256');
+const source = digest(Buffer.concat(['../scripts/connect.mjs', 'receipt-pair.mjs', 'receipt-relay.mjs'].map(name => readFileSync(new URL(name, import.meta.url)))));
 const deadline = Date.now() + 35 * 60000;
 const goal = 'Check release fixture ' + id;
 const detail = 'Local sample ' + id + ' matched';
 const summary = '检查完毕，可以复核';
-const noSecrets = raw => {
-  assert(raw.length < 32000 && !/(?:cadm|cjoin|chuman|cc|clogin|cnet|cbrowser)_[\w-]{12,}|PRIVATE KEY|accessKey|joinToken|adminToken|privateKey|Bearer |\/Users\/|\/home\//i.test(raw),
-    'non-fixture data');
-};
-let index = 0;
-async function packet(name, data) {
-  const n = ++index;
-  assert(n <= 100);
-  const path = join(root, id + '-' + n + '-' + name + '.json');
-  if (data !== undefined) {
-    const raw = JSON.stringify({ id, n, source, name, data });
-    noSecrets(raw);
-    assert(!existsSync(path), 'use a fresh test run');
-    const temp = path + '.' + randomUUID();
-    writeFileSync(temp, raw, { mode: 0o600, flag: 'wx' });
-    renameSync(temp, path);
-    trace.update(raw);
-    console.log('Sent', n, name);
-    return;
-  }
-  while (!existsSync(path)) {
-    if (Date.now() > deadline) throw Error('Timed out on packet ' + n);
-    await delay(250);
-  }
-  const stat = lstatSync(path);
-  assert(stat.isFile() && stat.size < 32000);
-  const raw = readFileSync(path, 'utf8');
-  noSecrets(raw);
-  const value = JSON.parse(raw);
-  assert(value.id === id && value.source === source && value.n === n && value.name === name);
-  trace.update(raw);
-  console.log('Verified', n, name);
-  return value.data;
-}
+const { packet, receive, abort, lastVerified, result } = relay({ root, role, id, source, deadline });
 
 async function peer() {
   const original = process.cwd(), savedFetch = globalThis.fetch;
@@ -212,13 +178,9 @@ async function host() {
     }
     async function processUntil(label) {
       while (true) {
-        const n = index + 1;
-        while (!existsSync(join(root,id + '-' + n + '-request.json')) && !existsSync(join(root,id + '-' + n + '-' + label + '.json'))) {
-          if (Date.now() > deadline) throw Error('Timed out on packet ' + n);
-          await delay(250);
-        }
-        if (existsSync(join(root,id + '-' + n + '-' + label + '.json'))) return packet(label);
-        const { route, body } = await packet('request');
+        const incoming = await receive(label, 'request');
+        if (incoming.name === label) return incoming.data;
+        const { route, body } = incoming.data;
         await packet('response',await respond(route,body));
       }
     }
@@ -250,6 +212,13 @@ async function host() {
   }
 }
 
-if (role === 'host') await host();
-else await peer();
-console.log('PASS', clientVersion, role, index, trace.digest('hex'));
+try {
+  if (role === 'host') await host();
+  else await peer();
+  // Compare both local results independently before declaring a joint pass.
+  console.log('LOCAL_COMPLETE', clientVersion, role, ...result());
+} catch (error) {
+  abort();
+  console.error('Stopped after verifying packet', lastVerified());
+  throw error;
+}

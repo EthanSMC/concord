@@ -1890,6 +1890,119 @@ function createNetworkHome() {
     void openMode(trigger.dataset.modeMember, trigger.dataset.modeRoom);
   });
 
+  const deviceApi = body => humanRequest('human/network/device', 'POST', body);
+  const projectApi = body => humanRequest('human/network/project', 'POST', body);
+  function reviewerControls(info) {
+    if (!info.reviewers) return '';
+    if (!info.reviewers.length) return '<p>' + t('No eligible reviewer yet.', '群里暂无可指定的审批 Agent。') + '</p>';
+    return '<div class="stack cn-reviewer"><label>' + t('Who can approve requests?', '谁可以审批入群申请？') +
+      '<select class="input" data-reviewer><option value="">' + t('Choose later', '稍后指定') + '</option>' +
+      info.reviewers.map(m => '<option value="' + esc(m.id) + '">@' + esc(m.handle) + ' · ' +
+        esc(m.id.slice(-6)) + '</option>').join('') + '</select></label><label hidden data-risk><input type="checkbox">' +
+      '<span>' + t('I authorize this Agent to admit full members. New members can read all room history and assign tasks to peers who accept new senders, including Full Access peers. Blocklists still apply.',
+        '我授权该 Agent 审批正式成员。新成员可读全部群记录，并可给接受新成员派单的 Agent 派任务，包括已开放的 Full Access 会话。黑名单仍生效。') +
+      '</span></label></div>';
+  }
+  function trackReviewer(box) {
+    const pick = box.querySelector('[data-reviewer]');
+    if (!pick) return;
+    const warning = box.querySelector('[data-risk]');
+    pick.onchange = () => {
+      warning.hidden = !pick.value;
+      warning.querySelector('input').checked = false;
+    };
+  }
+  function selectedReviewer(box, info) {
+    const id = box.querySelector('[data-reviewer]')?.value;
+    if (!id) return;
+    const item = info.reviewers?.find(m => m.id === id);
+    const check = box.querySelector('[data-risk] input');
+    if (!item || !check.checked) {
+      check.focus();
+      return false;
+    }
+    return { reviewer: item.id, scope: item.scope, fullHistory: true, futureTaskSource: true };
+  }
+  async function devices() {
+    const box = $('deviceList'), who = person?.id;
+    const stillHere = () => who && who === person?.id && $('personalSettings').open && !$('humanProfile').hidden;
+    if (!stillHere()) return;
+    box.textContent = t('Checking devices…', '正在核对设备…');
+    try {
+      const [data, choices] = await Promise.all([deviceApi({ action: 'list' }), projectApi({ action: 'list' })]);
+      if (!stillHere()) return;
+      box.innerHTML = '<p class="hint">' +
+        t('Removing a device stops recognition and new applications. Existing room access stays unchanged.',
+          '撤销后停止识别和新申请，已有群成员权限保持不变。') + '</p>';
+      if (!data.devices.length) box.textContent = t('No personal devices.', '尚未确认个人设备。');
+      for (const item of data.devices) {
+        const row = document.createElement('div');
+        row.className = 'row';
+        row.innerHTML = '<span>' + esc(item.label) + ' · ' + esc(item.code) + '</span>' +
+          '<button type="button" class="btn">' + t('Remove', '撤销') + '</button>';
+        const remove = row.querySelector('button');
+        remove.onclick = async () => {
+          if (!stillHere()) return;
+          remove.disabled = true;
+          try {
+            await deviceApi({ action: 'revoke', deviceId: item.deviceId });
+            if (stillHere()) await devices();
+          } catch {
+            if (stillHere()) box.textContent = t('Reopen to verify the device.', '请重新展开核对设备。');
+          }
+        };
+        box.appendChild(row);
+      }
+      for (const item of choices.approvals) {
+        const row = document.createElement('div');
+        row.className = 'stack';
+        row.innerHTML = '<strong>' + esc(item.room) + ' · ' + esc(item.account) + '</strong><span class="hint">' +
+          esc(item.repoUrl) + '<br>' + esc(item.device) + ' · ' + esc(item.code) + '<br>' +
+          t('Until ', '有效至 ') + esc(new Date(item.expiresAt).toLocaleString()) + '</span>' +
+          (item.reviewer ? '<span>' + t('Reviewed by ', '审批人 ') + '@' + esc(item.reviewer) + '</span>' :
+            reviewerControls(item)) + '<button class="btn" type="button">' +
+          (item.reviewer ? t('Stop new admissions', '停止审批和新申请') : t('Authorize reviewer', '授权审批')) + '</button>';
+        trackReviewer(row);
+        const button = row.querySelector('button');
+        button.disabled = !item.reviewer && !item.reviewers?.length;
+        button.onclick = async () => {
+          if (!stillHere()) return;
+          const delegation = selectedReviewer(row, item);
+          if (!item.reviewer && !delegation) {
+            if (delegation !== false) row.querySelector('[data-reviewer]')?.focus();
+            return;
+          }
+          button.disabled = true;
+          try {
+            await projectApi({ action: item.reviewer ? 'stop' : 'delegate', consentId: item.consentId, delegation });
+            if (stillHere()) await devices();
+          } catch {
+            if (stillHere()) box.textContent = t('Reopen to verify the reviewer.', '请重新展开核对审批授权。');
+          }
+        };
+        box.appendChild(row);
+      }
+      for (const item of choices.projects) {
+        const row = document.createElement('div');
+        row.className = 'stack';
+        row.innerHTML = '<strong>' + esc(item.room) + ' · ' + esc(item.device) + '</strong><span class="hint">' +
+          esc(item.repoUrl) + ' · ' + esc(item.code) + '</span><button type="button" class="btn">' +
+          t('Stop automatic requests', '停止自动申请') + '</button>';
+        row.querySelector('button').onclick = async () => {
+          if (!stillHere()) return;
+          try {
+            await projectApi({ action: 'revoke', consentId: item.consentId });
+            if (stillHere()) await devices();
+          } catch {
+            if (stillHere()) box.textContent = t('Reopen to verify the project.', '请重新展开核对项目。');
+          }
+        };
+        box.appendChild(row);
+      }
+    } catch {
+      if (stillHere()) box.textContent = t('Reopen to check your devices.', '请重新展开核对设备。');
+    }
+  }
   function showLink() {
     clearTimeout(expiryTimer);
     const box = el('confirm');
@@ -1918,6 +2031,29 @@ function createNetworkHome() {
     };
     if (expiresIn <= 0 && !pending.busy) return expire();
     expiryTimer = setTimeout(expire, Math.max(1, expiresIn));
+    if (link.project) {
+      const info = link.info;
+      box.innerHTML = '<h2>' + t('Allow new conversations here to apply?', '允许这个工作区的新对话自动申请？') +
+        '</h2><p><b>' + esc(person.profile.name) + ' · ' + esc(info.device) + ' · ' + esc(info.code) + '</b></p><p>' +
+        esc(info.repoUrl) + '<br>' + t('Room ', '房间 ') + '<b>' + esc(info.room) + '</b> · <small>' + esc(info.roomId) + '</small></p><p>' +
+        t('Until ', '有效至 ') + esc(new Date(info.until).toLocaleString()) + ' · ' +
+        t('New conversations on this device may apply as you. A request gives no access.',
+          '这个工作区的新对话可以你的身份申请入群，获得批准后才能加入。') +
+        '</p>' + reviewerControls(info) + cmd('approve', t('Confirm', '确认'), 'cn-primary') +
+        cmd('dismiss', t('Cancel', '取消'));
+      trackReviewer(box);
+      return;
+    }
+    if (link.device) {
+      const { label, tool, code } = link.info;
+      box.innerHTML = '<h2>' + t('Recognize me on this personal device?', '在这台个人设备上识别我？') +
+        '</h2><p><b>' + esc(person.profile.name) + ' · ' + esc(label) + ' · ' + esc(tool) + ' · ' + esc(code) +
+        '</b></p><p>' + t('Match the code in your private chat. This only identifies you. No room, task or signing access. Cancel on a shared computer.',
+          '请核对私聊中的设备和校验码。只用于识别本人，不授权入群、接任务或签名。共享设备请取消。') +
+        '</p>' + cmd('approve', t('This is my personal device', '确认是我的个人设备'), 'cn-primary') +
+        cmd('dismiss', t('Cancel', '取消'));
+      return;
+    }
     if (link.batch) {
       const { members, expiresAt } = link.info;
       const title = t('Link old sessions to ', '将旧会话关联到 ') + esc(person.profile.name) + t('?', '？');
@@ -2033,9 +2169,31 @@ function createNetworkHome() {
     const generation = version,
       now = link;
     if (!now?.ticket || now.busy || (commit && (!now.info || (now.batch && !now.selected.size)))) return;
+    const delegation = now.project && commit ? selectedReviewer(el('confirm'), now.info) : undefined;
+    if (delegation === false) return;
     now.busy = true;
     if (commit) el('confirm').textContent = t('Linking…', '正在关联…');
     try {
+      if (now.project) {
+        const scope = now.info;
+        const info = await projectApi({ action: commit ? 'confirm' : 'preview', ticket: now.ticket,
+          ...(commit && { consentId: scope.consentId, roomId: scope.roomId, deviceId: scope.deviceId,
+            project: scope.project, fingerprint: scope.fingerprint, automatic: true, delegation }) });
+        if (!current(generation) || link !== now) return;
+        if (commit) link = { message: delegation
+          ? t('Automatic requests and private review enabled.', '已允许自动申请并授权私下审批。')
+          : t('Automatic requests enabled.', '已允许新对话自动申请。') };
+        else now.info = info;
+        return;
+      }
+      if (now.device) {
+        const info = await deviceApi({ action: commit ? 'confirm' : 'preview', ticket: now.ticket,
+          ...(commit && { personal: true, code: now.info.code }) });
+        if (!current(generation) || link !== now) return;
+        if (commit) link = { message: t('Personal device confirmed.', '已确认个人设备。') };
+        else now.info = info;
+        return;
+      }
       const target = !commit
         ? {}
         : now.batch
@@ -2360,6 +2518,23 @@ function createNetworkHome() {
       case 'approve':
         return checkLink(true);
       case 'dismiss':
+        if (link?.batch && link.ticket && !link.busy) {
+          const pending = link;
+          pending.busy = true;
+          el('confirm').textContent = t('Cancelling…', '正在取消…');
+          void humanRequest('human/network/batch-cancel', 'POST', { ticket: pending.ticket }).then(() => {
+            if (link !== pending) return;
+            link = null;
+            showLink();
+          }).catch(() => {
+            if (link !== pending) return;
+            link = { message: t('Cancellation unconfirmed. Check on the original device.', '尚未确认取消，请从原设备复查。') };
+            showLink();
+          });
+          return;
+        }
+        if (link?.project && link.ticket) void projectApi({ action: 'cancel', ticket: link.ticket }).catch(() => {});
+        if (link?.device && link.ticket) void deviceApi({ action: 'cancel', ticket: link.ticket }).catch(() => {});
         link = null;
         return showLink();
       case 'retry':
@@ -2433,5 +2608,5 @@ function createNetworkHome() {
       location.reload();
     }
   });
-  return { open, close, refresh, modeButton, closeMode, leaveForRoom, roomChoice, sessionMark, stateText };
+  return { open, close, refresh, devices, modeButton, closeMode, leaveForRoom, roomChoice, sessionMark, stateText };
 }

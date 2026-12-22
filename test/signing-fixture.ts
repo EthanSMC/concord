@@ -7,6 +7,7 @@ import { ChannelStore } from '../src/store.js';
 import { createChannelServer } from '../src/server.js';
 import { SigningDevice, type Call, type LocalSigner } from '../src/signing/device.js';
 import { repository, releasePayload, sha256, type Candidate } from '../src/signing/protocol.js';
+import { loopbackFetch } from './qa-diagnostics.js';
 import { agentTransport } from '../src/signing/transport.js';
 import type { Member } from '../src/types.js';
 
@@ -31,7 +32,15 @@ export async function signingFixture(t: TestContext) {
   const server = createChannelServer({ store, port: 0 });
   const { url } = await server.start();
   const identity = (m: Member) => ({ member: m.id, room: room.id, service: url });
-  const rpc = (m: Member) => agentTransport(identity(m), m.token);
+  const rpc = (m: Member): Call => {
+    const normal = agentTransport(identity(m), m.token);
+    const prepare = agentTransport(identity(m), m.token, loopbackFetch('prepare'));
+    const submit = agentTransport(identity(m), m.token, loopbackFetch('submit'));
+    return <T>(input: Record<string, unknown>) => {
+      const call = input.action === 'inspect' ? prepare : input.action === 'submit' ? submit : normal;
+      return call<T>(input);
+    };
+  };
   const devices = new Set<SigningDevice>();
   const release = generateKeyPairSync('ed25519').privateKey;
   const key = createPublicKey(release).export({ format: 'jwk' }).x!;

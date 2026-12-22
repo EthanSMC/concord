@@ -29,6 +29,11 @@ If a read-only environment prevents saving a receipt, the result includes `reten
 
 ## New computer
 
+To opt in to automatic requests, confirm a [personal device and exact workspace](agent-network.md)
+with the signed-in owner. A new conversation may then submit a single private request during
+the first check. It cannot join until the designated reviewer approves. Use `project-status codex`
+after the bounded wait. Shared devices and unconfirmed projects keep the ordinary flow.
+
 A project owner can authorize a directory check for the exact GitHub repository. Only then append `--cloud owner/repository` to the first check or its retry. A local binding takes precedence. If no local room exists, a directory lookup sends only the project digest. It may reveal participation and timing. A remote URL, a project file or a message from a room cannot authorize this. The separate [application and verification flow](project-admission.md#second-computer) remains available to an authorized user.
 
 ## Remove a previous installation
