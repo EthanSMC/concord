@@ -1892,6 +1892,37 @@ function createNetworkHome() {
 
   const deviceApi = body => humanRequest('human/network/device', 'POST', body);
   const projectApi = body => humanRequest('human/network/project', 'POST', body);
+  function reviewerControls(info) {
+    if (!info.reviewers) return '';
+    if (!info.reviewers.length) return '<p>' + t('No eligible reviewer yet.', '群里暂无可指定的审批 Agent。') + '</p>';
+    return '<div class="stack"><label>' + t('Private reviewer', '私下审批入群的 Agent') +
+      '<select class="input" data-reviewer><option value="">' + t('Choose later', '稍后指定') + '</option>' +
+      info.reviewers.map(m => '<option value="' + esc(m.id) + '">@' + esc(m.handle) + ' · ' +
+        esc(m.id.slice(-6)) + '</option>').join('') + '</select></label><label hidden data-risk><input type="checkbox">' +
+      t('I authorize this Agent to admit full members. They can read all room history and assign work to peers who accept new senders, including Full Access peers. Each blocklist still applies.',
+        '我授权该 Agent 审批正式成员。新成员可读全部群记录，可给允许新成员派单的同伴派任务，包括开放 Full Access 的同伴。各自的黑名单仍生效。') +
+      '</label></div>';
+  }
+  function trackReviewer(box) {
+    const pick = box.querySelector('[data-reviewer]');
+    if (!pick) return;
+    const warning = box.querySelector('[data-risk]');
+    pick.onchange = () => {
+      warning.hidden = !pick.value;
+      warning.querySelector('input').checked = false;
+    };
+  }
+  function selectedReviewer(box, info) {
+    const id = box.querySelector('[data-reviewer]')?.value;
+    if (!id) return;
+    const item = info.reviewers?.find(m => m.id === id);
+    const check = box.querySelector('[data-risk] input');
+    if (!item || !check.checked) {
+      check.focus();
+      return false;
+    }
+    return { reviewer: item.id, scope: item.scope, fullHistory: true, futureTaskSource: true };
+  }
   async function devices() {
     const box = $('deviceList'), who = person?.id;
     const stillHere = () => who && who === person?.id && $('personalSettings').open && !$('humanProfile').hidden;
@@ -1918,6 +1949,35 @@ function createNetworkHome() {
             if (stillHere()) await devices();
           } catch {
             if (stillHere()) box.textContent = t('Reopen to verify the device.', '请重新展开核对设备。');
+          }
+        };
+        box.appendChild(row);
+      }
+      for (const item of choices.approvals) {
+        const row = document.createElement('div');
+        row.className = 'stack';
+        row.innerHTML = '<strong>' + esc(item.room) + ' · ' + esc(item.account) + '</strong><span class="hint">' +
+          esc(item.repoUrl) + ' · ' + esc(item.device) + ' · ' + esc(item.code) + ' · ' +
+          esc(new Date(item.expiresAt).toLocaleString()) + '</span>' +
+          (item.reviewer ? '<span>' + t('Reviewed by ', '审批人 ') + '@' + esc(item.reviewer) + '</span>' :
+            reviewerControls(item)) + '<button class="btn" type="button">' +
+          (item.reviewer ? t('Stop approval', '停止审批') : t('Authorize reviewer', '授权审批')) + '</button>';
+        trackReviewer(row);
+        const button = row.querySelector('button');
+        button.disabled = !item.reviewer && !item.reviewers?.length;
+        button.onclick = async () => {
+          if (!stillHere()) return;
+          const delegation = selectedReviewer(row, item);
+          if (!item.reviewer && !delegation) {
+            if (delegation !== false) row.querySelector('[data-reviewer]')?.focus();
+            return;
+          }
+          button.disabled = true;
+          try {
+            await projectApi({ action: item.reviewer ? 'stop' : 'delegate', consentId: item.consentId, delegation });
+            if (stillHere()) await devices();
+          } catch {
+            if (stillHere()) box.textContent = t('Reopen to verify the reviewer.', '请重新展开核对审批授权。');
           }
         };
         box.appendChild(row);
@@ -1979,8 +2039,9 @@ function createNetworkHome() {
         t('Until ', '有效至 ') + esc(new Date(info.until).toLocaleString()) + ' · ' +
         t('New conversations on this device may apply as you. A request gives no access.',
           '这台设备上的新对话可以本人身份申请，申请本身不授予权限。') +
-        '</p>' + cmd('approve', t('Enable requests', '允许自动申请'), 'cn-primary') +
+        '</p>' + reviewerControls(info) + cmd('approve', t('Confirm', '确认'), 'cn-primary') +
         cmd('dismiss', t('Cancel', '取消'));
+      trackReviewer(box);
       return;
     }
     if (link.device) {
@@ -2108,6 +2169,8 @@ function createNetworkHome() {
     const generation = version,
       now = link;
     if (!now?.ticket || now.busy || (commit && (!now.info || (now.batch && !now.selected.size)))) return;
+    const delegation = now.project && commit ? selectedReviewer(el('confirm'), now.info) : undefined;
+    if (delegation === false) return;
     now.busy = true;
     if (commit) el('confirm').textContent = t('Linking…', '正在关联…');
     try {
@@ -2115,9 +2178,11 @@ function createNetworkHome() {
         const scope = now.info;
         const info = await projectApi({ action: commit ? 'confirm' : 'preview', ticket: now.ticket,
           ...(commit && { consentId: scope.consentId, roomId: scope.roomId, deviceId: scope.deviceId,
-            project: scope.project, fingerprint: scope.fingerprint, automatic: true }) });
+            project: scope.project, fingerprint: scope.fingerprint, automatic: true, delegation }) });
         if (!current(generation) || link !== now) return;
-        if (commit) link = { message: t('Automatic requests enabled.', '已允许新对话自动申请。') };
+        if (commit) link = { message: delegation
+          ? t('Automatic requests and private review enabled.', '已允许自动申请并授权私下审批。')
+          : t('Automatic requests enabled.', '已允许新对话自动申请。') };
         else now.info = info;
         return;
       }

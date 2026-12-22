@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { checkSignature, digest, parse, projectTag, requireAccess } from './admission-proof.js';
+import { SessionReviews, delegation } from './session-reviews.js';
 import { ProjectBindings } from './project-bindings.js';
 import { deviceId, hash, roomId, sessionProof, signature } from './session-devices.js';
 import { intakeKey } from './task-intake.js';
@@ -15,23 +16,27 @@ const target = { consentId, fingerprint: hash, roomId };
 const request = z.discriminatedUnion('action', [
   workspace.extend({ action: z.literal('prepare'), ticketHash: hash }),
   workspace.extend({ action: z.literal('check'), ...target }),
-  workspace.extend({ action: z.enum(['apply', 'status', 'withdraw']), ...target, requestId, taskKey: intakeKey }),
+  workspace.extend({ action: z.enum(['apply', 'status', 'withdraw', 'claim']), ...target,
+    requestId, taskKey: intakeKey, taskSignature: signature }),
 ]);
 const settings = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('preview'), ticket }),
-  z.strictObject({ action: z.literal('confirm'), ticket, ...target, deviceId, project: hash, automatic: z.literal(true) }),
+  z.strictObject({ action: z.literal('confirm'), ticket, ...target, deviceId, project: hash, automatic: z.literal(true),
+    delegation: delegation.optional() }),
+  z.strictObject({ action: z.literal('delegate'), consentId, delegation }),
+  z.strictObject({ action: z.literal('stop'), consentId }),
   z.strictObject({ action: z.literal('cancel'), ticket }),
   z.strictObject({ action: z.literal('list') }),
   z.strictObject({ action: z.literal('revoke'), consentId }),
 ]);
-type Consent = {
+export type Consent = {
   id: string; device_id: string; person: string; workspace_key: string; service: string; project: string;
   room_id: string; route_id: string; grant_id: string; fingerprint: string;
   created_at: number; expires_at: number; confirmed_at: number | null; revoked_at: number | null;
 };
-type Application = {
+export type Application = {
   id: string; room_id: string; consent_id: string; session_key: string; task_key: string; tool: string;
-  expires_at: number; state: string; proof_json: string; member_id: string | null;
+  created_at: number; expires_at: number; state: string; proof_json: string; member_id: string | null;
 };
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
 
@@ -39,6 +44,7 @@ const sha = (text: string) => createHash('sha256').update(text).digest('hex');
 // Applications have no member key, inbox, history or task rights.
 export class SessionProjects {
   private readonly bindings: ProjectBindings;
+  readonly reviews: SessionReviews;
   constructor(private readonly db: DatabaseSync, private readonly store: ChannelStore) {
     this.bindings = new ProjectBindings(db, store);
     db.exec(`
@@ -80,6 +86,11 @@ export class SessionProjects {
         UPDATE session_consents SET revoked_at=NEW.revoked_at WHERE device_id=NEW.id AND revoked_at IS NULL;
       END;
     `);
+    this.reviews = new SessionReviews(db, store);
+  }
+
+  consent(id: string) {
+    return this.db.prepare('SELECT * FROM session_consents WHERE id=?').get(id) as Consent | undefined;
   }
 
   private resolve(project: string, service: string, now: number) {
@@ -96,7 +107,7 @@ export class SessionProjects {
       expiresAt: Number(route.expires_at) };
   }
 
-  private available(consent: Consent, now: number) {
+  available(consent: Consent, now: number) {
     if (consent.revoked_at !== null || consent.expires_at <= now ||
         !this.store.sessionDevices.active(consent.person, consent.device_id) ||
         !this.store.humans.access(consent.person, consent.room_id)) return;
@@ -105,7 +116,7 @@ export class SessionProjects {
       route.grantId === consent.grant_id && route.fingerprint === consent.fingerprint ? route : undefined;
   }
 
-  private view(consent: Consent, now: number) {
+  view(consent: Consent, now: number) {
     const route = this.available(consent, now);
     if (!route) return;
     const device = this.db.prepare('SELECT label,public_key FROM session_devices WHERE id=?').get(consent.device_id)!;
@@ -117,13 +128,32 @@ export class SessionProjects {
 
   manage(person: string, body: unknown, service: string) {
     const settingsInput = parse(settings, body);
-    return this.store.intake.atomic(() => {
+    const result = this.store.intake.atomic(() => {
       const now = Date.now();
       if (settingsInput.action === 'list') {
         const items = this.db.prepare(`SELECT * FROM session_consents WHERE person=? AND service=?
           AND confirmed_at IS NOT NULL AND revoked_at IS NULL AND expires_at>? ORDER BY confirmed_at,id`)
           .all(person, service, now) as Consent[];
-        return { projects: items.map(item => this.view(item, now)).filter(Boolean) };
+        const permitted = this.db.prepare(`SELECT c.* FROM session_consents c JOIN human_rooms h ON c.room_id=h.room_id
+          WHERE h.human_id=? AND h.member_id IS NULL AND c.service=? AND c.confirmed_at IS NOT NULL
+          AND c.revoked_at IS NULL AND c.expires_at>? ORDER BY c.confirmed_at,c.id`).all(person, service, now) as Consent[];
+        const approvals = permitted.flatMap(c => {
+          const info = this.view(c, now);
+          return info ? [{ ...info, ...this.reviews.options(person, c) }] : [];
+        });
+        return { projects: items.map(item => this.view(item, now)).filter(Boolean), approvals };
+      }
+      if (settingsInput.action === 'delegate' || settingsInput.action === 'stop') {
+        const c = this.consent(settingsInput.consentId);
+        requireAccess(c && c.confirmed_at && c.service === service &&
+          this.store.humans.access(person, c.room_id)?.memberId === null);
+        if (settingsInput.action === 'stop') {
+          this.db.prepare('UPDATE session_consents SET revoked_at=COALESCE(revoked_at,?) WHERE id=?').run(now, c.id);
+          return { state: 'revoked' };
+        }
+        requireAccess(this.available(c, now));
+        this.reviews.authorize(person, c, settingsInput.delegation);
+        return { state: 'delegated' };
       }
       if (settingsInput.action === 'revoke') {
         const removed = this.db.prepare(`UPDATE session_consents SET revoked_at=COALESCE(revoked_at,?)
@@ -141,28 +171,50 @@ export class SessionProjects {
       }
       const item = this.view(c, now);
       requireAccess(item, 'selection_changed', 409);
-      if (settingsInput.action === 'preview') return { ...item, until: c.expires_at,
+      if (settingsInput.action === 'preview') return { ...item, ...this.reviews.options(person, c), until: c.expires_at,
         expiresAt: Math.min(c.expires_at, c.created_at + 300_000) };
       requireAccess(settingsInput.roomId === c.room_id && settingsInput.deviceId === c.device_id &&
         settingsInput.consentId === c.id && settingsInput.project === c.project &&
         settingsInput.fingerprint === c.fingerprint, 'selection_changed', 409);
+      if (settingsInput.delegation) this.reviews.authorize(person, c, settingsInput.delegation);
       this.db.prepare('UPDATE session_consents SET confirmed_at=? WHERE id=?').run(now, c.id);
       return { state: 'enabled' };
     });
+    if (settingsInput.action === 'delegate') this.reviews.notify(settingsInput.consentId);
+    return result;
   }
 
-  private conflict(person: string, room: string, sessionKey: string, taskKey?: string) {
+  conflict(person: string, room: string, sessionKey: string, taskKey?: string) {
     const existing = this.db.prepare(`SELECT 1 FROM network_identities n WHERE n.public_key=? AND
       (n.human_id<>? OR EXISTS(SELECT 1 FROM network_members a JOIN members m ON m.id=a.member_id
         WHERE a.agent_id=n.id AND m.room_id=?))`).get(sessionKey, person, room);
     const restricted = this.db.prepare('SELECT 1 FROM admission_requests WHERE public_key IN (?,?)')
       .get(sessionKey, taskKey ?? '');
-    return !!existing || !!restricted;
+    return !!existing || !!restricted || !!this.db.prepare('SELECT 1 FROM task_intake WHERE public_key=?').get(taskKey ?? '');
+  }
+
+  verifyApplicant(c: Consent, app: Application) {
+    const data = parse(request, JSON.parse(app.proof_json));
+    requireAccess(data.action === 'apply' && data.service === c.service && data.consentId === c.id &&
+      data.roomId === c.room_id && data.project === c.project && data.fingerprint === c.fingerprint &&
+      data.requestId === app.id && data.sessionKey === app.session_key && data.taskKey === app.task_key &&
+      data.deviceId === c.device_id && data.tool === app.tool && data.workspaceKey === c.workspace_key &&
+      Math.abs(app.created_at - data.at) < 60_000);
+    const device = this.db.prepare('SELECT public_key FROM session_devices WHERE id=? AND person=? AND revoked_at IS NULL')
+      .get(c.device_id, c.person);
+    requireAccess(device?.public_key === data.deviceKey);
+    const { workspaceSignature, ...proof } = data;
+    checkSignature('personal-workspace', proof, data.workspaceKey, workspaceSignature);
+    const { sessionSignature, deviceSignature, ...fields } = proof;
+    checkSignature('personal-session', fields, data.sessionKey, sessionSignature);
+    checkSignature('personal-device', fields, data.deviceKey, deviceSignature);
+    checkSignature('session-task-key', { service: c.service, consentId: c.id, roomId: c.room_id, requestId: app.id,
+      taskKey: app.task_key, sessionKey: app.session_key }, app.task_key, data.taskSignature);
   }
 
   prove(body: unknown, service: string) {
     const data = parse(request, body);
-    return this.store.intake.atomic(() => {
+    const result = this.store.intake.atomic(events => {
       const { workspaceSignature, ...proof } = data;
       const now = Date.now();
       const device = this.store.sessionDevices.verify(proof, service);
@@ -183,7 +235,7 @@ export class SessionProjects {
         return { state: 'pending', consentId: id, fingerprint: route.fingerprint, roomId: route.room.id,
           expiresAt: Math.min(route.expiresAt, now + 300_000) };
       }
-      const consent = this.db.prepare('SELECT * FROM session_consents WHERE id=?').get(data.consentId) as Consent | undefined;
+      const consent = this.consent(data.consentId);
       if (!consent || consent.person !== device.person || consent.device_id !== device.id ||
           consent.workspace_key !== data.workspaceKey || consent.service !== service || consent.room_id !== data.roomId ||
           consent.project !== data.project || consent.fingerprint !== data.fingerprint || !consent.confirmed_at ||
@@ -193,10 +245,13 @@ export class SessionProjects {
         return { state: 'eligible', roomId: consent.room_id, fingerprint: consent.fingerprint };
       }
       requireAccess(!keys.includes(data.taskKey));
+      checkSignature('session-task-key', { service, consentId: consent.id, roomId: data.roomId, requestId: data.requestId,
+        taskKey: data.taskKey, sessionKey: data.sessionKey }, data.taskKey, data.taskSignature);
       const prior = this.db.prepare('SELECT * FROM session_applications WHERE id=?').get(data.requestId) as Application | undefined;
       if (prior) {
         requireAccess(prior.consent_id === consent.id && prior.session_key === data.sessionKey &&
           prior.task_key === data.taskKey && prior.tool === data.tool && prior.room_id === data.roomId, 'wrong_session');
+        if (data.action === 'claim') return this.reviews.claim(consent, prior, now, events);
         if (data.action === 'withdraw' && ['pending', 'approved'].includes(prior.state)) {
           this.db.prepare("UPDATE session_applications SET state='withdrawn' WHERE id=?").run(prior.id);
           prior.state = 'withdrawn';
@@ -216,5 +271,7 @@ export class SessionProjects {
       requireAccess(inserted.changes, 'session_conflict', 409);
       return { state: 'pending', requestId: data.requestId, expiresAt };
     });
+    if (data.action === 'apply' && result.state === 'pending') this.reviews.notify(data.consentId);
+    return result;
   }
 }

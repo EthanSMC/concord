@@ -334,6 +334,9 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         directPings.length > 0
           ? `\n\nYou have ${directPings.length} recent message(s) addressed to you or @all (see Recent Messages above).`
           : '';
+      const formal = store.hosted && store.sessionProjects.reviews.notice(member);
+      const formalNotice = formal ? '\n' + formal.count + ' private membership request(s). Review with member-requests ' +
+        member.id + ' in the designated conversation.' : '';
       const requests = store.admission.notice(member);
       const requestNotice = requests ? '\nPending project admissions: ' + requests.count +
         '. Earliest deadline ' + new Date(requests.expiresAt).toISOString() + ' (' + requests.expiresInSeconds +
@@ -343,7 +346,7 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         content: [
           {
             type: 'text',
-            text: noticeFor(member) + `Checked in as ${member.handle}.\n\n${formatBoardText(snap, member.handle)}${pingNotice}` + requestNotice,
+            text: noticeFor(member) + `Checked in as ${member.handle}.\n\n${formatBoardText(snap, member.handle)}${pingNotice}` + requestNotice + formalNotice,
           },
         ],
       };

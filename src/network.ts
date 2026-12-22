@@ -165,6 +165,15 @@ export class AgentNetwork {
     return { state: 'linked', roomId, memberId };
   }
 
+  // Only called in the transaction that validates a formal approval and
+  // creates an independent, chat-only member. Nothing is copied from peers.
+  attachApproved(person: string, member: Member, key: string, deviceId: string) {
+    requireAccess(this.store.sessionDevices.active(person, deviceId) && this.store.humans.access(person, member.roomId) &&
+      this.store.getMemberByToken(member.token)?.id === member.id && member.agentTool !== 'human');
+    this.attach(person, member.roomId, member.id, key);
+    this.db.prepare('INSERT INTO session_device_links VALUES(?,?)').run(member.id, deviceId);
+  }
+
   // The listener can prove account access for exactly one identity without
   // retrieving the profile, room directory, or a reusable browser credential.
   permit(person: string, body: unknown, deviceId?: string) {

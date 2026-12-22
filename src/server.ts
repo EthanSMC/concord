@@ -730,6 +730,10 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           return sendJson(res, 200, pathname === '/api/agent/network-link' ? store.network.offer(writer, expectedOrigin, input)
             : store.network.restore(writer, expectedOrigin, input, pathname.endsWith('-recovery'), pathname.endsWith('-review')));
         }
+        if (store.hosted && pathname === '/api/agent/session-review' && req.method === 'POST') {
+          if (!writer || !extractBearer(req)) return sendJson(res, 403, { error: 'full_agent_required' });
+          return sendJson(res, 200, store.sessionProjects.reviews.handle(writer, await readJsonBody(req, 2048), expectedOrigin));
+        }
         if (pathname==='/api/agent/task-decision' && req.method==='POST') {
           if(!writer || !extractBearer(req))return sendJson(res,403,{error:'full_agent_required'});
           return sendJson(res,200,store.permissions.decide(writer,await readJsonBody(req,4096)));
@@ -932,6 +936,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             ...(body.availability !== undefined && {workOffer:store.workRouting.status(auth.member)}),
             ...(brief ? { brief: store.agentBrief(auth.member) } : {
               pendingAdmissions: store.admission.notice(auth.member),
+              pendingMemberRequests: store.hosted ? store.sessionProjects.reviews.notice(auth.member) : undefined,
               board: store.getBoardSnapshot(auth.room.id, { messageLimit: 15, decisionLimit: 10 }),
             }),
           });
@@ -1084,6 +1089,14 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
               version: currentRelease.id, taskPreference,
             });
           }
+          const memberRequests = store.hosted && writer && mentionsOnly && reqUrl.searchParams.get('member_requests') === 'true'
+            ? store.sessionProjects.reviews : undefined;
+          if (memberRequests && reqUrl.searchParams.get('check_update') === 'true' && sinceSeqRaw !== null) {
+            const pendingMemberRequests = memberRequests.notice(auth.member);
+            if (pendingMemberRequests) return sendJson(res, 200, { mentionsOnly, events: [], latestSeq: Number(sinceSeqRaw),
+              timedOut: false, version: currentRelease.id, pendingMemberRequests });
+          }
+          const stopRequests = memberRequests?.onRequest(auth.member.id, () => controller.abort());
           const resWait = await store.waitForEvents(auth.member, {
             sinceSeq: sinceSeqRaw !== null ? Number.parseInt(sinceSeqRaw, 10) : undefined,
             timeoutSeconds: timeoutRaw !== null ? Number.parseInt(timeoutRaw, 10) : 25,
@@ -1098,8 +1111,9 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             includeDialogReplies: reqUrl.searchParams.get('include_dialog_replies')==='true',
             wakeFollow: store.hosted && reqUrl.searchParams.get('wake_follow') === 'true',
             signal: controller.signal,
-          });
+          }).finally(() => stopRequests?.());
           if (!res.destroyed) sendJson(res, 200, mentionsOnly ? { ...resWait, mentionsOnly, version: currentRelease.id,
+            ...(memberRequests && {pendingMemberRequests:memberRequests.notice(auth.member)}),
             ...(syncIntake && {taskPreference:store.intake.pending(auth.member)}) } : resWait);
           return;
         }
