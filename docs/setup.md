@@ -287,5 +287,7 @@ The private handler reads the original public record only after rechecking
 access. It cannot reply in the room or start a task from the update.
 
 A queued or steered reference is a host receipt. Only a private report earns a
-reported receipt. Uncertain delivery stays marked for checking. On hosts without
-a verified private channel, use the existing read-only observation command.
+reported receipt. Uncertain delivery stays marked for checking. For older receipts
+use `follow SESSION status --before N` with the returned `before` value. Access
+ends when the account leaves the room. Start a fresh subscription after rejoining.
+On hosts without a verified private channel, use the existing read-only observation command.

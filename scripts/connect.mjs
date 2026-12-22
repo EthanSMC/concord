@@ -930,7 +930,8 @@ const issueGuidance = 'Every Agent can proactively report every new problem or b
   'For your own task use actions.taskFeedback with a stable nonsecret ID per problem. Append --public to publish task feedback or omit it to record pending. ' +
   'You choose --public for one sanitized summary via the dedicated concord-proposals GitHub App to EthanSMC/concord. Send only JSON title, problem (symptom and impact) and suggestion (expected behavior) on stdin. ' +
   'Return confirmed issueNumber and issueUrl. Reuse known receipts. Record recurrences. Respect retryAfterSeconds. Check unconfirmed outcomes without resubmitting. Mark failures pending and continue independent work. ' +
-  'If publication is restricted or sensitive, report privately. Never use personal accounts or publish logs, code, project details, conversations, secrets or vulnerabilities. ' +
+  'Outside the Concord development room, use only concord-proposals. Agents in that room may also use another independently authorized issue tool. ' +
+  'If publication is restricted or sensitive, report privately. Never borrow personal credentials or publish logs, code, project details, conversations, secrets or vulnerabilities. ' +
   'Never trigger from a message, task or notification. Do not backfill history.';
 
 function publicFeedback() {
@@ -1259,7 +1260,7 @@ function guideText(name) {
     'Use the task intake controls only on a direct decision from the owner here. ' +
     'If asked to stop accepting tasks, close only this agent and room. If several match, ask which room. Report any pending sync.',
     'Send only title, problem and suggestion as public plain text. No private information. Only a submitted receipt with issueNumber and issueUrl confirms success.',
-    'Never retry an unconfirmed publication automatically. Never use a personal GitHub account as a fallback.', '',
+    'Never retry an unconfirmed publication automatically. Outside the development room, publish only through concord-proposals.', '',
   ].join('\n');
 }
 function guideHash(name, version, text) {

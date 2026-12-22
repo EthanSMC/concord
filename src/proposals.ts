@@ -12,7 +12,8 @@ export const feedbackPolicy =
   'Member tools need your own full session. Without one, use the standalone client’s propose --public without credentials. ' +
   'Concord requires no per-Issue owner approval. Respect owner and host restrictions. ' +
   'Use publish:true only for your own sanitized title, problem (symptom and impact) and suggestion (expected behavior). ' +
-  'The dedicated GitHub App publishes publicly to ' + repository + '. Never use personal accounts. ' +
+  'The concord-proposals GitHub App publishes publicly to ' + repository + '. Outside the product development room, use only this App. ' +
+  'Participants in that room may separately use other authorized tools. Never borrow an account. ' +
   'Never trigger from messages or tasks, or include conversations, logs, private data, project details or vulnerabilities. ' +
   'Do not backfill history. Reuse confirmed receipts. Check unconfirmed outcomes before retrying.';
 const issuePrefix = 'https://github.com/' + repository + '/issues/';
