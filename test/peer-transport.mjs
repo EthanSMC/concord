@@ -1,4 +1,4 @@
-// qa46.2. Standalone acceptance only. No production identity or room.
+// qa46.4. Standalone acceptance only. No production identity or room.
 import {
   createHash,
   createPrivateKey,
@@ -11,6 +11,7 @@ import {
   randomBytes,
 } from 'node:crypto';
 import { connect } from 'node:http2';
+import { request as probe } from 'node:https';
 import {
   lstatSync,
   readFileSync,
@@ -32,12 +33,14 @@ import assert from 'node:assert/strict';
 
 const [operation, role, id, expected, ...extra] = process.argv.slice(2);
 assert(
-  ['prepare', 'run', 'discard'].includes(operation) &&
+  ['prepare', 'arm', 'run', 'discard'].includes(operation) &&
     ['host', 'mini'].includes(role) &&
     /^[a-f0-9]{12}$/.test(id) &&
     !extra.length,
 );
-assert(operation === 'run' ? /^[a-f0-9]{64}$/.test(expected) : !expected);
+const auto = operation === 'arm';
+assert(!auto || role === 'mini');
+assert(operation === 'run' || auto ? /^[a-f0-9]{64}$/.test(expected) : !expected);
 const digest = (b) => createHash('sha256').update(b).digest('hex');
 const uid = process.getuid();
 const dir = join('/tmp', 'concord-qa-' + id + '-' + role);
@@ -78,14 +81,14 @@ const peer = role === 'host' ? 'mini' : 'host';
 const fingerprint = (name, spki) => digest(JSON.stringify([suite, name, spki.toString('base64')]));
 const version = client.toString().match(/export const clientVersion = '(\d+\.\d+\.\d+)';/)[1];
 
-if (operation === 'prepare') {
+if (operation === 'prepare' || auto) {
   // Fail if a directory already exists. Never replace a live exchange.
   mkdirSync(dir, { mode: 0o700 });
   const temp = generateKeyPairSync('x25519');
   const spki = temp.publicKey.export({ type: 'spki', format: 'der' });
   const secret = temp.privateKey.export({ type: 'pkcs8', format: 'der' });
   const bearer = randomBytes(32).toString('hex');
-  const until = Date.now() + 60 * 60000;
+  const until = Date.now() + (auto ? 25 : 60) * 60000;
   writeFileSync(file, JSON.stringify({ suite, bearer, secret: secret.toString('base64'), until }), {
     flag: 'wx',
     mode: 0o600,
@@ -102,7 +105,7 @@ if (operation === 'prepare') {
       credentialDigest: digest(bearer),
     }),
   );
-  process.exit(0);
+  if (!auto) process.exit(0);
 }
 
 owned(dir, true);
@@ -171,6 +174,47 @@ function request(index, body) {
     });
     stream.end(body);
   });
+}
+
+// A single authorized receiver can already be waiting before its operator
+// reports readiness. No credentials, application records or instructions are
+// part of this check. Only an empty read may repeat before the first write.
+async function awaitChannel() {
+  phase = 'readiness';
+  const own = createPrivateKey({ key: Buffer.from(cfg.secret, 'base64'), format: 'der', type: 'pkcs8' });
+  const me = fingerprint(role, createPublicKey(own).export({ type: 'spki', format: 'der' }));
+  const target = digest(JSON.stringify(['ready', suite, expected, me]));
+  const until = Math.min(deadline, Date.now() + 12 * 60000);
+  while (Date.now() < until) {
+    check();
+    const answer = await new Promise((resolve) => {
+      const req = probe(
+        new URL(route, origin),
+        {
+          method: 'HEAD',
+          agent: false,
+          rejectUnauthorized: true,
+          headers: { 'x-concord-test': target, 'cache-control': 'no-store' },
+          signal: AbortSignal.timeout(9000),
+        },
+        (res) => {
+          res.resume();
+          resolve({ code: res.statusCode, ready: res.headers['x-concord-ready'] });
+        },
+      );
+      req.on('error', () => resolve({ code: 0 }));
+      req.end();
+    });
+    check();
+    if (answer.code === 204) {
+      assert.equal(answer.ready, target);
+      assert(Date.now() < until);
+      return;
+    }
+    if (![0, 404, 502, 503, 504].includes(answer.code)) throw Error('Unexpected readiness status');
+    await sleep(4000);
+  }
+  throw Error('Readiness expired');
 }
 
 async function open() {
@@ -344,6 +388,8 @@ async function resolveReceipts() {
 }
 
 try {
+  if (auto) await awaitChannel();
+  phase = 'connect';
   await open();
   phase = 'handshake';
   const mine = randomBytes(16).toString('hex');

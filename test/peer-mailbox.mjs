@@ -22,6 +22,9 @@ const directions = ['host', 'mini'].map((role) => ({
   queued: [],
   wait: null,
 }));
+const ready = createHash('sha256')
+  .update(JSON.stringify(['ready', cfg.suite, cfg.hostID, cfg.miniID]))
+  .digest('hex');
 const max = 33000;
 let count = 0;
 let closed = false;
@@ -56,9 +59,22 @@ const server = createServer(
         req.url !== root ||
         req.headers.origin ||
         req.headers.cookie ||
-        !['GET', 'POST'].includes(req.method)
+        !['GET', 'POST', 'HEAD'].includes(req.method)
       )
         return respond(res, 404);
+      if (req.method === 'HEAD') {
+        if (
+          req.headers.authorization ||
+          req.headers['x-concord-test'] !== ready ||
+          req.headers['content-length'] ||
+          req.headers['transfer-encoding'] ||
+          ++count > 2200
+        )
+          return respond(res, 404);
+        res.writeHead(204, { 'Cache-Control': 'private, no-store', 'X-Concord-Ready': ready });
+        res.end();
+        return;
+      }
       const auth = req.headers.authorization || '';
       if (!/^Bearer [a-f0-9]{64}$/.test(auth)) return respond(res, 404);
       const digest = createHash('sha256').update(auth.slice(7)).digest();
