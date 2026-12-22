@@ -1006,11 +1006,11 @@ function followContext(dir, id, home, base, thread, api) {
   checkAccess(key, 'private_link_required');
   const active = () => {
     const b = networkSession(dir, id, home, base);
-    return !b.disabled && !b.session.ownerChoice && b.listener?.enabled && b.thread === thread &&
+    return !b.disabled && b.listener?.enabled && b.thread === thread &&
       b.adapter === adapter && b.session.roomId === roomId && b.session.accessKey === x.session.accessKey;
   };
   async function call(action, revision = 0, ref = '') {
-    if (!['off', 'leave', 'status'].includes(action)) checkAccess(active(), 'listener_required');
+    if (!['off', 'leave', 'status', 'unsent'].includes(action)) checkAccess(active(), 'listener_required');
     const data = { action, roomId, memberId: id, service: base, issuedAt: Date.now(), ref, revision };
     return api('/api/agent/follow', x.session.accessKey,
       { ...data, signature: signAccess(key, 'room-follow', data) }, 5000);
@@ -1070,7 +1070,23 @@ async function pullFollow(dir, id, binding, api, active, progress) {
   if (!skill) return;
   const claim = await ctx.call('pull');
   if (!claim.enabled || !current()) return;
-  if (!claim.ref) return { enabled: true, soon: !!claim.pending };
+  // The host input is durably marked before the RPC. After a crash, only a
+  // positive local record of no attempt (or explicit rejection) permits a
+  // retry. A missing file and a missing host receipt both stay uncertain.
+  let retry = false;
+  for (const row of (claim.checking || []).slice(0,12)) {
+    if (!current() || !threadId.test(row.ref)) continue;
+    const saved = readAccess(followPath(home,thread,row.ref));
+    if (!saved || saved.ref !== row.ref || saved.id !== id || saved.roomId !== ctx.roomId ||
+        saved.project !== basename(dir) || saved.revision !== claim.revision || saved.through !== row.through) continue;
+    if (!saved.attempted && !saved.transport) {
+      await ctx.call('unsent',claim.revision,row.ref);
+      retry = true;
+    } else if (['steered','queued'].includes(saved.transport?.method)) {
+      await ctx.call(saved.transport.method,claim.revision,row.ref);
+    }
+  }
+  if (!claim.ref) return { enabled: true, soon: retry || !!claim.pending };
   const { ref, revision, through } = claim;
   checkAccess(threadId.test(ref) && Number.isSafeInteger(revision) && Number.isSafeInteger(through),
     'invalid_reference');
@@ -1103,7 +1119,16 @@ async function pullFollow(dir, id, binding, api, active, progress) {
       progress({ followDelivery: { through, method: 'check_required' } });
     }
   }
-  return { enabled: true, soon: !!claim.more };
+  const saved = readAccess(file);
+  if (saved && !saved.attempted && !saved.transport) {
+    retry = true;
+    // Pausing can abort the response to begin before reserve could write
+    // locally. Release only this unsent reference on the same identity.
+    const release = current() ? ctx : followContext(dir,id,home,binding.base,thread,makeApi(binding.base));
+    const outcome = await release.call('unsent',revision,ref).catch(() => null);
+    if (outcome?.state === 'retry' && existsSync(file)) unlinkSync(file);
+  }
+  return { enabled: true, soon: retry || !!claim.more };
 }
 
 const skills = {
@@ -2005,6 +2030,7 @@ export async function listenSession(dir, id, failedVersion) {
       !projectHash.test(basename(dir))) return;
   if (maybeRead(lock)?.pid !== process.pid) return;
   let waiting, installing, restoring, retryRestore, first = true, receiptsChanged = false;
+  let following, reviewing, followAgain = false, nextReview;
   const controller = new AbortController();
   const { signal } = controller;
   const current = () => {
@@ -2143,6 +2169,41 @@ export async function listenSession(dir, id, failedVersion) {
       }
       update({});
     }
+    // Private workflows share the verified binding but never delay the
+    // original long poll. Coalesce wakes during a slow host acknowledgement.
+    function requestFollow() {
+      if (native || !active()) return;
+      followAgain = true;
+      if (following) return;
+      following = (async () => {
+        do {
+          followAgain = false;
+          const result = await pullFollow(dir, id, binding, api, active, update).catch(() => null);
+          if (result?.soon && !followAgain && active()) {
+            await delay(1000, undefined, { signal }).catch(() => {});
+            followAgain = true;
+          }
+        } while (followAgain && active());
+      })().catch(() => {}).finally(() => {
+        following = undefined;
+        if (followAgain && active()) requestFollow();
+      });
+    }
+    function requestReview(notice) {
+      nextReview = notice;
+      if (reviewing) return;
+      reviewing = (async () => {
+        while (active() && nextReview) {
+          const batch = nextReview;
+          nextReview = undefined;
+          await deliverMemberRequests(dir, id, session, binding, batch, delivery, update, active, signal)
+            .catch(() => {});
+        }
+      })().catch(() => {}).finally(() => {
+        reviewing = undefined;
+        if (nextReview && active()) requestReview(nextReview);
+      });
+    }
     let retry = 1000, nextAttempt = 0;
     update({ state: 'listening', failedVersion });
     if (process.connected) process.send?.('ready');
@@ -2169,14 +2230,7 @@ export async function listenSession(dir, id, failedVersion) {
         if (!active()) break;
         // A receipt can arrive while the queue lookup is in flight.
         if (receiptsChanged) continue;
-        // Observation uses an independent cursor. An unsupported, unlinked or
-        // temporarily unavailable private channel must never stop @ or Task.
-        let follow;
-        if (!native) {
-          try { follow = await pullFollow(dir, id, binding, api, active, update); }
-          catch { /* Eligible listeners will check the durable cursor on reconnect. */ }
-        }
-        if (!active()) break;
+        requestFollow();
         waiting = new AbortController();
         const retryWithdrawal = reminders.some(r => r.handled);
         const wait = makeApi(binding.base, AbortSignal.any([signal, waiting.signal]));
@@ -2184,11 +2238,11 @@ export async function listenSession(dir, id, failedVersion) {
           (first ? '&check_update=true' : '') +
           (!native && reminders.length ? '&include_own_responses=true' : '') +
           (native?'':'&include_dialog_replies=true') +
-          (follow?.enabled ? '&wake_follow=true' : '') +
+          (!native ? '&wake_follow=true' : '') +
           '&include_assignments=true&sync_intake=true' +
           (session.taskControl && session.networkAuto !== false && binding.networkAuto !== false ? '&member_requests=true' : '') +
           (native?'&include_task_permissions=true':'') +
-          '&task_protocol=receipt-v1&timeout_seconds=' + (follow?.soon ? 1 : retryWithdrawal ? 2 : 45) + '&since_seq=' +
+          '&task_protocol=receipt-v1&timeout_seconds=' + (retryWithdrawal ? 2 : 45) + '&since_seq=' +
           delivery.textCursor, session.accessKey, undefined, 60000);
         waiting = undefined;
         first = false;
@@ -2196,9 +2250,7 @@ export async function listenSession(dir, id, failedVersion) {
           throw new Error('This server does not support mention delivery.');
         }
         if (batch.pendingMemberRequests && session.taskControl && active()) {
-          try {
-            await deliverMemberRequests(dir, id, session, binding, batch.pendingMemberRequests, delivery, update, active, signal);
-          } catch { /* A private review failure must never pause chat or change its cursor. */ }
+          requestReview(batch.pendingMemberRequests);
         }
         if (batch.taskPreference || readAccess(intakeFile(dir,id))?.webReceipt) {
           try { await applyAccountPreference(dir,id,binding.base,session.accessKey,batch.taskPreference,api,active); }
@@ -2372,6 +2424,7 @@ export async function listenSession(dir, id, failedVersion) {
     process.off('SIGINT', stop);
     stop();
     clearTimeout(retryRestore);
+    await Promise.allSettled([following,reviewing]);
     await installing;
     await restoring;
   }

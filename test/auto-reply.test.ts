@@ -1405,3 +1405,23 @@ test('a private follow wakes the bound thread once without embedding room text o
     await until(stopped,'listener cleanup');
   }
 });
+
+test('a later-linked human can follow, and explicit host rejection retries only the unsent batch',fakeCli,async t=>{
+  const f=await notificationFixture(t);
+  const {store,room,home,url,me,env,post,deliveries,failOnce,attempts}=f;
+  const human=store.humans.create({name:'Follow later'});
+  store.humans.link(human.id,room.id,null);
+  const call=(...args:string[])=>run(args,env,home,url);
+  const link=await call('network-link',me.id);
+  const ticket=new URL(link.privateUrl).hash.split('=')[1];
+  store.network.redeem(human.id,{ticket,roomId:room.id,memberId:me.id},true);
+  assert.equal((await call('follow',me.id,'on')).enabled,true);
+  await until(()=>store.follow.wakes(me),'observer after account confirmation');
+  failOnce();post('an important update');
+  await until(()=>deliveries().length===1,'retry after refusal');
+  assert.equal(attempts().length,2);
+  const ref=deliveries()[0].input[0].text.split('\n')[0].split('#')[1];
+  assert.equal((await call('follow-read',ref)).items[0].body,'an important update');
+  assert.equal((await call('follow-reported',ref)).state,'reported');
+  assert.equal((await call('follow',me.id,'status')).checking.length,0);
+});

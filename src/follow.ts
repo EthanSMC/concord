@@ -6,7 +6,7 @@ import type { ChannelStore } from './store.js';
 import type { Member } from './types.js';
 
 const packet = z.strictObject({
-  action: z.enum(['on', 'off', 'status', 'pull', 'leave', 'begin', 'steered', 'queued', 'read', 'reported']),
+  action: z.enum(['on', 'off', 'status', 'pull', 'leave', 'begin', 'unsent', 'steered', 'queued', 'read', 'reported']),
   service: z.string().max(256),
   roomId: z.string().regex(/^room_[a-f0-9]{12}$/),
   memberId: z.string().regex(/^mem_[a-f0-9]{12}$/),
@@ -38,6 +38,11 @@ export class RoomFollow {
         UNIQUE(person,room,start)
       );
       CREATE INDEX IF NOT EXISTS follow_pending ON follow_batches(person,room,state);
+      CREATE TRIGGER IF NOT EXISTS follow_membership_ended AFTER DELETE ON human_rooms BEGIN
+        DELETE FROM follow_batches WHERE person=OLD.human_id AND room=OLD.room_id;
+        UPDATE room_follow SET revision=revision+1,opener=NULL,cursor=0
+          WHERE person=OLD.human_id AND room=OLD.room_id;
+      END;
     `);
   }
 
@@ -88,7 +93,7 @@ export class RoomFollow {
       const setting = this.settings(person, room);
       if (action === 'leave') {
         this.forget(id);
-        this.db.prepare("DELETE FROM follow_batches WHERE person=? AND room=? AND reporter=? AND state='reserved'")
+        this.db.prepare("UPDATE follow_batches SET state='retry',until=0 WHERE person=? AND room=? AND reporter=? AND state='reserved'")
           .run(person, room, id);
         return { state: 'paused' };
       }
@@ -107,18 +112,23 @@ export class RoomFollow {
         }
       }
       const status = { enabled: !!setting.opener, revision: setting.revision };
+      const checking = () => this.db.prepare("SELECT id AS ref, end AS through FROM follow_batches " +
+        "WHERE person=? AND room=? AND reporter=? AND state='checking' ORDER BY end DESC LIMIT 12")
+        .all(person, room, id);
       if (action === 'on' || action === 'off' || action === 'status') {
         const rows = this.db.prepare(`SELECT state,count(*) AS n FROM follow_batches
           WHERE person=? AND room=? GROUP BY state`).all(person, room);
-        return { ...status, cursor: setting.cursor, batches: Object.fromEntries(rows.map(r => [r.state,r.n])) };
+        return { ...status, cursor: setting.cursor, checking: checking(), batches: Object.fromEntries(rows.map(r => [r.state,r.n])) };
       }
       requireAccess(current.status !== 'offline');
       if (action === 'pull') {
         requireAccess(!ref);
-        if (!setting.opener) return status;
+        // A linked listener may already be waiting when another session
+        // turns on following. Keep only volatile eligibility, never content.
         for (const [k,v] of this.live) if (v.expires <= now) this.live.delete(k);
         this.live.set(id, { person, room, expires: now + 75_000 });
-        return { ...status, ...this.reserve(m, person, setting, now) };
+        if (!setting.opener) return status;
+        return { ...status, checking: checking(), ...this.reserve(m, person, setting, now) };
       }
       requireAccess(ref && setting.opener && revision === setting.revision, 'not_available', 409);
       const batch = this.db.prepare('SELECT * FROM follow_batches WHERE id=? AND person=? AND room=? AND reporter=?')
@@ -130,18 +140,26 @@ export class RoomFollow {
         // A locally confirmed refusal can fall back from live to queue on the
         // same submission. A new pull can never return a begun batch.
         if (batch.state === 'reserved') {
-          requireAccess(setting.cursor === batch.start);
+          requireAccess(setting.cursor === batch.start || setting.cursor >= batch.end);
           this.db.prepare("UPDATE follow_batches SET state='checking' WHERE id=?").run(ref);
-          this.db.prepare('UPDATE room_follow SET cursor=? WHERE person=? AND room=?').run(batch.end, person, room);
+          this.db.prepare('UPDATE room_follow SET cursor=MAX(cursor,?) WHERE person=? AND room=?').run(batch.end, person, room);
         }
         return { state: 'checking', ref };
       }
-      requireAccess(batch.state !== 'reserved', 'not_available', 409);
+      if (action === 'unsent') {
+        // Only the selected, authenticated session may certify that the host
+        // never received a write. A timeout by itself is insufficient.
+        requireAccess(['reserved','checking'].includes(batch.state), 'not_available', 409);
+        this.db.prepare("UPDATE follow_batches SET state='retry',until=? WHERE id=?").run(now+5000,ref);
+        return { state: 'retry' };
+      }
+      requireAccess(!['reserved', 'retry'].includes(batch.state), 'not_available', 409);
       if (batch.state === 'reported') return { state: 'reported' };
       if (action === 'read') {
         const page = this.store.observe(current, batch.start);
         const items = page.items.filter(item => item.seq <= batch.end);
         requireAccess(items.length && items.at(-1)?.seq === batch.end, 'not_available', 409);
+        if (batch.state === 'checking') this.db.prepare("UPDATE follow_batches SET state='opened' WHERE id=?").run(ref);
         return { ref, roomId: room, state: 'ready', untrusted: true, readOnly: true, items };
       }
       requireAccess(action === 'reported' || action === 'steered' || action === 'queued');
@@ -164,8 +182,17 @@ export class RoomFollow {
     if (pending) {
       // Do not hand the same reservation to a second process. A dead process
       // loses only its time-limited, never-started reservation.
-      if (pending.until > now && this.eligible(pending.reporter, person, room, now)) return {};
-      this.db.prepare('DELETE FROM follow_batches WHERE id=?').run(pending.id);
+      if (pending.until > now && this.eligible(pending.reporter, person, room, now)) return { pending:true };
+      this.db.prepare("UPDATE follow_batches SET state='retry',until=0 WHERE id=?").run(pending.id);
+    }
+    const retry = this.db.prepare("SELECT * FROM follow_batches WHERE person=? AND room=? AND state='retry' ORDER BY start LIMIT 1")
+      .get(person, room) as Claim | undefined;
+    if (retry) {
+      if (retry.reporter === m.id && retry.until > now) return { pending:true };
+      const ref = randomUUID();
+      this.db.prepare("UPDATE follow_batches SET id=?,reporter=?,state='reserved',until=? WHERE id=?")
+        .run(ref,m.id,now+30_000,retry.id);
+      return {ref, through:retry.end, more:true};
     }
     const page = this.store.observe(m, setting.cursor);
     if (!page.items.length) {

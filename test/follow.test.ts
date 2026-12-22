@@ -91,7 +91,8 @@ test('a task participant wins over the opener, public progress is retained witho
   const {store,a,b,room,post}=fixture(t);
   const peer=store.createMember(room.id,{agentTool:'codex',owner:'requester'});
   controller(store,b.member).except();
-  a.call('on');a.pull();b.pull();
+  assert.equal(b.pull().enabled,false);
+  a.call('on');a.pull();
   const task=assignTask(store,peer,{task:'review release',to:b.member.handle});
   updateTask(store,b.member,task.seq,{action:'accept'});
   updateTask(store,b.member,task.seq,{action:'finish',result:'private run output',summary:'verified'});
@@ -186,4 +187,54 @@ test('no bearer alone, ambient credentials, mismatched session or malformed proo
     assert.equal((await request(a.member.token,data)).status,200);
     assert.equal((await request(a.member.token,data)).status,409);
   } finally {await server.stop();}
+});
+
+test('only a confirmed non-write can retry and an older range never rewinds the cursor',t=>{
+  const {a,b,post}=fixture(t);
+  a.call('on');a.pull();b.pull();post('one');
+  const first=a.pull();
+  a.step('begin',first);
+  assert.equal(a.call('status').checking[0].ref,first.ref);
+  assert.equal(b.call('status').checking.length,0);
+  post('two');
+  const second=a.pull();
+  a.step('begin',second);
+  a.step('queued',second);
+  assert.throws(()=>a.step('unsent',second));
+  assert.equal(a.step('unsent',first).state,'retry');
+  assert.throws(()=>a.step('read',first));
+  const next=b.pull();
+  assert(next.ref && next.ref!==first.ref);
+  b.step('begin',next);
+  assert.equal(b.call('status').cursor,second.through);
+  assert.deepEqual(b.step('read',next).items.map((i:any)=>i.body),['one']);
+  assert.throws(()=>b.step('unsent',next));
+  assert(!a.pull().ref);
+});
+
+test('losing human room access invalidates old batches and requires a fresh opt-in after rejoining',t=>{
+  const {store,room,account,joinAgent,post}=fixture(t);
+  const person=account('guest');
+  const human=store.humans.access(person,room.id)!.memberId!;
+  const client=joinAgent('helper',person);
+  const proof=client.signed('on');
+  store.follow.handle(client.member,'https://example.org',proof);
+  post('first');const c=client.pull();
+  client.step('begin',c);
+  store.revokeMember(room.id,human);
+  assert.throws(()=>client.step('read',c));
+  post('outside grant');
+  const replacement=store.createMember(room.id,{agentTool:'human',owner:'next'});
+  store.humans.link(person,room.id,replacement.id);
+  assert.throws(()=>client.step('read',c));
+  assert.throws(()=>store.follow.handle(client.member,'https://example.org',proof));
+  assert.equal(client.pull().enabled,false);
+  const after=client.call('status');
+  assert.equal(after.checking.length,0);
+  client.call('on',after.revision);
+  assert(!client.pull().ref);
+  post('since new consent');
+  const next=client.pull();
+  client.step('begin',next);
+  assert.deepEqual(client.step('read',next).items.map((i:any)=>i.body),['since new consent']);
 });
