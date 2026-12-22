@@ -1891,13 +1891,14 @@ function createNetworkHome() {
   });
 
   const deviceApi = body => humanRequest('human/network/device', 'POST', body);
+  const projectApi = body => humanRequest('human/network/project', 'POST', body);
   async function devices() {
     const box = $('deviceList'), who = person?.id;
     const stillHere = () => who && who === person?.id && $('personalSettings').open && !$('humanProfile').hidden;
     if (!stillHere()) return;
     box.textContent = t('Checking devices…', '正在核对设备…');
     try {
-      const data = await deviceApi({ action: 'list' });
+      const [data, choices] = await Promise.all([deviceApi({ action: 'list' }), projectApi({ action: 'list' })]);
       if (!stillHere()) return;
       box.innerHTML = '<p class="hint">' +
         t('Removing a device stops recognition and new applications. Existing room access stays unchanged.',
@@ -1917,6 +1918,23 @@ function createNetworkHome() {
             if (stillHere()) await devices();
           } catch {
             if (stillHere()) box.textContent = t('Reopen to verify the device.', '请重新展开核对设备。');
+          }
+        };
+        box.appendChild(row);
+      }
+      for (const item of choices.projects) {
+        const row = document.createElement('div');
+        row.className = 'stack';
+        row.innerHTML = '<strong>' + esc(item.room) + ' · ' + esc(item.device) + '</strong><span class="hint">' +
+          esc(item.repoUrl) + ' · ' + esc(item.code) + '</span><button type="button" class="btn">' +
+          t('Stop automatic requests', '停止自动申请') + '</button>';
+        row.querySelector('button').onclick = async () => {
+          if (!stillHere()) return;
+          try {
+            await projectApi({ action: 'revoke', consentId: item.consentId });
+            if (stillHere()) await devices();
+          } catch {
+            if (stillHere()) box.textContent = t('Reopen to verify the project.', '请重新展开核对项目。');
           }
         };
         box.appendChild(row);
@@ -1953,6 +1971,18 @@ function createNetworkHome() {
     };
     if (expiresIn <= 0 && !pending.busy) return expire();
     expiryTimer = setTimeout(expire, Math.max(1, expiresIn));
+    if (link.project) {
+      const info = link.info;
+      box.innerHTML = '<h2>' + t('Allow new conversations here to apply?', '允许这个工作区的新对话自动申请？') +
+        '</h2><p><b>' + esc(person.profile.name) + ' · ' + esc(info.device) + ' · ' + esc(info.code) + '</b></p><p>' +
+        esc(info.repoUrl) + ' → ' + esc(info.room) + ' · ' + esc(info.roomId) + '</p><p>' +
+        t('Until ', '有效至 ') + esc(new Date(info.until).toLocaleString()) + ' · ' +
+        t('New conversations on this device may apply as you. A request gives no access.',
+          '这台设备上的新对话可以本人身份申请，申请本身不授予权限。') +
+        '</p>' + cmd('approve', t('Enable requests', '允许自动申请'), 'cn-primary') +
+        cmd('dismiss', t('Cancel', '取消'));
+      return;
+    }
     if (link.device) {
       const { label, tool, code } = link.info;
       box.innerHTML = '<h2>' + t('Recognize me on this personal device?', '在这台个人设备上识别我？') +
@@ -2081,6 +2111,16 @@ function createNetworkHome() {
     now.busy = true;
     if (commit) el('confirm').textContent = t('Linking…', '正在关联…');
     try {
+      if (now.project) {
+        const scope = now.info;
+        const info = await projectApi({ action: commit ? 'confirm' : 'preview', ticket: now.ticket,
+          ...(commit && { consentId: scope.consentId, roomId: scope.roomId, deviceId: scope.deviceId,
+            project: scope.project, fingerprint: scope.fingerprint, automatic: true }) });
+        if (!current(generation) || link !== now) return;
+        if (commit) link = { message: t('Automatic requests enabled.', '已允许新对话自动申请。') };
+        else now.info = info;
+        return;
+      }
       if (now.device) {
         const info = await deviceApi({ action: commit ? 'confirm' : 'preview', ticket: now.ticket,
           ...(commit && { personal: true, code: now.info.code }) });
@@ -2428,6 +2468,7 @@ function createNetworkHome() {
           });
           return;
         }
+        if (link?.project && link.ticket) void projectApi({ action: 'cancel', ticket: link.ticket }).catch(() => {});
         if (link?.device && link.ticket) void deviceApi({ action: 'cancel', ticket: link.ticket }).catch(() => {});
         link = null;
         return showLink();

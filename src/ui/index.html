@@ -3033,9 +3033,10 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         $('publicUrlInput').value = savedUrl || window.location.origin;
         $('tunnelCmd').textContent = `cloudflared tunnel --url ${window.location.origin}`;
 
-        if (cloud && /^#network(?:-batch|-device)?=/.test(location.hash)) {
+        if (cloud && /^#network(?:-batch|-device|-project)?=/.test(location.hash)) {
           pendingNetwork = { ticket: location.hash.slice(location.hash.indexOf('=') + 1),
-            batch: location.hash.startsWith('#network-batch='), device: location.hash.startsWith('#network-device=') };
+            batch: location.hash.startsWith('#network-batch='), device: location.hash.startsWith('#network-device='),
+            project: location.hash.startsWith('#network-project=') };
           history.replaceState({}, '', '/');
           return openHumanGate();
         }
@@ -5192,7 +5193,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       });
 
       window.addEventListener('hashchange', () => {
-        if (location.hash.startsWith('#owner=') || /^#network(?:-batch|-device)?=/.test(location.hash) || location.hash === '#login') location.reload();
+        if (location.hash.startsWith('#owner=') || /^#network(?:-batch|-device|-project)?=/.test(location.hash) || location.hash === '#login') location.reload();
       });
       /* Hosted network view */
       const networkHome = cloud && typeof createNetworkHome === 'function' ? createNetworkHome() : null;

@@ -387,10 +387,11 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
       if (store.hosted && req.method === 'POST' && pathname === '/api/session/close-review') {
         return sendJson(res, 200, store.network.closeReview(await readJsonBody(req, 256)));
       }
-      if (store.hosted && req.method === 'POST' && pathname === '/api/session/device') {
+      if (store.hosted && req.method === 'POST' && ['/api/session/device', '/api/session/project'].includes(pathname)) {
         if (req.headers.authorization || req.headers.cookie) return sendJson(res, 403, { error: 'proof_required' });
         const data = await readJsonBody(req, 2048);
-        return sendJson(res, 200, store.sessionDevices.prove(data, expectedOrigin));
+        const handler = pathname.endsWith('/device') ? store.sessionDevices : store.sessionProjects;
+        return sendJson(res, 200, handler.prove(data, expectedOrigin));
       }
 
       // Do not accept a dashboard cookie, URL key or join token here. New
@@ -587,11 +588,12 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         if (req.method === 'GET' && pathname === '/api/human/rooms') {
           return sendJson(res, 200, { id, rooms: people.rooms(id, true) });
         }
-        if (post && pathname === '/api/human/network/device') {
+        if (post && ['/api/human/network/device', '/api/human/network/project'].includes(pathname)) {
           if (!session || origin !== expectedOrigin || req.headers['content-type']?.split(';')[0].trim() !== 'application/json') {
             return sendJson(res, 403, { error: 'human_session_required' });
           }
-          return sendJson(res, 200, store.sessionDevices.manage(id, data, expectedOrigin));
+          const handler = pathname.endsWith('/device') ? store.sessionDevices : store.sessionProjects;
+          return sendJson(res, 200, handler.manage(id, data, expectedOrigin));
         }
         if (post && pathname === '/api/human/owner-claim') {
           if (session && (origin !== expectedOrigin || req.headers['content-type']?.split(';')[0].trim() !== 'application/json')) {

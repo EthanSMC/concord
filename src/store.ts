@@ -1,4 +1,5 @@
 import { Humans, type Profile } from './humans.js';
+import { SessionProjects } from './session-projects.js';
 import { SessionDevices } from './session-devices.js';
 import { AgentNetwork } from './network.js';
 import { OwnerClaims } from './owner-claims.js';
@@ -108,6 +109,7 @@ export class ChannelStore {
   readonly humans: Humans;
   readonly network: AgentNetwork;
   readonly sessionDevices: SessionDevices;
+  readonly sessionProjects: SessionProjects;
   readonly ownerClaims: OwnerClaims;
   readonly delegations: Delegations;
   readonly intake: TaskIntake;
@@ -164,6 +166,7 @@ export class ChannelStore {
     this.workRouting = new WorkRouting(this.db, this);
     this.network = new AgentNetwork(this.db, this, this.queued);
     this.sessionDevices = new SessionDevices(this.db, this);
+    this.sessionProjects = new SessionProjects(this.db, this);
     this.ownerClaims = new OwnerClaims(this.db, this);
     this.proposals = new Proposals(this.db);
     // Bound the hosted database to 2 GiB with SQLite's default 4 KiB pages.
