@@ -5435,6 +5435,22 @@ async function concordIt(dir, id, args, env, home, base, input) {
 export async function run(args, env, home, base = hosted, input = process.stdin) {
   const [action = 'connect', id, ...rest] = args;
   if (['--version', '-v', 'version'].includes(action)) return clientVersion;
+  // Process usage before consulting Git, room files, environment or the service.
+  // Never interpret a switch as a tool name. Message bodies stay literal.
+  const entry = ['connect', 'join', 'discover', 'create-project', 'listen'].includes(action);
+  if (['--help', '-h', 'help'].includes(action) ||
+      (entry && (!id?.trim() || id === 'help' || args.includes('--help') || args.includes('-h')))) {
+    return { state: 'help', clientVersion, sent: false, commands: {
+      check: 'guide TOOL',
+      apply: 'discover TOOL --repo owner/repo --wait 0',
+      invite: 'join TOOL room_ID',
+      resume: 'listen MEMBER',
+      verify: 'status MEMBER',
+      createProject: 'create-project TOOL --repo owner/repo',
+      createPrivate: 'connect TOOL --private',
+    }, next: 'Use your actual tool (for example dsh) in the target checkout. For an authorized project application use discover, without a Human Key. An invitation needs the exact room and private invite. Resume an existing member in the original session. Only create when expressly asked.' };
+  }
+  if (entry && id.trim().startsWith('-')) throw new Error('Expected a tool or existing member ID. Use --help.');
   if (action === 'propose' && (!id || id === '--public')) {
     if (!id || rest.length) throw new Error('Use propose --public with only public JSON on stdin.');
     return submitPublicProposal(makeApi(base), await readPublicProposal(input));

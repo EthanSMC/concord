@@ -181,6 +181,37 @@ test('standalone connector reuses the local room, joins by invite and finishes a
   assert.equal((await run(['connect', 'cloud'], {}, peer, url)).roomId, a.roomId);
 });
 
+test('onboarding help is local and cannot register a member even with a saved room or invite', async t => {
+  const { dir, url, store } = await setup(t);
+  const room = store.createRoom('Example');
+  const env = { CONCORD_JOIN_KEY:room.joinToken, CONCORD_LISTEN:'0' };
+  const original = await run(['join','dsh',room.id],env,dir,url);
+  const guard = t.mock.method(globalThis,'fetch',async () => { throw new Error('Help contacted a service'); });
+  try {
+    for (const args of [[], ['--help'], ['-h'], ['connect'], ['connect','--help'], ['connect','dsh','--help'],
+      ['join','--help',room.id], ['discover','dsh','-h'], ['listen',original.session,'--help']]) {
+      for (const settings of [{}, env]) {
+        const view = await run(args,settings,dir,url);
+        assert.equal(view.state,'help');
+        assert.equal(view.sent,false);
+        assert.match(view.commands.apply,/^discover /);
+        assert.match(view.commands.resume,/^listen /);
+        assert.ok(!JSON.stringify(view).includes(room.id));
+        assert.ok(!JSON.stringify(view).includes(room.joinToken));
+      }
+    }
+    const noHome = join(dir,'absent');
+    const restricted = new Proxy({}, {get(){throw new Error('Tried to read environment');}});
+    assert.equal((await run(['connect','--help'],restricted,noHome,url)).state,'help');
+    await assert.rejects(run(['connect','--other'],env,noHome,url), /--help/);
+    assert.equal(existsSync(noHome),false);
+    assert.equal(guard.mock.callCount(),0);
+    assert.equal(store.listPublicMembers(room.id).length,1);
+  } finally { guard.mock.restore(); }
+  const sent = await run(['post',original.session,'--help'],env,dir,url);
+  assert.equal(sent.message.body,'--help');
+});
+
 test('cloud handoffs return only the trusted login URL and never create local browser launchers or pair codes', async t => {
   const {dir,url,store}=await setup(t);
   const a=await run(['connect','codex','--private'],{},dir,url);
