@@ -12,6 +12,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { ChannelStore } from '../src/store.js';
 import { assignTask } from '../src/assignments.js';
 import { run as client } from '../scripts/connect.mjs';
+import { recentPage } from './qa-diagnostics.js';
 import { drop, fixture, machine, origin } from './access-fixture.js';
 
 test('the standalone client starts from a linked directory and reports missing enrollment without credentials', t => {
@@ -194,10 +195,14 @@ test('recent history cannot be expanded by changing pagination cursors', async t
   for (let i = 0; i < 40; i++) post('later');
   const latest = await command(fresh, ['history', 'codex']);
   const before = (n: number) => command(fresh, ['history', 'codex', '--before', String(n)]);
-  assert.equal(latest.messages.length, 20);
-  assert.equal(latest.messages.at(-1).body, 'm48');
-  assert.deepEqual((await before(latest.before)).messages.map((m: any) => m.body), ['m26', 'm27', 'm28']);
-  assert.deepEqual((await before(sent[25].seq)).messages, []);
+  recentPage('first', latest, 20);
+  const matches = (page: any, start: number) => page.messages.every((m: any, i: number) =>
+    m.messageSeq === sent[start + i].seq && m.body === 'm' + (start + i));
+  assert.ok(matches(latest, 29), 'recent history first range mismatch');
+  const previous = await before(latest.before);
+  recentPage('previous', previous, 3);
+  assert.ok(matches(previous, 26), 'recent history previous range mismatch');
+  recentPage('outside', await before(sent[25].seq), 0);
 });
 
 test('credentials, the current project, a trusted peer and an unambiguous room are all required', async t => {
