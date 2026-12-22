@@ -1775,6 +1775,10 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             <label><span data-zh="昵称">Name</span><input id="profileName" class="input" required autocomplete="nickname" maxlength="48" /></label>
           </div>
           <label><span data-zh="个人介绍（选填）">About you (optional)</span><input id="profileBio" maxlength="120" class="input" /></label>
+          <details id="personalSettings" hidden>
+            <summary data-zh="个人设备与项目">Personal devices and projects</summary>
+            <div class="stack" id="deviceList"></div>
+          </details>
           <div class="row"><button class="btn" type="button" id="cancelProfile" data-zh="返回">Back</button><button class="btn btn-primary" id="saveProfile" data-zh="保存">Save</button></div>
         </form>
         <div class="stack human-narrow" id="humanBackup" hidden>
@@ -2684,6 +2688,12 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         $('profileName').value = person?.profile.name || '';
         $('profileBio').value = person?.profile.bio || '';
         $('profileAvatar').value = person?.profile.avatar || '';
+        $('personalSettings').hidden = !person || !networkHome;
+        $('personalSettings').open = false;
+        $('deviceList').replaceChildren();
+        $('personalSettings').ontoggle = () => {
+          if (person && $('personalSettings').open) networkHome?.devices();
+        };
         $('profileName').focus();
       }
       function humanHome() {
@@ -3023,9 +3033,9 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         $('publicUrlInput').value = savedUrl || window.location.origin;
         $('tunnelCmd').textContent = `cloudflared tunnel --url ${window.location.origin}`;
 
-        if (cloud && /^#network(?:-batch)?=/.test(location.hash)) {
+        if (cloud && /^#network(?:-batch|-device)?=/.test(location.hash)) {
           pendingNetwork = { ticket: location.hash.slice(location.hash.indexOf('=') + 1),
-            batch: location.hash.startsWith('#network-batch=') };
+            batch: location.hash.startsWith('#network-batch='), device: location.hash.startsWith('#network-device=') };
           history.replaceState({}, '', '/');
           return openHumanGate();
         }
@@ -5182,7 +5192,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       });
 
       window.addEventListener('hashchange', () => {
-        if (location.hash.startsWith('#owner=') || /^#network(?:-batch)?=/.test(location.hash) || location.hash === '#login') location.reload();
+        if (location.hash.startsWith('#owner=') || /^#network(?:-batch|-device)?=/.test(location.hash) || location.hash === '#login') location.reload();
       });
       /* Hosted network view */
       const networkHome = cloud && typeof createNetworkHome === 'function' ? createNetworkHome() : null;

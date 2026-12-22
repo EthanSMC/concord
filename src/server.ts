@@ -384,6 +384,12 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         return sendJson(res, 'reused' in result && !result.reused ? 201 : 200, result);
       }
 
+      if (store.hosted && req.method === 'POST' && pathname === '/api/session/device') {
+        if (req.headers.authorization || req.headers.cookie) return sendJson(res, 403, { error: 'proof_required' });
+        const data = await readJsonBody(req, 2048);
+        return sendJson(res, 200, store.sessionDevices.prove(data, expectedOrigin));
+      }
+
       // Do not accept a dashboard cookie, URL key or join token here. New
       // devices prove possession separately on every operation.
       const admission = pathname.match(/^\/api\/agent-access\/([a-z]+)$/);
@@ -577,6 +583,12 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         if (!id) return sendJson(res, 401, { error: 'Sign in with a human key.' });
         if (req.method === 'GET' && pathname === '/api/human/rooms') {
           return sendJson(res, 200, { id, rooms: people.rooms(id, true) });
+        }
+        if (post && pathname === '/api/human/network/device') {
+          if (!session || origin !== expectedOrigin || req.headers['content-type']?.split(';')[0].trim() !== 'application/json') {
+            return sendJson(res, 403, { error: 'human_session_required' });
+          }
+          return sendJson(res, 200, store.sessionDevices.manage(id, data, expectedOrigin));
         }
         if (post && pathname === '/api/human/owner-claim') {
           if (session && (origin !== expectedOrigin || req.headers['content-type']?.split(';')[0].trim() !== 'application/json')) {

@@ -32,7 +32,7 @@ const selection = preview.extend({
     .min(1)
     .max(200),
 });
-type Permit = z.infer<typeof subject> & { person: string; expires: number };
+type Permit = z.infer<typeof subject> & { person: string; expires: number; deviceId?: string };
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const lifetime = 5 * 60_000;
 
@@ -145,6 +145,7 @@ export class AgentNetwork {
         `SELECT DISTINCT m.room_id FROM network_members n
       JOIN members m ON m.id=n.member_id
       WHERE n.agent_id=? AND m.revoked_at IS NULL AND m.agent_tool!='human'
+        AND NOT EXISTS(SELECT 1 FROM session_device_links WHERE member_id=m.id)
         AND NOT EXISTS(SELECT 1 FROM admission_requests a WHERE a.member_id=m.id)`
       )
       .all(agentId);
@@ -166,7 +167,7 @@ export class AgentNetwork {
 
   // The listener can prove account access for exactly one identity without
   // retrieving the profile, room directory, or a reusable browser credential.
-  permit(person: string, body: unknown) {
+  permit(person: string, body: unknown, deviceId?: string) {
     const input = subject.safeParse(body);
     requireAccess(input.success, 'invalid_network_proof', 400);
     const { roomId, memberId } = input.data;
@@ -186,7 +187,7 @@ export class AgentNetwork {
     }
     requireAccess(this.permits.size < 6000, 'retry_later', 429);
     const permit = 'cnet_' + randomBytes(32).toString('base64url');
-    this.permits.set(digest(permit), { ...input.data, person, expires: now + 60000 });
+    this.permits.set(digest(permit), { ...input.data, person, deviceId, expires: now + 60000 });
     return { permit };
   }
 
@@ -213,7 +214,7 @@ export class AgentNetwork {
         checkSignature(purpose + '-device', fields, device, deviceSignature);
       }
       const existing = this.owner(memberId, publicKey);
-      let person = existing.person;
+      let person = existing.person, deviceId: string | undefined;
       if (permit) {
         const id = digest(permit);
         const auth = this.permits.get(id);
@@ -226,6 +227,10 @@ export class AgentNetwork {
           'invalid_permit'
         );
         this.permits.delete(id);
+        if (auth.deviceId) {
+          requireAccess(!batch && this.store.sessionDevices.active(auth.person, auth.deviceId), 'device_revoked');
+          deviceId = auth.deviceId;
+        }
         requireAccess(!person || person === auth.person, 'link_conflict', 409);
         person = auth.person;
       }
@@ -272,7 +277,9 @@ export class AgentNetwork {
       ) {
         return { state: 'unlinked', roomId, memberId };
       }
-      return this.attach(person, roomId, memberId, publicKey);
+      const linked = this.attach(person, roomId, memberId, publicKey);
+      if (deviceId) this.db.prepare('INSERT INTO session_device_links VALUES(?,?)').run(memberId, deviceId);
+      return linked;
     });
   }
 

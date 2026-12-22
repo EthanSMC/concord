@@ -1890,6 +1890,41 @@ function createNetworkHome() {
     void openMode(trigger.dataset.modeMember, trigger.dataset.modeRoom);
   });
 
+  const deviceApi = body => humanRequest('human/network/device', 'POST', body);
+  async function devices() {
+    const box = $('deviceList'), who = person?.id;
+    const stillHere = () => who && who === person?.id && $('personalSettings').open && !$('humanProfile').hidden;
+    if (!stillHere()) return;
+    box.textContent = t('Checking devices…', '正在核对设备…');
+    try {
+      const data = await deviceApi({ action: 'list' });
+      if (!stillHere()) return;
+      box.innerHTML = '<p class="hint">' +
+        t('Removing a device stops recognition and new applications. Existing room access stays unchanged.',
+          '撤销后停止识别和新申请，已有群成员权限保持不变。') + '</p>';
+      if (!data.devices.length) box.textContent = t('No personal devices.', '尚未确认个人设备。');
+      for (const item of data.devices) {
+        const row = document.createElement('div');
+        row.className = 'row';
+        row.innerHTML = '<span>' + esc(item.label) + ' · ' + esc(item.code) + '</span>' +
+          '<button type="button" class="btn">' + t('Remove', '撤销') + '</button>';
+        const remove = row.querySelector('button');
+        remove.onclick = async () => {
+          if (!stillHere()) return;
+          remove.disabled = true;
+          try {
+            await deviceApi({ action: 'revoke', deviceId: item.deviceId });
+            if (stillHere()) await devices();
+          } catch {
+            if (stillHere()) box.textContent = t('Reopen to verify the device.', '请重新展开核对设备。');
+          }
+        };
+        box.appendChild(row);
+      }
+    } catch {
+      if (stillHere()) box.textContent = t('Reopen to check your devices.', '请重新展开核对设备。');
+    }
+  }
   function showLink() {
     clearTimeout(expiryTimer);
     const box = el('confirm');
@@ -1918,6 +1953,16 @@ function createNetworkHome() {
     };
     if (expiresIn <= 0 && !pending.busy) return expire();
     expiryTimer = setTimeout(expire, Math.max(1, expiresIn));
+    if (link.device) {
+      const { label, tool, code } = link.info;
+      box.innerHTML = '<h2>' + t('Recognize me on this personal device?', '在这台个人设备上识别我？') +
+        '</h2><p><b>' + esc(person.profile.name) + ' · ' + esc(label) + ' · ' + esc(tool) + ' · ' + esc(code) +
+        '</b></p><p>' + t('Match the code in your private chat. This only identifies you. No room, task or signing access. Cancel on a shared computer.',
+          '请核对私聊中的设备和校验码。只用于识别本人，不授权入群、接任务或签名。共享设备请取消。') +
+        '</p>' + cmd('approve', t('This is my personal device', '确认是我的个人设备'), 'cn-primary') +
+        cmd('dismiss', t('Cancel', '取消'));
+      return;
+    }
     if (link.batch) {
       const { members, expiresAt } = link.info;
       const title = t('Link old sessions to ', '将旧会话关联到 ') + esc(person.profile.name) + t('?', '？');
@@ -2036,6 +2081,14 @@ function createNetworkHome() {
     now.busy = true;
     if (commit) el('confirm').textContent = t('Linking…', '正在关联…');
     try {
+      if (now.device) {
+        const info = await deviceApi({ action: commit ? 'confirm' : 'preview', ticket: now.ticket,
+          ...(commit && { personal: true, code: now.info.code }) });
+        if (!current(generation) || link !== now) return;
+        if (commit) link = { message: t('Personal device confirmed.', '已确认个人设备。') };
+        else now.info = info;
+        return;
+      }
       const target = !commit
         ? {}
         : now.batch
@@ -2360,6 +2413,7 @@ function createNetworkHome() {
       case 'approve':
         return checkLink(true);
       case 'dismiss':
+        if (link?.device && link.ticket) void deviceApi({ action: 'cancel', ticket: link.ticket }).catch(() => {});
         link = null;
         return showLink();
       case 'retry':
@@ -2433,5 +2487,5 @@ function createNetworkHome() {
       location.reload();
     }
   });
-  return { open, close, refresh, modeButton, closeMode, leaveForRoom, roomChoice, sessionMark, stateText };
+  return { open, close, refresh, devices, modeButton, closeMode, leaveForRoom, roomChoice, sessionMark, stateText };
 }
