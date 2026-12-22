@@ -102,7 +102,7 @@ export class AgentNetwork {
 
   roomControls(person: string, room: string) {
     if (!this.store.humans.access(person, room)) return [];
-    return this.db
+    const ordinary = this.db
       .prepare(
         `
       SELECT m.id AS memberId, w.mode AS pendingMode
@@ -118,6 +118,7 @@ export class AgentNetwork {
     `
       )
       .all(person, room, person, person);
+    return [...ordinary, ...this.store.intake.nativeControls(person,room)];
   }
 
   private owner(member: string, key: string) {

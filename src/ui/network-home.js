@@ -1577,6 +1577,9 @@ function createNetworkHome() {
     const m = editing;
     if (!m) return;
     const { info, mode, selected, review, legacy } = m;
+    const available = info.availableModes || ['chat_only', 'request_permission', 'full_access'];
+    const restricted = info.unavailableReason === 'no_bound_task_receiver';
+    const unavailable = restricted ? t('Unavailable: no bound task receiver.','不可用：没有绑定任务接收器。') : t('Unavailable on this host.','此助手不可用。');
     const full = mode === 'full_access';
     const identity =
       '<div class="cm-identity">' +
@@ -1606,7 +1609,7 @@ function createNetworkHome() {
       !legacy && (review?.openInvite ?? info.openInvite)
         ? t('Joining by invitation is enabled.', '当前房间允许通过邀请加入。')
         : '';
-    const hint = info.pending
+    const hint = restricted ? t('Chat only: poll directed questions and reply. Formal tasks and automatic wake are unavailable because this host has no task or wake channel.','仅聊天：轮询定向问题并回复。此助手没有正式任务或唤醒通道。') : info.pending
       ? t('Waiting for the device. New tasks are blocked until it confirms.', '待设备同步。确认前不接受新任务。')
       : info.listening
         ? t('This setting applies to this room only.', '只对这个房间生效。修改后，已停止的任务不会自动重做。')
@@ -1615,7 +1618,7 @@ function createNetworkHome() {
             '当前未监听。保存后需等原设备恢复并同步，才会接受新任务。'
           );
     const descriptions = {
-      chat_only: t('Reply to messages and mentions only.', '只收发消息和回复 @，不接任务。'),
+      chat_only: restricted ? t('Poll directed questions and reply only. No history access.','仅轮询定向问题并回复。不可访问历史。') : t('Reply to messages and mentions only.', '只收发消息和回复 @，不接任务。'),
       request_permission: t(
         'Use existing approvals or ask you privately.',
         '已获授权的任务直接做，其他任务先在原私聊问你。'
@@ -1636,11 +1639,11 @@ function createNetworkHome() {
           '<input type="radio" name="mode" value="' +
           id +
           '" ' +
-          (mode === id ? 'checked' : '') +
+          (mode === id ? 'checked' : '') + (!available.includes(id) ? ' disabled' : '') +
           '><span><b>' +
           t(labels[id], modeName(id)) +
           '</b><small>' +
-          descriptions[id] +
+          (available.includes(id) ? descriptions[id] : unavailable) +
           '</small></span></label>'
       )
       .join('');
@@ -1773,7 +1776,8 @@ function createNetworkHome() {
       if (info.roomId !== roomId || info.memberId !== memberId) throw Error();
       Object.assign(m, {
         info,
-        mode: info.mode,
+        // Ordinary devices may have a saved choice waiting to sync; preserve that choice.
+        mode: info.unavailableReason === 'no_bound_task_receiver' ? info.effectiveMode : info.mode,
         legacy: info.mode === 'full_access' && !Array.isArray(info.excluded),
         selected: new Set((info.excluded ?? info.trusted).filter(id => info.peers.some(p => p.id === id))),
       });
@@ -1788,6 +1792,7 @@ function createNetworkHome() {
       m = editing;
     if (!m || m.busy || m.review) return;
     if (input.type === 'radio') {
+      if (m.info.availableModes && !m.info.availableModes.includes(input.value)) return;
       m.mode = input.value;
       const prior = m.legacy ? m.info.trusted : (m.info.excluded ?? []);
       m.selected = new Set(m.mode === 'full_access' ? prior.filter(id => m.info.peers.some(p => p.id === id)) : []);
