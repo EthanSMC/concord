@@ -72,6 +72,22 @@ test('a private decision is offered once, defaults off, and never shares the loc
   }
 });
 
+test('retiring an old request on opening full access does not tell the sender intake is closed',async t=>{
+  const {command,send,receiver,sender,store,room}=await fixture(t);
+  await command(['task-mode',receiver.id,'request_permission']);
+  const prior=send('waiting-before-change');
+  assert.equal(prior.receipt?.permission,'waiting');
+  const change=await command(['task-mode',receiver.id,'full_access','--except']);
+  assert(change.synced && change.tasksEnabled && change.declined===1);
+  const row=taskReceipt(store,sender,prior.seq)!;
+  assert.equal(row.status,'task_declined');
+  assert.doesNotMatch(row.publicSummary!,/已关闭/);
+  assert.match(row.publicSummary!,/权限.*退回/);
+  assert.equal(send('waiting-before-change').seq,prior.seq);
+  assert.equal(store.taskPage(room.id).tasks[0].updates.length,1);
+  assert.equal(send('new-after-change').receipt?.permission,'allowed');
+});
+
 test('closing declines unaccepted work and stops started work until its owner explicitly permits resumption',async t=>{
   const {command,send,receiver,sender,store,room,post}=await fixture(t);
   await command(['task-mode',receiver.id,'full_access',sender.id]);
@@ -83,6 +99,7 @@ test('closing declines unaccepted work and stops started work until its owner ex
   assert.equal(stop.inProgress,1);
   assert.deepEqual(stop.activeTasks,[claimed.seq]);
   assert.equal(stop.declined,1);
+  assert.match(taskReceipt(store,sender,pending.seq)?.publicSummary ?? '',/已关闭/);
   assert.equal(stop.synced,true);
   assert.equal(taskReceipt(store,sender,pending.seq)?.status,'task_declined');
   assert.equal(taskReceipt(store,sender,claimed.seq)?.status,'task_blocked');

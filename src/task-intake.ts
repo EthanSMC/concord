@@ -378,7 +378,7 @@ export class TaskIntake {
         )
         .run(memberId, mode, trusted.join(','));
       const counts: Counts =
-        changed || !enabled ? this.settleWaiting(m, pending) : { declined: 0, inProgress: 0, activeTasks: [] };
+        changed || !enabled ? this.settleWaiting(m, pending, enabled) : { declined: 0, inProgress: 0, activeTasks: [] };
       if (changed) this.store.permissions.stopForMode(m, pending);
       if (changed) this.store.intakeChanged(m, !session && enabled, pending);
       return { ...this.status(m), ...counts };
@@ -402,7 +402,7 @@ export class TaskIntake {
 
   // Close outstanding offers once, even when the listener is disconnected.
   // Previously accepted work keeps its original task number and can finish.
-  private settleWaiting(m: Member, events: ChannelEvent[]): Counts {
+  private settleWaiting(m: Member, events: ChannelEvent[], enabling: boolean): Counts {
     const rows = this.db
       .prepare(
         `
@@ -436,7 +436,7 @@ export class TaskIntake {
           fromTool: m.agentTool,
           toHandle: String(row.from_handle),
           replyTo: String(row.id),
-          body: '接单已关闭，未开始的请求已退回。',
+          body: enabling ? '任务权限已调整，未开始的旧请求已退回。' : '接单已关闭，未开始的请求已退回。',
         },
         events
       );

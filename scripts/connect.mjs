@@ -14,7 +14,7 @@ import { parseArgs } from 'node:util';
 
 const hosted = 'https://concord.siduslab.tech';
 // Pinned downloads run without package.json. CI checks this against the server.
-export const clientVersion = '2.1.0';
+export const clientVersion = '2.2.0';
 const updatePublicKey = 'MCowBQYDK2VwAyEApeCorUbgTSqINWdKZgMaxBWT/Pp14fHRWc+u05/NePM=';
 const client = fileURLToPath(import.meta.url);
 const sessionId = /^mem_[a-f0-9]+$/;
@@ -51,10 +51,26 @@ function localRepository(cwd = process.cwd()) {
   return githubRepoUrl(readProjectGit(cwd, ['remote', 'get-url', 'origin']));
 }
 
+// A checkout hint is presentation only. Never use this best-effort lookup
+// for project selection, discovery or access decisions.
+function displayOrigin() {
+  const read = args => githubRepoUrl(execFileSync('git', args, {
+    timeout: 1000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+  }));
+  try {
+    const configured = read(['config', '--get', 'remote.origin.url']);
+    if (configured) return configured;
+  } catch (error) {
+    if (error.status !== 1 || error.signal) return null;
+  }
+  try { return read(['remote', 'get-url', 'origin']); }
+  catch { return null; }
+}
+
 function fileCenter(room) {
   const url = githubRepoUrl(room.repoUrl);
   if (!url) return null;
-  const local = localRepository();
+  const local = displayOrigin();
   return {
     url, commits: url + '/commits', pullRequests: url + '/pulls',
     checkout: !local ? 'unknown' : local.toLowerCase() === url.toLowerCase() ? 'matches' : 'different',

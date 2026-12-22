@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -71,6 +73,53 @@ test('a private prompt precedes registration, verifies the exact account, room a
   assert.notEqual(joined.session,additional.session);
   assert.equal(owned(alice).length,2);
   assert.equal(members().length,2);
+});
+
+test('a slow Git origin cannot hide a joined session, prevent linking or interrupt board reads', async t => {
+  const { enter, invoke, members, store, room, alice, owned } = await setup(t);
+  store.updateRoom(room.id, {repoUrl:'https://github.com/example/project'});
+  const thread = randomUUID();
+  const preview = await enter(thread);
+  const real = childProcess.execFileSync;
+  let mode = 'timeout', slowCalls = 0;
+  const fake = t.mock.method(childProcess, 'execFileSync', (program: string, args: string[], options: object) => {
+    if (program === 'git') {
+      if (args.join(' ') === 'config --get remote.origin.url') {
+        if (mode === 'matches') return 'git@github.com:example/Project.git\n';
+        if (mode === 'different') return 'https://github.com/example/other\n';
+        if (mode === 'missing') throw Object.assign(new Error('no configured origin'), {status:1});
+        throw Object.assign(new Error('slow checkout'), {code:'ETIMEDOUT'});
+      }
+      if (args.join(' ') === 'remote get-url origin') {
+        slowCalls++;
+        throw Object.assign(new Error('unavailable'), {code:'ETIMEDOUT'});
+      }
+    }
+    return real(program, args, options);
+  });
+  try {
+    syncBuiltinESMExports();
+    const joined = await enter(thread, preview.actions.local);
+    assert(joined.connected);
+    assert.equal(joined.fileCenter.checkout,'unknown');
+    assert.equal(joined.network.state,'linked');
+    assert.deepEqual(owned(alice),[joined.session]);
+    const board = () => invoke(thread, ['board',joined.session]);
+    assert.equal((await board()).fileCenter.checkout,'unknown');
+    mode='matches';
+    assert.equal((await board()).fileCenter.checkout,'matches');
+    mode='different';
+    assert.equal((await board()).fileCenter.checkout,'different');
+    assert.equal(slowCalls,0);
+    mode='missing';
+    assert.equal((await board()).fileCenter.checkout,'unknown');
+    assert.equal(slowCalls,1);
+    assert.equal((await enter(thread)).session,joined.session);
+    assert.equal(members().length,1);
+  } finally {
+    fake.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 test('an alternate key is ephemeral and a later choice stays unlinked until explicit single-session linking', async t => {
