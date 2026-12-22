@@ -1760,6 +1760,14 @@ export class ChannelStore {
     });
   }
 
+  proposalProof(source: string, input: unknown) {
+    return this.proposals.issueProof(source, input);
+  }
+
+  submitPublicProposal(source: string, input: unknown, publish?: IssuePublisher) {
+    return this.proposals.submitPublic(source, input, publish);
+  }
+
   feedbackHistory(member: Member, seq: number) {
     return feedbackRole(this,member,seq) ? this.proposals.history(seq) : [];
   }

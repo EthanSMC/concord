@@ -31,14 +31,22 @@ test('only a scoped GitHub App installation token can publish, and only a real b
   const path = join(temp(t), 'test.pem');
   writeFileSync(path, privateKey.export({type:'pkcs8',format:'pem'}), {mode:0o600});
   const calls: string[] = [];
-  let result: any = { number: 532, html_url: issueUrl, user: { type: 'Bot', login: 'demo[bot]' } };
+  let app = { id: 314, slug: 'concord-proposals' };
+  let refusal: Response | undefined;
+  let result: any = { number: 532, html_url: issueUrl, user: { type: 'Bot', login: 'concord-proposals[bot]' } };
   const publisher = githubIssuePublisher({
     CONCORD_ISSUES_APP_ID:'314', CONCORD_ISSUES_INSTALLATION_ID:'42',CONCORD_ISSUES_KEY_FILE:path,
   }, async (url, init) => {
     const headers = init!.headers as Record<string,string>;
-    const body = JSON.parse(String(init!.body));
+    const body = init!.body && JSON.parse(String(init!.body));
     calls.push(String(url));
     assert.equal(init?.redirect, 'error');
+    if (String(url).endsWith('/app')) {
+      assert.equal(init?.method, 'GET');
+      assert.equal(init?.body, undefined);
+      return Response.json(app);
+    }
+    assert.equal(init?.method, 'POST');
     if (String(url).endsWith('/access_tokens')) {
       const [head, data, sig] = headers.Authorization.slice(7).split('.');
       assert.equal(JSON.parse(Buffer.from(data, 'base64url').toString()).iss,'314');
@@ -50,18 +58,41 @@ test('only a scoped GitHub App installation token can publish, and only a real b
     assert.deepEqual(Object.keys(body).sort(), ['body','title']);
     assert.equal(body.title, idea.title);
     assert.ok(body.body.includes(idea.suggestion));
-    return Response.json(result,{status:201});
+    return refusal ?? Response.json(result,{status:201});
   })!;
   assert.equal(await publisher(idea,()=>true),532);
-  assert.deepEqual(calls,['https://api.github.com/app/installations/42/access_tokens',
+  assert.deepEqual(calls,['https://api.github.com/app','https://api.github.com/app/installations/42/access_tokens',
     'https://api.github.com/repos/EthanSMC/concord/issues']);
   result.user.type = 'User';
   assert.equal(await publisher(idea,()=>true),'unconfirmed');
   result.user.type = 'Bot';
+  result.user.login = 'other[bot]';
+  assert.equal(await publisher(idea,()=>true),'unconfirmed');
+  result.user.login = 'concord-proposals[bot]';
   result.html_url = 'https://example.com/issues/532';
   assert.equal(await publisher(idea,()=>true),'unconfirmed');
+  const before = calls.length;
   assert.equal(await publisher(idea,()=>false),'unavailable');
-  assert.equal(calls.length,7);
+  app = { id: 314, slug: 'other' };
+  assert.equal(await publisher(idea,()=>true),'unavailable');
+  app = { id: 315, slug: 'concord-proposals' };
+  assert.equal(await publisher(idea,()=>true),'unavailable');
+  assert.deepEqual(calls.slice(before), Array(3).fill('https://api.github.com/app'));
+  app = { id: 314, slug: 'concord-proposals' };
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  refusal = new Response(null,{status:429,headers:{'Retry-After':'120'}});
+  assert.deepEqual(await publisher(idea,()=>true),{state:'rate_limited',retryAfterSeconds:120});
+  const throttled = calls.length;
+  t.mock.timers.tick(10000);
+  assert.deepEqual(await publisher(idea,()=>true),{state:'rate_limited',retryAfterSeconds:110});
+  assert.equal(calls.length,throttled);
+  t.mock.timers.tick(110000);
+  refusal = new Response(null,{status:403,headers:{'X-RateLimit-Remaining':'0',
+    'X-RateLimit-Reset':String(Math.floor(Date.now()/1000)+300)}});
+  assert.deepEqual(await publisher(idea,()=>true),{state:'rate_limited',retryAfterSeconds:300});
+  t.mock.timers.tick(300000);
+  refusal = new Response(null,{status:503});
+  assert.equal(await publisher(idea,()=>true),'unconfirmed');
   assert.equal(githubIssuePublisher({GH_TOKEN:'no-human-fallback'}),undefined);
 });
 

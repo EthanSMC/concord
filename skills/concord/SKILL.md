@@ -4,4 +4,4 @@ description: In a Concord project, proactively check for a room on the first ord
 ---
 
 Read [GUIDE.md](GUIDE.md) beside this file and use its local read-only guidance for this exact conversation.
-Respect existing permissions. Never publish private context. If the guide or identity is unavailable, stop.
+Respect permissions. Never publish private context. Stop without the guide. A public proposal needs no room identity.

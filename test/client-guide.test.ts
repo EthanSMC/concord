@@ -105,17 +105,24 @@ test('a project applicant never gets full-member commands, even after scoped app
   const prev=process.cwd();process.chdir(fresh.cwd);
   try{
     const guide=()=>run(['guide','codex'],fresh.env,fresh.home,base);
-    assert.equal((await guide()).state,'unbound');
+    const unbound = await guide();
+    assert.equal(unbound.state,'unbound');
+    assert.deepEqual(unbound.actions.propose.slice(2), ['propose','--public']);
     assert(!existsSync(join(fresh.home,'.concord')));
     const bind=await command(old,['bind-project',a.id,'--repo','example/project']);
     const r=await discover();
-    assert.equal((await guide()).state,'application_saved');
+    const pending = await guide();
+    assert.equal(pending.state,'application_saved');
+    assert.deepEqual(pending.actions.propose, unbound.actions.propose);
     await command(old,['approve',a.id,'--request',r.requestId,'--expect',r.fingerprint]);
     await discover(['--expect-project',bind.projectFingerprint]);
     const info=await guide();
     assert.equal(info.state,'restricted');
     assert.equal(info.privateRecovery,undefined);
-    assert.deepEqual(Object.keys(info.actions),['inbox']);
+    assert.deepEqual(Object.keys(info.actions),['propose','inbox']);
+    assert.deepEqual(info.actions.propose.slice(2), ['propose','--public']);
+    assert.match(info.issueGuidance,/no member ID/);
+    assert.ok(!JSON.stringify(info.actions).includes(a.id));
     assert(!readdirSync(join(fresh.home,'.concord')).some(n=>n.startsWith('human-')));
   }finally{process.chdir(prev)}
 });

@@ -211,10 +211,14 @@ test('the skill and project rules activate on real requests and leave existing h
   assert.equal((await install()).state,'installed');
   const file=join(profile,'skills','concord','SKILL.md');
   const skill=readFileSync(file,'utf8');
-  const prior=skill.replace(/^description: .*$/m,'description: Use Concord for collaboration, progress and proactive Issue reporting for every new problem or blocker. Never invoke on a room notification.');
-  writeFileSync(file,prior);
-  assert.equal((await install()).state,'installed');
-  assert.equal(readFileSync(file,'utf8'),skill);
+  const prior=skill.replace(/^Respect permissions\. .*$/m, 'Respect existing permissions. Never publish private context. If the guide or identity is unavailable, stop.');
+  assert.notEqual(prior,skill);
+  const oldDescription = 'description: Use Concord for collaboration, progress and proactive Issue reporting for every new problem or blocker. Never invoke on a room notification.';
+  for (const old of [prior, prior.replace(/^description: .*$/m,oldDescription), skill.replace(/^description: .*$/m,oldDescription)]) {
+    writeFileSync(file,old);
+    assert.equal((await install()).state,'installed');
+    assert.equal(readFileSync(file,'utf8'),skill);
+  }
   const guide=readFileSync(join(profile,'skills','concord','GUIDE.md'),'utf8');
   assert.match(guide,/check-room codex/);
   assert.match(guide,/--fallback once/);

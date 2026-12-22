@@ -4,7 +4,7 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { hostedLimiter, InputError } from './hosted.js';
+import { hostedLimiter, InputError, proposalSource } from './hosted.js';
 import { inviteGuide, inviteHtml, inviteText } from './invite.js';
 import { publicRepoUrl } from './repository.js';
 import { dispatchStatus, submitTask, assignedTask, taskReceipt, updateTask } from './assignments.js';
@@ -225,6 +225,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
   const allowRequest = hostedLimiter();
   const allowSignup = hostedLimiter();
   const allowCloudAdmission = hostedLimiter();
+  const allowPublicProposal = hostedLimiter();
   const activeSseResponses = new Set<ServerResponse>();
   const activeIntervals = new Set<NodeJS.Timeout>();
 
@@ -362,6 +363,25 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
       if (req.method === 'GET' && pathname === '/health') {
         sendJson(res, 200, { ok: true, service: 'concord', version: currentRelease.id });
         return;
+      }
+
+      if (req.method === 'POST' && (pathname === '/api/public/proposals/proof' || pathname === '/api/public/proposals')) {
+        if (req.headers.authorization !== undefined || req.headers.cookie !== undefined ||
+            req.headers.origin !== undefined || reqUrl.search || req.headers['content-type']?.split(';')[0].trim() !== 'application/json') {
+          return sendJson(res, 403, { error: 'Use the standalone proposal client without credentials.' });
+        }
+        const proofRequest = pathname.endsWith('/proof');
+        const source = proposalSource(req, store.hosted && secure);
+        const limited = (retryAfterSeconds: number) => {
+          res.setHeader('Retry-After', String(retryAfterSeconds));
+          return sendJson(res, 429, { state: 'rate_limited', retryAfterSeconds });
+        };
+        if (!allowPublicProposal(req, proofRequest, source)) return limited(60);
+        const input = await readJsonBody(req, proofRequest ? 256 : 12 * 1024);
+        const result = proofRequest ? store.proposalProof(source, input)
+          : await store.submitPublicProposal(source, input, options.issuePublisher);
+        if ('retryAfterSeconds' in result && result.retryAfterSeconds) return limited(result.retryAfterSeconds);
+        return sendJson(res, 'reused' in result && !result.reused ? 201 : 200, result);
       }
 
       // Do not accept a dashboard cookie, URL key or join token here. New
