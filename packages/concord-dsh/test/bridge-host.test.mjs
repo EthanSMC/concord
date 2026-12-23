@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {hostContract} from '../src/bridge-host.mjs';
+import {hostContract,connectContractHost} from '../src/bridge-host.mjs';
 const signal = new AbortController().signal;
 const answer = (id,state) => ({eventId:id,state});
 test('contract refuses missing, aborted or failed pre-admission checks without invoking the host seam', async()=>{
@@ -57,4 +57,9 @@ test('new event is independently checked after rejection of another event', asyn
   allow=true;assert.equal((await h.admit({eventId:'b'},{canAdmit,signal})).state,'accepted');
   await h.withdraw('b');await h.withdraw('b');assert.deepEqual(written,['b']);
 });
-// These tests use deterministic seams, never installed DSH or Concord HTTP.
+test('non-working connector fails explicitly and cannot return a bridge or invoke a host factory',async()=>{
+  let effects=0;
+  await assert.rejects(connectContractHost({home:'synthetic',base:'http://127.0.0.1:1',loadBridge:async()=>{effects++;return {openBridge:async()=>{effects++;return {};}};},makeHost:()=>{effects++;},verifyIsolation:()=>{effects++;return true;}}),{message:'native_host_not_implemented'});
+  assert.equal(effects,0);
+});
+// These tests use deterministic seams, never installed DSH or reference HTTP.

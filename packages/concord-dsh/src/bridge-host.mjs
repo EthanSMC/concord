@@ -33,16 +33,5 @@ export function hostContract({admit, lookup, withdraw} = {}) {
   });
 }
 
-/** Host methods are supplied by an owner-side integration after actual isolation proof. */
-export async function connectContractHost({home, base, loadBridge, makeHost, verifyIsolation}) {
-  if (typeof loadBridge !== 'function' || typeof makeHost !== 'function' || typeof verifyIsolation !== 'function') throw Error('host_interface_required');
-  const {openBridge} = await loadBridge();
-  const guard = hostContract();
-  let host;
-  try {
-    if (await verifyIsolation() !== true) throw Error('host_not_verified');
-    host = makeHost(guard);
-    const bridge = await openBridge({home,base,host});
-    return { bridge, dispose: async () => { try { bridge.close(); } finally { guard.dispose(); await host?.dispose?.(); } } };
-  } catch (e) { guard.dispose(); await host?.dispose?.(); throw e; }
-}
+/** Not a working host. No verified native factory or isolation check here. */
+export async function connectContractHost() { throw Error('native_host_not_implemented'); }
