@@ -31,7 +31,7 @@ Node v22.21.1，Windows。在本目录运行 `node --test --test-reporter=spec t
 同成员只读核对：仅有身份、位置和本机唯一绑定还不够，服务端 room/currentMember 与工具权限须一致；读不到即停。插件不自动把当前对话输出发群。
 
 ## 本次接口边界与临时身份前提（0.3.0-rc.4 对照 CLI 0.2.2-rc.5）
-打包 Desktop runtime 的隔离探针仍通过；另只读核对监督方援引的 CLI 0.2.2-rc.5 的实际实现。`agent/inbox.remove(id)` 只删除仍在 next-turn/next-step 的消息，已 claim 或缺席返回 false；`cancel(cause,{keepInbox:true})` 会中止当前活动 turn，不是单个输入的撤回；默认 `cancel` 还会清空待处理队列。一次 next-turn claim 会带走全部 next-step 加一条 next-turn；插件 waterfall 在该 claim 之后。正在进行的工具调用不能靠删 inbox 取消而保留同 turn 的其他工作。因此**不声称原生部分撤诺**；须核心或宿主决定是否提供按受信事件 ID 的暂扣／准入闸及精确取消 API（含已 claim、同 turn 多输入、停止原因及审计结果）。无 provider/model 时 claim 后即报错回队，尚无已选模型下的准入闸实测。
+打包 Desktop runtime 的隔离探针仍通过；另只读核对监督方援引的 CLI 0.2.2-rc.5 的实际实现。`agent/inbox.remove(id)` 只删除仍在 next-turn/next-step 的消息，已 claim 或缺席返回 false；`cancel(cause,{keepInbox:true})` 会中止当前活动 turn，不是单个输入的撤回；默认 `cancel` 还会清空待处理队列。一次 next-turn claim 会带走全部 next-step 加一条 next-turn；插件 waterfall 在该 claim 之后。正在进行的工具调用不能靠删 inbox 取消而保留同 turn 的其他工作。0.2.2-rc.5 的公开 `Agent` 类型声明与上述方法一致；声明的 `PreStepDecision.reject` 会把该批消息作为已消费的 blocked 结束，不能当成可重投的撤回。因此**不声称原生部分撤诺**；须核心或宿主决定是否提供按受信事件 ID 的暂扣／准入闸及精确取消 API（含已 claim、同 turn 多输入、停止原因及审计结果）。无 provider/model 时 claim 后即报错回队，尚无已选模型下的准入闸实测。
 
 临时身份验收未开始：需要监督方明确隔离房间、由谁签发并交付一次性测试身份与独立的接收端、允许的操作和时限，以及由谁停用／撤销；不能复用现有机器人密钥，不能把 synthetic metadata 当服务端身份证明。真实 Profile 加载、可信 owner/session/room 绑定属于宿主边界，本 PR 尚未实现；同源跨新旧进程原子锁和可持久核对的身份／准入也尚缺实际的宿主或核心接口及独立验收。
 
