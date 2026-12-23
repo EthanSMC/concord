@@ -1,0 +1,42 @@
+# Concord 端的点名收发和独立验收
+
+此草稿仅连接本机回环服务，只读当前测试身份，不注册正式成员，不启动旧命令行，不修改已安装客户端。现成的 Concord 开发环境需要 Node.js 22.5 以上和仓库已锁定的依赖。缺依赖时先报告，不在联调时安装。没有安装、签名、发布或改变原房间权限的步骤。
+
+## 先跑对照组
+
+从本分支仓库根目录运行以下命令。客户端只依赖 Node 内置模块。测试环境使用仓库现有的 HTTP 服务、内存 SQLite 和两份临时身份。无需下载插件、调用真实模型或提供 Human Key。
+
+```sh
+node --import tsx packages/concord-bridge/check.mjs
+node --import tsx --test test/dsh-bridge.test.ts test/dsh-plugin-transport.test.ts
+```
+
+预期结果为 `host: double`，一次收取、一次关联回信。这里的回复由测试用例显式给出。真实宿主、模型回信、插件及旧监听互斥和双机都需分别验收。默认 CI 会执行根目录中的测试，未自动执行另一分支的插件子包。
+
+## 接入 Windows 隔离实例
+
+保持 PR #81 在独立副本。使用与本机运行时兼容的 Node，导入本分支的 `checkHost(makeHost)`。工厂的输入只有新创建的临时项目目录 `{cwd}`。工厂需在该目录新建无工具、无真实账户的隔离会话，等待就绪后返回以下对象。真实宿主不能使用示例替身的伪造身份或计数。
+
+| 方法 | 约定 |
+| --- | --- |
+| `current()` | 同步从活的原会话返回 `{sessionId, cwd, isolated:true}`。只有宿主实际隔离权限时才允许返回真。会话退出或不明确时拒绝。 |
+| `admit(event, {canAdmit, signal})` | 按可信的 `event.eventId` 先占位。入箱及领取前复核 `await canAdmit()`、本机所有权和停止信号。返回 `{eventId,state}`，状态是 `accepted`、`rejected` 或 `unknown`。 |
+| `lookup(eventId)` | 只读查同一事件。返回原编号及 `present`、`absent` 或 `unknown`。只有持久证据能证明未收过时才报 absent。当前不在队列中不足以证明从未接收。 |
+| `withdraw(eventId)` | 返回原编号和 `removed`、`claimed` 或 `unknown`。仅移除对应的待处理输入。已领取时由客户端阻止新回信，不强行中止整个回合。 |
+| `countInputs(eventId)` | 仅供独立验收。实测原生收件箱的插入次数，不能按调用方预设结果。 |
+| `dispose()` | 仅关闭工厂自有的临时会话和资源。 |
+
+输入包含 `eventId, seq, roomId, memberId, threadId, from, text`。文本没有授权作用。不要把文字当作权限、路径或命令。宿主若无法保证隔离，验收必须停下。可先分别使用无模型的测试会话和确定性的隔离模型，每一层都注明身份来源和证据范围。
+
+需要单独编排时可在独立测试控制进程使用 `createFixture()`，由控制端执行 `setup` 和 `decide`，宿主仅持有其自身接口。对照组会模拟已有成员首次找不到 CLI 的状态。真实身份的首次恢复需要另外验证。服务只绑定 127.0.0.1，最长 30 分钟，退出使用 `finally` 关闭并清理。不要使用原项目、真实配置目录或生产身份。
+
+## 客户端边界
+
+`openBridge({home,base,host})` 只可由可信本机控制端调用，拒绝外部地址、错会话、歧义绑定、暂停、无明确同意和已占用的旧 PID 锁。独立回环客户端不会接任务、自动升级、处理全员广播、接管已有进程或通过旁路线程唤醒关闭的会话。
+
+- `pollOnce({timeoutSeconds:1})` 只读点名并要求服务端核实原事件。先保存受理记录，再调用宿主。事件编号依据绑定和原消息标识生成。重放或不同传输编号不会形成新身份。
+- `pending()`、`check(eventId)` 用于重启后核对原始记录。`retry(eventId)` 仅在宿主明确确认原件不存在后才允许再次尝试。申报未知不会自动重投。
+- `reply(eventId, publicText)` 只接收本条被明确选定的公开文本，不采集对话输出。发送中断会保留待核状态并查询原服务。撤回返回 `cancelled` 表示队列已移除，`suppressed` 仅表示后续回复已阻止。已发出的回复不撤销。
+- `cancel(eventId)` 选择单个事件。`close()` 终止本机连接并释放自己持有的锁。遇到其他进程的锁、失效锁或不明状态均拒绝接管。旧客户端的未记录决定不会被推断为允许。
+
+[完整验收范围](../../docs/dsh-plugin-acceptance.md)。单机实测前不使用线上房间做测试。
