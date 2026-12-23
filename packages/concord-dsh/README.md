@@ -5,7 +5,7 @@
 
 ## 已有代码与证据边界
 - `src/authorization.mjs`：一个纯策略函数。需要同一成员的已存绑定、当前签名的房间／会话和决定、live `{adapter,sessionId,memberId}`，以及独占租约的精确 `holder` 和 `identity`；冲突或缺字段不授权。暂停比过期 enabled 优先，更新需旧设置与新决定都明确开启；任务投递恒为 false。**许可参数目前由测试注入，没有已核验的许可存储；不能证明真实 pause/unsupported 场景或锁文件到身份的可信绑定。**
-- `src/lease.mjs`：仅 Windows Node 私有路径的实验锁。释放时在仍持有句柄期间核验发布前临时硬链接与命名空间仍指同一 inode，移除命名空间后仅清自己的临时链接；同一目录连续三轮获取／释放／再次释放失败回归均检查目录无残留。测试真实打开文件、跨进程竞争、外来替换不清除。**专用协议，不兼容旧 Concord JSON 锁**；旧进程只认 PID，仍可能绕过或抢锁。测试没有运行旧 Concord。不能称互斥完成。
+- `src/lease.mjs`：仅 Windows Node 私有路径的实验锁。释放时在仍持有句柄期间核验发布前临时硬链接与命名空间仍指同一 inode，移除命名空间后仅清自己的临时链接；同一目录连续三轮获取／释放／再次释放失败回归均检查目录无残留。这里的回归不证明故障注入或强杀后的恢复。测试真实打开文件、跨进程竞争、外来替换不清除。**专用协议，不兼容旧 Concord JSON 锁**；旧进程只认 PID，仍可能绕过或抢锁。测试没有运行旧 Concord。不能称互斥完成。
 - `src/native.mjs`：未绑定真实 Agent 的适配器草稿。使用 Agent.followup、不可变 user-role 消息、只读 inbox 检查和 Agent.inbox.remove，无 Agent.cancel。未验真实 scope 权限隔离、来源认证或服务端核对；过滤内容长度并不隔离权限。草稿的队列 accepted 仍不等于 inbox inserted、claimed 或 public reply。
 - `src/mention.mjs`：纯内存记录。错误房间返回 rejected，不再提前占用本实例的键；明确成功后才记录键，同键重放不再调用 deliver，拒绝、不确定、撤回过分别按实际状态处理。**不是统一的稳定事件 ID：换传输键或新实例仍会再调用 deliver**；没有持久化 outbox，不证明跨传输／重载幂等或模型只读一次。
 - `test/*.test.mjs`：授权策略、变量注入、路径替换、跨进程私有锁、纯内存账本、假宿主生命周期。单测不代表原生验收。
