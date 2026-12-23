@@ -36,3 +36,17 @@ Node v22.21.1，Windows。在本目录运行 `node --test --test-reporter=spec t
 临时身份验收未开始：需要监督方明确隔离房间、由谁签发并交付一次性测试身份与独立的接收端、允许的操作和时限，以及由谁停用／撤销；不能复用现有机器人密钥，不能把 synthetic metadata 当服务端身份证明。真实 Profile 加载、可信 owner/session/room 绑定属于宿主边界，本 PR 尚未实现；同源跨新旧进程原子锁和可持久核对的身份／准入也尚缺实际的宿主或核心接口及独立验收。
 
 本 Draft PR 仅交接脱敏的隔离实验；不是可安装插件或原生候选。尚无发布或安装包。
+
+## 第五轮：回执竞争与受限本地实跑（实验，未验收）
+
+本轮扩展仅在隔离 sparse clone 中；既有 Draft PR 的远端版本不含本轮变更，未经监督方独立复核。**不能视为已交付可用原型。**
+
+- 离线：`node --test --test-reporter=spec test/authorization.test.mjs test/review-regressions.test.mjs test/round5-regressions.test.mjs test/mention.test.mjs test/native.test.mjs test/host-probe.test.mjs test/dsh-plugin.test.mjs`，本轮最终运行 30/30。`test/support/` 是独立探测辅助，不是可通过 `node --test` 自动发现的交付证据。这是假宿主／注入观察器测试，非 Concord 线上／实模型验收。
+- `MentionQueue` 新增可供宿主注入的 `reconcileHost`。查询明确 `present:true` 且原键完全相同时才确认原回执（accept 原 id，不再次 deliver）；错误键、查询异常或无准确依据的拒绝均不证明已准入。查询明确 `present:false` 时才允许原 id 一次重试，重试返回保留实际结果。原 receive 回执在结束前固定，不让后续状态改写；明确不准入的临时状态不写成已成功。拒绝某次核对后，新到达的别名不是已核对原件的重试凭证，不能据此断言别名竞争安全（同进程同 ID 恢复也有边界）。以上是注入函数的合同，不含真实认证账本、跨进程／重启持久性或 native 观察器接线。
+- `observeClaim` 是测试注入的同步观察器，未发现真实宿主可提供该正向回执。移除 pending 不能证明准入；实际运行时 followup 同步返回时 native 已 claim。现有 native 的 `accepted` 是条件分支，非已验证的实机回执。隔离适配器不提供已经活动模型／工具的取消，撤回仅尝试删自身 pending，不证明有效单条撤销。
+- 独立本地 loopback 实跑连接仅限测试脚本启动的临时 HTTP/Kernel IPC fixture，真实 Cordis 0.3.0-rc.4 + AgentLoop、临时 mkdtemp JSONL（不是真实 Profile）。确定性测试模型仅旁观请求；唯一合成消息可到达该 fixture 的请求，实际 NativeTools allow=[]，不是宿主权限隔离。该轮无 assistant/message，agent 停在 running；没有真实模型完成、没有自动回复或公开 Concord 回信。
+- **实跑未通过验收关键路径：** followup 调用返回原 `MentionQueue` 回执仍是 `uncertain` / `retry_required`，尽管请求中已有一条对应 native user id；原回执不确定时显式 retry 后紧接另一别名 receive，该别名返回 `queued` 与新 receipt id 并新增一条 native pending，而同一确定性模型 fixture 仍只观察到一次请求含一条原始用户输入。一次调用已经 claim 过、另一个随后才到仅说明存在不安全别名；不能仅靠这段次序证明重复到达了已消费的原始请求。属于已记录缺口，未把别名竞争并入已通过的离线队列核验；不宣称真实递送全幂等。
+- keep/drop 测试在下一请求发出前；两个 `inbox.remove` 均返回 true，但随后 agent/inbox/spliced 含模型 playback（两 id 各四次 removedCount=1 记录），不能证明删除了仍在 pending 的用户输入，也无已选模型下取消证据。注入 followup 返回后抛错的回执丢失给了 uncertain；无 host ledger 接线解释的真实恢复，不发正式回信。
+- 探针报告的临时会话目录已清理；这不能证明进程生命周期处置或恢复正确。不得据此推断跨机器、重载、强制退出、网络故障、真实撤销或账户授权已通。
+
+原隔离前提与未完成事项仍适用；无安装、无发布、无真实 Profile 修改、无生产 Concord 接入。

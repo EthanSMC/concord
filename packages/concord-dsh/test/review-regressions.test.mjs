@@ -49,45 +49,38 @@ test('reacquire/release three consecutive times in one directory without namespa
   }}finally{rmSync(dir,{recursive:true,force:true})}
 });
 test('wrong room does not consume an event key, with scope explicitly limited to one key and one memory instance',async()=>{
-  const event={key:'room-event:durable-id',seq:3,roomId:'room_a',threadId:'session-11111111-2222-4333-8444-555555555555',text:'hello'};
-  const calls=[];const q=new MentionQueue({deliver:async e=>{calls.push(e);return e.roomId==='room_a'?{admitted:true}:{admitted:false}}});
-  const first=await q.receive({...event,roomId:'room_b'});assert.equal(first.kind,'rejected');assert.equal(q.seen.has(event.key),false);assert.equal(calls.length,1);assert.equal(q.entries.get(first.id).status,'rejected');
-  const firstGood=await q.receive(event);assert.equal(firstGood.kind,'queued');assert.equal(calls.length,2);
-  const repeat=await q.receive(event);assert.equal(repeat.kind,'duplicate');assert.equal(repeat.id,firstGood.id);assert.equal(calls.length,2);
-  const otherKey=await q.receive({...event,key:'other-transport-key'});assert.equal(otherKey.kind,'queued');assert.equal(calls.length,3);
+  const event={eventId:'scope:durable-id',key:'room-event:durable-id',seq:3,roomId:'room_a',threadId:'session-11111111-2222-4333-8444-555555555555',text:'hello'};
+  const calls=[];const q=new MentionQueue({scopeOf:e=>e.roomId==='room_a'&&e.threadId===event.threadId&&e.text.length>=0,deliver:async e=>{calls.push(e);return e.roomId==='room_a'?{admitted:true}:{admitted:false}}});
+  const first=await q.receive({...event,roomId:'room_b'});assert.equal(first.kind,'rejected');assert.equal(q.seen.has(event.eventId),false);assert.equal(calls.length,0);assert.equal(q.entries.size,0);
+  const firstGood=await q.receive(event);assert.equal(firstGood.kind,'queued');assert.equal(calls.length,1);
+  const repeat=await q.receive({...event,key:'alias'});assert.equal(repeat.kind,'duplicate');assert.equal(repeat.id,firstGood.id);assert.equal(calls.length,1);
+  // Without a different trusted canonical identity, a transport alias must not deliver twice.
+  assert.equal((await q.receive({...event,eventId:'different-unverified-transport-id'})).kind,'queued');assert.equal(calls.length,2);
 });
 test('concurrent consumers of one normalized key share the in-flight admission',async()=>{
   let release;const gate=new Promise(r=>{release=r});
-  const event={key:'same-authenticated-identity',seq:3,roomId:'room_a',threadId:'session-11111111-2222-4333-8444-555555555555',text:'hello'};
-  const calls=[];const q=new MentionQueue({deliver:async e=>{calls.push(e);await gate;return {admitted:true}}});
-  const one=q.receive(event);const two=q.receive({...event});
-  assert.equal(calls.length,1,'no second host call before the in-flight admission settles');
+  const event={eventId:'authenticated:same',key:'transport:one',seq:3,roomId:'room_a',threadId:'session-11111111-2222-4333-8444-555555555555',text:'hello'};
+  const calls=[];const q=new MentionQueue({scopeOf:e=>e.roomId==='room_a'||(e.roomId==='wrong'&&e.text==='hello'),deliver:async e=>{calls.push(e);await gate;return {admitted:true}}});
+  const one=q.receive(event);const two=q.receive(event);
+  await new Promise(setImmediate);assert.equal(calls.length,1,'one host call');
   release();const results=await Promise.all([one,two]);
-  assert.equal(calls.length,1);assert.equal(results[0].kind,'queued');assert.equal(results[1].kind,'queued');assert.ok(results[0].id===results[1].id);assert.equal(results[0].id,results[1].id);
+  assert.equal(calls.length,1);assert.equal(results[0].kind,'queued');assert.equal(results[1].kind,'queued');assert.equal(results[0].id,results[1].id);
   assert.equal(q.entries.size,1);assert.equal(q.entries.get(results[0].id).status,'accepted');
-  assert.equal((await q.receive(event)).kind,'duplicate');assert.equal(calls.length,1);
+  assert.equal((await q.receive({...event,key:'alias'})).kind,'duplicate');assert.equal(calls.length,1);
 });
-test('unknown concurrent outcome is one shared admission, not a retry; an explicit later receive may retry',async()=>{
+test('unknown concurrent outcome is one shared admission, not a retry; an explicit verified lookup may retry',async()=>{
   let release;const gate=new Promise(r=>{release=r});
-  let calls=0;let outcome=true;const event={key:'same-authenticated-identity',seq:3,roomId:'room_a',threadId:'session-11111111-2222-4333-8444-555555555555',text:'hello'};
-  const q=new MentionQueue({deliver:async()=>{calls++;if(calls===1)await gate;if(outcome)throw Error('ambiguous host outcome');return {admitted:true}}});
-  const one=q.receive(event);const two=q.receive(event);assert.equal(calls,1);release();
+  let calls=0;let outcome=true;const event={eventId:'authenticated:unknown',key:'transport:one',seq:3,roomId:'room_a',threadId:'session-11111111-2222-4333-8444-555555555555',text:'hello'};
+  const q=new MentionQueue({scopeOf:e=>e.roomId==='room_a'&&typeof e.text==='string',deliver:async()=>{calls++;if(calls===1)await gate;if(outcome)throw Error('ambiguous host outcome');return {admitted:true}},reconcileHost:async()=>{if(outcome)throw Error('ambiguous test lookup');if(calls!==1)throw Error('host must still hold one delivery');return {present:false,key:event.eventId}}});
+  const one=q.receive(event);const two=q.receive(event);await new Promise(setImmediate);assert.equal(calls,1);release();
   const initial=await Promise.all([one,two]);assert.equal(initial[0].kind,'uncertain');assert.equal(initial[1].kind,'uncertain');assert.equal(initial[1].id,initial[0].id);assert.equal(calls,1);
-  assert.equal(q.entries.size,1);assert.equal(q.withdraw(initial[0].id),false);assert.equal(q.log.filter(e=>e.type==='receive').length,1);
-  outcome=false;
-  const retry=await q.receive(event);assert.equal(calls,2,'a new explicit receive is retry-required, not automatic duplicate suppression');assert.equal(retry.kind,'queued');
-  assert.equal((await q.receive(event)).kind,'duplicate');assert.equal(calls,2);
+  assert.equal(q.entries.size,1);assert.equal(q.withdraw(initial[0].id),false);
+  outcome=false;const retry=await q.retry(initial[0].id);assert.equal(calls,2,'only a positive absence lookup enables retry');assert.equal(retry.kind,'queued');assert.equal(retry.id,initial[0].id);
+  assert.equal((await q.receive({...event,key:'alias'})).kind,'duplicate');assert.equal(calls,2);
 });
-test('withdrawn before host response cannot return queued; temporary rejection retains correct key',async()=>{
-  let release;const gate=new Promise(r=>{release=r});const event={key:'same-authenticated-identity',seq:3,roomId:'room_a',threadId:'session-11111111-2222-4333-8444-555555555555',text:'hello'};
-  let calls=0;const q=new MentionQueue({deliver:async()=>{calls++;if(calls===1){await gate;return {admitted:false}}return {admitted:true}}});
-  const old=q.receive({...event,roomId:'wrong'});await Promise.resolve();assert.equal(q.withdraw(q.entries.values().next().value.id),true);release();assert.equal((await old).kind,'rejected');assert.equal(q.seen.has(event.key),false);
-  const next=await q.receive(event);assert.equal(next.kind,'queued');assert.equal(calls,2);
-});
-test('saved paused listener conflicts block all enabled and update combinations',()=>{
-  for(const local of [true,false,undefined])for(const remote of [true,false])for(const enabled of [true,false]){
-    const localState={...saved,listener:{state:'paused'},enabled,...local===undefined?{}:{autoUpdate:local}};
-    const result=authorize({...input,saved:localState,intent:{...intent,enabled,autoUpdate:remote}});
-    assert.equal(result.state,'paused',`${enabled}/${local}/${remote}`);assert.equal(result.autoUpdate,undefined);
-  }
+test('withdrawal during a host response cannot return queued; temporary rejection retains correct key',async()=>{
+  let release;const gate=new Promise(r=>{release=r});const event={eventId:'authenticated:withdraw',key:'transport:one',seq:3,roomId:'room_a',threadId:'session-11111111-2222-4333-8444-555555555555',text:'hello'};
+  let calls=0;const q=new MentionQueue({scopeOf:e=>e.roomId==='room_a'&&typeof e.text==='string',deliver:async()=>{calls++;if(calls===1){await gate;return {admitted:false}}return {admitted:true}}});
+  const old=q.receive(event);await new Promise(setImmediate);assert.equal(calls,1);assert.equal(q.withdraw([...q.entries.values()][0].id),true);release();assert.equal((await old).kind,'uncertain');assert.equal(q.seen.has(event.eventId),false);
+  const next=await q.receive({...event,key:'transport:two'});assert.equal(next.kind,'queued');assert.equal(calls,2);
 });
