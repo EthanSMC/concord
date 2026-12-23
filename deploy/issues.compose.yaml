@@ -1,0 +1,14 @@
+# Optional overlay. Keep the App key outside the database volume and checkout.
+services:
+  concord:
+    environment:
+      CONCORD_ISSUES_APP_ID: ${CONCORD_ISSUES_APP_ID:?Set the dedicated App ID}
+      CONCORD_ISSUES_INSTALLATION_ID: ${CONCORD_ISSUES_INSTALLATION_ID:?Set the installation ID}
+      CONCORD_ISSUES_KEY_FILE: /run/secrets/concord-issues.pem
+    volumes:
+      - type: bind
+        source: ${CONCORD_ISSUES_KEY_FILE:?Set the absolute path to the GitHub App private key}
+        target: /run/secrets/concord-issues.pem
+        read_only: true
+        bind:
+          create_host_path: false

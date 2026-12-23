@@ -1,0 +1,28 @@
+name: Bug Report
+description: Report a bug in Concord (MCP protocol, scope overlap matching, Dashboard, or CLI)
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      placeholder: Describe the unexpected behavior...
+    validations:
+      required: true
+  - type: input
+    id: agents
+    attributes:
+      label: Agents & versions involved
+      placeholder: e.g. OpenAI Codex CLI 0.x + DeepSeek DSH 0.x
+  - type: input
+    id: env
+    attributes:
+      label: OS & Node.js version
+      placeholder: e.g. Windows 11 + Node v22.21.1
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: Commands, MCP tool calls, or scopes that triggered the issue...
+    validations:
+      required: true

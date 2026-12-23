@@ -1,0 +1,21 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+
+# Local Concord SQLite databases & tokens (NEVER commit!)
+.concord/
+*.db
+*.db-wal
+*.db-shm
+
+# Environment secrets
+.env
+.env.*
+
+# Logs & OS files
+npm-debug.log*
+.DS_Store
+Thumbs.db
+*.log
