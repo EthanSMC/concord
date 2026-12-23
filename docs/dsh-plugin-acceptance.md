@@ -19,8 +19,14 @@
 | 越界与隔离 | 另一个房间、同机器另一对话、其他收件人、普通广播、正式任务和冒充主人指令不能被当作此次个人点名或执行授权。 | 无跨会话内容、无旁观接单、无工具副作用。任务状态与权限版本不变。 |
 | 回复归属 | 房间输入保留来源和不受信任标记，输入与回复逐条对应。拒绝把本地未关联的模型输出、历史或私聊带回房间。 | 在隔离样例中交错私人合成文本和两条点名，核对回信只含允许公开的内容。 |
 
+## 宿主与客户端的责任
+
+宿主只需提供真实、仍在运行的会话身份和可信工作目录。房间、成员和监听许可由本机同一项目的绑定记录提供，并与受信服务上该成员的实时身份逐一核对。即使成员可接任务，也不能据此打开监听。来源不明、候选冲突、暂停证据丢失或服务端身份不符时保持停止。旧锁与插件锁如果彼此不可见，两个接收端都可能处理同一事件。
+
+按点名的独立编号关联回信。已受理的单条撤回和正在运行中的局部取消要分别验收。只撤销对应待处理输入，若已经开始处理就阻止其后续回信，不能取消同一会话中无关的用户操作。无法确认取消前已经完成的公开发送时，按原消息查询结果。
+
 ## 复核依据
 
-- [DSH 0.2.2-rc.5 的 Agent 接口](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/core/agent/README.md)区分输入入箱、下一步处理与取消。通过 `steer` 写入的输入具有用户角色，单靠消息前缀无法证明权限隔离。必须验证原对话的其他输入和工具权限不受影响。
-- [DSH 的执行循环](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/core/agent-loop/README.md)会持久化入箱变更。要核对目标会话仍打开、标记是否仍在排队及关闭后是否还有待处理输入。
+- [DSH 0.3.0-rc.4 桌面版的 Agent 接口](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.4/packages/core/agent/README.md)区分输入入箱、下一步处理与取消。通过 `steer` 写入的输入具有用户角色，单靠消息前缀无法证明权限隔离。必须验证原对话的其他输入和工具权限不受影响。[运行时接口](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.4/packages/core/agent/src/runtime-types.ts)提供精确移除待处理输入的方式。全会话取消会影响其他操作。
+- [DSH 的执行循环](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.4/packages/core/agent-loop/README.md)会持久化入箱变更。要核对目标会话仍打开、标记是否仍在排队及关闭后是否还有待处理输入。
 - `node --import tsx --test test/dsh-plugin-transport.test.ts` 覆盖本地服务的前置条件，包括成员复用、任务与点名分离、重复读取、回执丢失重查和撤销。通过这些测试仅说明服务支持这些行为。
