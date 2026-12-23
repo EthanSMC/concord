@@ -22,8 +22,11 @@ export class Lease{
       try{
         linkSync(this.file,tmp);const fd=openSync(tmp,constants.O_RDONLY);
         try{const p=fstatSync(fd,{bigint:true});const f=lstatSync(this.file,{bigint:true});if(identity(p)!==h.identity||identity(f)!==h.identity||p.nlink!==2n||f.nlink!==2n)return false;const record=JSON.parse(readFileSync(fd,'utf8'));if(record.id!==h.id)return false}finally{closeSync(fd)}
+        // The file itself is still held until closeSync; pin proves its inode.
+        if(!absent(tmp)&&identity(lstatSync(tmp,{bigint:true}))!==h.identity)return false;
         unlinkSync(this.file);return absent(this.file);
       }catch{return false}
+      finally{try{if(absent(this.file)&&!absent(tmp)&&identity(lstatSync(tmp,{bigint:true}))===h.identity)unlinkSync(tmp)}catch{}}
     }finally{closeSync(h.fd)}
   }
 }

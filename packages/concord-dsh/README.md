@@ -4,10 +4,10 @@
 
 
 ## 已有代码与证据边界
-- `src/authorization.mjs`：一个纯策略函数。需要精确的当前房间／会话绑定、已核验的本人监听决定与已持有的独占锁。暂停比过期 enabled 优先；无法解析的选择不授权；任务投递恒为 false；旧设置或本人新设置明确开启更新时才返回 autoUpdate。**没有已核验的许可存储，不能证明真实 pause/unsupported 场景恢复。**
-- `src/lease.mjs`：仅 Windows Node 私有路径的实验锁。测试真实打开文件、跨进程竞争、外来替换不清除。**专用协议，不兼容旧 Concord JSON 锁**；旧进程只认 PID，仍可能绕过或抢锁。测试没有运行旧 Concord。不能称互斥完成。
+- `src/authorization.mjs`：一个纯策略函数。需要同一成员的已存绑定、当前签名的房间／会话和决定、live `{adapter,sessionId,memberId}`，以及独占租约的精确 `holder` 和 `identity`；冲突或缺字段不授权。暂停比过期 enabled 优先，更新需旧设置与新决定都明确开启；任务投递恒为 false。**许可参数目前由测试注入，没有已核验的许可存储；不能证明真实 pause/unsupported 场景或锁文件到身份的可信绑定。**
+- `src/lease.mjs`：仅 Windows Node 私有路径的实验锁。释放时在仍持有句柄期间核验发布前临时硬链接与命名空间仍指同一 inode，移除命名空间后仅清自己的临时链接；同一目录连续三轮获取／释放／再次释放失败回归均检查目录无残留。测试真实打开文件、跨进程竞争、外来替换不清除。**专用协议，不兼容旧 Concord JSON 锁**；旧进程只认 PID，仍可能绕过或抢锁。测试没有运行旧 Concord。不能称互斥完成。
 - `src/native.mjs`：未绑定真实 Agent 的适配器草稿。使用 Agent.followup、不可变 user-role 消息、只读 inbox 检查和 Agent.inbox.remove，无 Agent.cancel。未验真实 scope 权限隔离、来源认证或服务端核对；过滤内容长度并不隔离权限。草稿的队列 accepted 仍不等于 inbox inserted、claimed 或 public reply。
-- `src/mention.mjs`：纯内存记录。内容重复键只入队一次、撤回未领取条目、错误计入 uncertain；没有持久化 outbox，不证明模型只读一次。
+- `src/mention.mjs`：纯内存记录。错误房间返回 rejected，不再提前占用本实例的键；明确成功后才记录键，同键重放不再调用 deliver，拒绝、不确定、撤回过分别按实际状态处理。**不是统一的稳定事件 ID：换传输键或新实例仍会再调用 deliver**；没有持久化 outbox，不证明跨传输／重载幂等或模型只读一次。
 - `test/*.test.mjs`：授权策略、变量注入、路径替换、跨进程私有锁、纯内存账本、假宿主生命周期。单测不代表原生验收。
 
 ## 复核目标与待接能力
@@ -20,13 +20,13 @@
 4. 真实插件重载、clear/compact/resume 的线程／队列处置，以及重放崩溃时同一事件模型出现一次。
 
 ## 隔离验证
-Node v22.21.1，Windows。在本目录运行 `node --test --test-reporter=spec test/*.test.mjs`（加入 native.mjs 的假 Agent 测试后最终为 18/18；真实 Cordis 探测单独运行，不是 18 项之一）。
+Node v22.21.1，Windows。在本目录运行 `node --test --test-reporter=spec test/*.test.mjs`（原 18 项及 4 项新增回归默认均为 22/22；真实 Cordis 探测单独运行，不计入 22 项）。
 
 真 Cordis 探测：先设置 `DSH_RUNTIME_PACKAGE_JSON` 为已安装的 @deepseek-ai/dsh 的 package.json 路径（或应用归档内的相应路径），再以 Electron 的 Node 模式运行 `test/real-cordis-probe.mjs`。例：在 PowerShell 里设置 `ELECTRON_RUN_AS_NODE=1` 后，用 `& $electronExe (Resolve-Path test/real-cordis-probe.mjs).Path`；`$electronExe` 是调用方自己的安装可执行文件。启动会异步；先 await Plugin fiber，再派发事件。此探测结果不代表真宿主隔离。
 
-原生 Agent 探测同样单独运行 `test/agent-probe.mjs`，非标准测试或交付证据，单独进程退出 0；标准单测 18/18。用打包的真实 Cordis/AgentLoop/SessionStore/inbox，只以内存会话数据取代持久化、无模型适配器。输入 `explicit test input` 被驱动 claim 后因未配置 provider/model 报错，未开始的 claim 返回队列；同轮第二个可重试输入仍 pending 时，`remove(otherId)` 返回 true，历史记录该输入为 canceled，未动第一条，也无公开回信。此探针未测试进行中的模型/工具调用、跨 Agent scope/工具权限、public send、服务端授权或真实宿主重载/崩溃恢复；不能据此承诺任意撤回、隔离或原生接入。须按监督方的独立复核条件重验。
+原生 Agent 探测同样单独运行 `test/agent-probe.mjs`，非标准测试或交付证据，单独进程退出 0；标准单测 22/22。用打包的真实 Cordis/AgentLoop/SessionStore/inbox，只以内存会话数据取代持久化、无模型适配器。输入 `explicit test input` 被驱动 claim 后因未配置 provider/model 报错，未开始的 claim 返回队列；同轮第二个可重试输入仍 pending 时，`remove(otherId)` 返回 true，历史记录该输入为 canceled，未动第一条，也无公开回信。此探针未测试进行中的模型/工具调用、跨 Agent scope/工具权限、public send、服务端授权或真实宿主重载/崩溃恢复；不能据此承诺任意撤回、隔离或原生接入。须按监督方的独立复核条件重验。
 
-身份来源观察 `test/session-identity-probe.mjs` 同样单独运行（同一运行时环境变量，退出 0）。用真实打包 AgentRegistry 从已发布 Agent 读精确 `agent.id` / `session.id` / `session.header.id` 和 `cwd`；无此项的猜测 ID 和另一活会话都不命中，owner 销毁探针会话后旧引用不能重新命中。测试只调用 `readEvents` 观察，不改写输入，不向模型发送；释放 fixture 用的是测试 owner 的 disposer，不是原型发言权限。此证据只涉及内存 fixture 的身份与位置表面；没有真实 Profile、跨进程、唯一绑定、服务端授权或房间权限验收。
+身份来源观察 `test/session-identity-probe.mjs` 同样单独运行（同一运行时环境变量，退出 0）。它订阅实际 `agent/created`、`agent/disposed` 载荷，保存 `readEvents` 前后快照与精确注册表引用再输出观察值；不靠预设结束成功标志。探针内存 fixture 中 owner disposer 后观察到对应 disposed 载荷、精确引用与注册表未命中。只调用 `readEvents` 观察，不改写输入，不向模型发送；释放 fixture 用的是测试 owner 的 disposer，不是原型发言权限。此证据只涉及单进程内存 fixture 的身份与位置表面；没有真实 Profile、跨进程、唯一绑定、服务端授权、实际宿主加载或独立公开回信收件端验收。
 
 同成员只读核对：仅有身份、位置和本机唯一绑定还不够，服务端 room/currentMember 与工具权限须一致；读不到即停。插件不自动把当前对话输出发群。
 

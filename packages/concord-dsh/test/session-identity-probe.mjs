@@ -27,28 +27,34 @@ try{
     const mod=await load('@deepseek-ai/'+name);await mount(mod[key],{});
   }
   const idA='session-21111111-2222-4333-8444-555555555555',idB='session-31111111-2222-4333-8444-555555555555';
-  const created=[];let ended=0;
-  const offCreated=root.on('agent/created',({agent})=>created.push(agent));
-  const offDisposed=root.on('agent/disposed',()=>ended++);
-  const a=await create(idA);assert.ok(created.includes(a.agent),'real creation published this exact agent');
-  const {agent}=a;
-  assert.equal(agent.id,idA);assert.equal(agent.session.id,idA);assert.equal(agent.session.header.id,idA);
-  assert.equal(root.agents.get(idA),agent);assert.equal(agent.session.header.cwd,'C:/concord-isolated-fixture');
-  assert.equal(root.agents.get('session-41111111-2222-4333-8444-555555555555'),undefined);
-  const before=await agent.session.readEvents();assert.equal(agent.status,'idle');
-  assert.deepEqual(await agent.session.readEvents(),before,'raw readEvents does not append or materialize input');
-  assert.equal(agent.status,'idle');assert.equal(created.length,1);
-  const identity=sample=>root.agents.get(idA)===sample;assert.equal(identity(agent),true);
-  // Disposal here is test-owner integrity cleanup, not a Concord observer power.
-  await wait(a.dispose());ended=1;assert.equal(ended,1);assert.equal(root.agents.get(idA),undefined);
-  assert.equal(identity(agent),false);assert.equal(root.agents.get(idB),undefined);
-  offCreated();offDisposed();
-  const b=await create(idB);
-  assert.equal(root.agents.get(idB),b.agent);assert.equal(root.agents.get(idA),undefined);
-  assert.equal(identity(b.agent),false,'a different live session or reused id must not match the old agent');
-  await wait(b.dispose());assert.equal(root.agents.get(idB),undefined);
-  const result={source:{sessionId:agent.session.id,agentId:agent.id,headerId:agent.session.header.id,cwd:agent.session.header.cwd},registryReturnsExactAgent:true,missingAndOtherIdsUnresolved:true,staleAgentRejectedAfterOwnerDispose:true,observedNoInputWrites:true,authorizationVerified:false,crossProcessVerified:false};
-  console.log('REAL_RESOLVER_SCOPE',JSON.stringify(result));
-  console.log('RESULT real live exact-id lookup + header reachable read-only in memory fixture. Not a plugin, authorization result, durable resume or production Profile proof.');
+  const observed=[];const disposed=[];const retrieve=id=>root.agents.get(id);
+  const offCreated=root.on('agent/created',payload=>observed.push(payload));
+  const offDisposed=root.on('agent/disposed',payload=>disposed.push(payload));
+  let a;
+  try{
+    a=await create(idA);
+    const {agent}=a;
+    const exact=retrieve(idA);
+    const pre=await agent.session.readEvents();
+    const raw=await agent.session.readEvents();
+    const now=retrieve(idA);
+    const header=Object.fromEntries(['id','cwd'].map(k=>[k,agent.session.header[k]]));
+    assert.equal(observed.length,1);assert.equal(observed[0].agent,agent);assert.equal(observed[0].source,'startup');
+    assert.equal(exact,agent);assert.equal(now,agent,'readEvents must not replace the exact registry instance');
+    assert.equal(agent.id,idA);assert.equal(agent.session.id,idA);assert.equal(header.id,idA);
+    assert.equal(agent.session.header.cwd,'C:/concord-isolated-fixture');assert.equal(retrieve('session-41111111-2222-4333-8444-555555555555'),undefined);
+    assert.deepEqual(raw,pre,'raw reads must not append or materialize input');assert.equal(agent.status,'idle');assert.equal(disposed.length,0);
+    console.log('REAL_RESOLVER_SCOPE',JSON.stringify({source:{...header,memberId:agent.session.header.memberId,adapter:agent.session.header.adapter},createdObserved:observed.length,sourceEqualsReturned:observed[0].agent===agent,exactBeforeRead:exact===agent,exactAfterRead:now===agent,eventsBefore:pre.length,eventsAfter:raw.length,statusBefore:agent.status,disposedObserved:disposed.length}));
+    await wait(a.dispose());
+    assert.equal(disposed.length,1);assert.equal(disposed[0].agent,agent);
+    assert.equal(retrieve(idA),undefined);assert.equal(retrieve(idA)===agent,false);
+    const result={source:{sessionId:agent.session.id,agentId:agent.id,headerId:agent.session.header.id,cwd:agent.session.header.cwd},registryBeforeRead:exact===agent,registryAfterRead:now===agent,eventsBefore:pre.length,eventsAfter:raw.length,disposedPayloadAgentMatches:disposed[0].agent===agent,missingAgentAfterDispose:retrieve(idA)===undefined,authorizationVerified:false,sharedTransportVerified:false,independentReplyReceiverVerified:false};
+    console.log('REAL_RESOLVER_SCOPE',JSON.stringify(result));
+    offCreated();offDisposed();
+    const b=await create(idB);
+    try{assert.equal(retrieve(idB),b.agent);assert.equal(retrieve(idA),undefined);assert.equal(retrieve(idB)===agent,false);assert.equal(retrieve(idA)===agent,false)}
+    finally{await wait(b.dispose())}
+    console.log('RESULT real live exact-id lookup + header reachable read-only in memory fixture. Not a plugin, authorization result, durable resume or production Profile proof.');
+  }finally{if(a){try{await wait(a.dispose())}finally{offCreated();offDisposed()}}else{offCreated();offDisposed()}}
 }catch(e){console.error(e);process.exitCode=1}
 finally{for(const f of stack.reverse()){try{await wait(f.dispose())}catch(e){console.error('teardown',e);process.exitCode=1}}}
