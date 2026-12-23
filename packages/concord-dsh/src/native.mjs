@@ -16,6 +16,7 @@ export function bindMention(agent, {sessionId,roomId,memberId,maxChars=16000,hel
   const queue=new MentionQueue({
     scopeOf:event=>{
       if(event.roomId!==roomId||event.threadId!==sessionId||event.text.length>maxChars)return false;
+      if(event.toHandle==='all'||event.mentionsAll===true)return false;
       if(typeof binding!=='function')return false;
       try{const lease=binding();return lease?.state==='held'&&lease.identity===memberId}catch{return false}
     },

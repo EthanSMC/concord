@@ -72,3 +72,31 @@ test('native read-only mismatched ledger key does not certify or release another
   assert.equal(n.withdraw(first.id),false);assert.equal(a.calls.filter(c=>c[0]==='followup').length,1);
   assert.equal(a.nextTurn.length,1);assert.equal(n.queue.seen.size,0);
 });
+test('native experimental scope refuses all-target annotations before reserving or delivering a mention',async()=>{
+  for(const extra of [{toHandle:'all'},{mentionsAll:true}]){
+    const a=mockAgent();let lookups=0;
+    const n=bindMention(a,{sessionId,roomId:'r',reconcileHost:()=>{lookups++;return {ledger:'host-durable',present:false,key:ev.key}}});
+    const denied=await n.queue.receive({...ev,...extra});
+    assert.deepEqual(denied,{kind:'rejected'});assert.equal(a.calls.length,0);assert.equal(n.queue.entries.size,0);
+    assert.equal(lookups,0);
+    // A broadcast annotation alone cannot consume a later directed event's key.
+    assert.equal((await n.queue.receive(ev)).kind,'queued');
+    assert.equal(a.calls.filter(c=>c[0]==='followup').length,1);
+  }
+});
+test('native experimental scope refuses all-target annotations when correcting an already-unknown original',async()=>{
+  for(const extra of [{toHandle:'all'},{mentionsAll:true}]){
+    const a=mockAgent('throw_after');let lookups=0;
+    const n=bindMention(a,{sessionId,roomId:'r',reconcileHost:()=>{lookups++;return {ledger:'host-durable',present:false,key:ev.key}}});
+    const first=await n.queue.receive(ev);
+    assert.equal(first.kind,'uncertain');
+    assert.deepEqual(await n.queue.receive({...ev,key:'alias',...extra}),{kind:'rejected'});
+    assert.equal(lookups,0);assert.equal(a.calls.length,1);
+    assert.equal(n.queue.entries.get(first.id).status,'retry_required','annotation cannot reconcile or revoke the original');
+    // The wrapper rejects its retry without a positive native confirmation;
+    // no fresh followup is allowed merely because an absence query succeeded.
+    assert.deepEqual(await n.queue.retry(first.id),{kind:'rejected',id:first.id});
+    assert.equal(lookups,1);assert.equal(a.calls.filter(c=>c[0]==='followup').length,1);
+    assert.equal(n.queue.entries.get(first.id).status,'retry_required');assert.equal(n.queue.seen.size,0);
+  }
+});
