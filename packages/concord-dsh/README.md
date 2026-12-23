@@ -69,3 +69,10 @@ Node v22.21.1，Windows。在本目录运行 `node --test --test-reporter=spec t
 - 本地 `bindMention` 新增一项范围拒绝：显式 `toHandle === 'all'` 或 `mentionsAll === true` 的假事件在占用键或尝试投递前返回 `rejected`。同一稳定键随后以无此标注的定向假事件重放可被正常投递；未知原件也不能靠广播标注版本的重复 receive 或显式 retry 重新投递。两者仍不证明已取消、已领回或已确认原回执。
 - 这些字段只是测试夹具里的**显式标注**，不是已认证的 Concord 广播标记、收件人清单或真实 transmit 协议。未核验的省略／改名／编造字段不等价于已认证的定向点名；没有自动注入 Concord 广播，也没有启用真实广播。原生 host 的 `accepted` 观察仍是条件分支，服务端原件与成员核对、持久原子准入、权限隔离及精确取消都未接通。
 - 最新离线命名七文件回归 **37/37 通过**（本轮新增 2 项）；`git diff --check` 通过。只改本地 native 范围检查、对应假宿主回归和本节说明；没有新增真实 long-run、网络／双机验收、Profile、安装、权限或生产路径改动。已有 `7c86d10` 的 35 项仅为此前本地检查，PR 远端尚未含这些后续修订；现有仓库 CI 不是此隔离包的原生验收。
+
+## 固定 openBridge 契约的纯内存守卫草稿（未接 Windows 原生宿主）
+
+- 按监督方给出的 #84 `ff079bd` 核对 `openBridge`、`host.current/admit/lookup/withdraw`；没有复制该客户端的 HTTP、持久 journal、回信幂等或监听租约，也不更改固定客户端。`src/bridge-host.mjs` 的 `hostContract` 只考虑接口返回值：在一次 `canAdmit` 前检查是否 aborted，成功后复查并确保确为 `true`；同 ID 的并发调用共享等待，已结束的结果不再执行；缺 consent、已停止按拒绝处理，缺方法／异常／错误 ID 或状态一律不确认，`lookup` / `withdraw` 不触发准入。它不是宿主：不持久化，不阻止进程重启重投，不核验原事件，不锁定原会话，不拦截工具或模型，不取消已领取调用、不抑制已生成的公开文本；这些保证须由真正的隔离宿主给出。
+- `connectContractHost` 只是预留的注入点，用调用方传入的隔离验证、宿主工厂和桥加载器接线；**未接固定桥或原生运行，不具有实际准入证明，应否调用 `verifyIsolation() === true` 尚待实现核验，不供验收使用**。`checkHost` 单机流程未通过，`current().isolated` 未获真实证明。
+- 纯内存注入单测 `test/bridge-host.test.mjs` 5 项验证缺失/中止/异常、重复 ID、状态校核、关闭和独立 consent；不触发桥、网络、native、模型或独立收件端。初次和隔离复检发现测试夹具未区分缺方法与缺 consent、特定 Node 进程中再次复用已经 settled 的 consent 回调时未结束；调整注入方式后最终命名八文件 **42/42**（原 37 + 5），`git diff --check` 通过。这些是内存断言，不构成宿主功能或安全边界，也不据此宣称 reentrant 并发安全。
+- 已推送先前代码 `eee570f`；本节的新草案和单测待另行提交。仍缺可运行夹具已提供的依赖／入口和真实隔离宿主；不下载依赖、不修改 Profile／权限、不做双机或正式服务接入。
