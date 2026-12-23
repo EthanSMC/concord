@@ -6,8 +6,8 @@ import {realpathSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {createFixture,memoryHost} from './fixture.mjs';
 
-export async function checkHost(makeHost) {
-  const test=await createFixture();
+export async function checkHost(makeHost,{service='concord'}={}) {
+  const test=await createFixture({service});
   let host,bridge;
   try {
     // Only a disposable project directory crosses this boundary.
@@ -52,7 +52,7 @@ export async function checkHost(makeHost) {
     test.decide(false);
     await assert.rejects(bridge.pollOnce(),/stopped|permission_changed/);
     await assert.rejects(test.connect(host),/paused/);
-    return {transport:'loopback',inboxCount:1,replyCount:1,withdrawal:withdrawal.state,
+    return {service,transport:'loopback',inboxCount:1,replyCount:1,withdrawal:withdrawal.state,
       modelReplyVerified:false,dualDeviceVerified:false};
   } finally {
     try { bridge?.close(); await host?.dispose?.(); } finally { await test.close(); }
@@ -63,6 +63,6 @@ if (process.argv[1] && import.meta.url===pathToFileURL(realpathSync(process.argv
   const report=await checkHost(({cwd})=>{
     const host=memoryHost(cwd);
     return {...host,countInputs:id=>host.calls.filter(k=>k===id).length};
-  });
+  },{service:process.argv[2]==='--reference'?'reference':'concord'});
   console.log(JSON.stringify({host:'double',...report}));
 }

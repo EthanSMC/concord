@@ -13,6 +13,10 @@ node --import tsx --test test/dsh-bridge.test.ts test/dsh-plugin-transport.test.
 
 预期结果为 `host: double`，一次收取、一次关联回信。这里的回复由测试用例显式给出。真实宿主、模型回信、插件及旧监听互斥和双机都需分别验收。默认 CI 会执行根目录中的测试，未自动执行另一分支的插件子包。
 
+## 没有仓库依赖时
+
+在有 Node.js 的独立副本里运行 `node packages/concord-bridge/check.mjs --reference`。调用方也可用 `checkHost(makeHost,{service:'reference'})`。该模式只用 Node 内置模块，不安装依赖。它运行的是精简的 HTTP 测试替身，输出明确标记 `service: reference`。只能用于检查宿主接口和关联收发，不能替代真实服务、真实模型或双机验收。未指定此选项时要求真实服务，失败不会自动回退。
+
 ## 接入 Windows 隔离实例
 
 保持 PR #81 在独立副本。使用与本机运行时兼容的 Node，导入本分支的 `checkHost(makeHost)`。工厂的输入只有新创建的临时项目目录 `{cwd}`。工厂需在该目录新建无工具、无真实账户的隔离会话，等待就绪后返回以下对象。真实宿主不能使用示例替身的伪造身份或计数。

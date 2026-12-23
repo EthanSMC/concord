@@ -4,6 +4,20 @@ import {existsSync, readFileSync, readdirSync, writeFileSync, unlinkSync} from '
 import {join} from 'node:path';
 import {test, type TestContext} from 'node:test';
 import {createFixture, memoryHost} from '../packages/concord-bridge/fixture.mjs';
+import {checkHost} from '../packages/concord-bridge/check.mjs';
+
+test('explicit reference mode is labelled and has the same small acceptance checks as the server',async()=>{
+  const factory=({cwd}:{cwd:string})=>{
+    const h=memoryHost(cwd);
+    return {...h,countInputs:(id:string)=>h.calls.filter((s:string)=>s===id).length};
+  };
+  for (const service of ['reference','concord']) {
+    const result=await checkHost(factory,{service});
+    assert.deepEqual(result,{service,transport:'loopback',inboxCount:1,replyCount:1,withdrawal:'cancelled',
+      modelReplyVerified:false,dualDeviceVerified:false});
+  }
+  await assert.rejects(checkHost(factory,{service:'fallback'}), /unknown_service/);
+});
 
 async function setup(t: TestContext) {
   const f=await createFixture();

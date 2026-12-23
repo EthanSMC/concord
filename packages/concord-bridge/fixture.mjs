@@ -14,9 +14,10 @@ async function productionModules() {
   return {ChannelStore,createChannelServer};
 }
 
-export async function createFixture({ttlMs=30*60*1000}={}) {
+export async function createFixture({ttlMs=30*60*1000,service='concord'}={}) {
   requireState(Number.isSafeInteger(ttlMs) && ttlMs>0 && ttlMs<=1800000,'invalid_lifetime');
-  const {ChannelStore,createChannelServer}=await productionModules();
+  requireState(['reference','concord'].includes(service),'unknown_service');
+  const {ChannelStore,createChannelServer}=service==='reference'?await import('./reference.mjs'):await productionModules();
   const store=new ChannelStore(':memory:',undefined,true);
   const app=createChannelServer({store,port:0,host:'127.0.0.1'});
   const home=realpathSync(mkdtempSync(join(tmpdir(),'concord-test-dsh-')));
