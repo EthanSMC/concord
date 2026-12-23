@@ -1,7 +1,7 @@
 /** Isolated adapter for injected host objects. It is not a host authority or persistence layer. */
 import {randomUUID} from 'node:crypto';
 import {MentionQueue} from './mention.mjs';
-export function bindMention(agent, {sessionId,roomId,memberId,maxChars=16000,heldEvent,observeClaim}={}) {
+export function bindMention(agent, {sessionId,roomId,memberId,maxChars=16000,heldEvent,observeClaim,reconcileHost}={}) {
   if(!agent||!agent.session||!agent.inbox||!agent.session.id||agent.session.id!==sessionId||!roomId||!Number.isSafeInteger(maxChars)||maxChars<1)throw new Error('operating binding unavailable');
   // Registry selection and room/member/session authorization must be supplied by
   // verified host state. These plain fields are a test fixture, not authentication.
@@ -19,6 +19,25 @@ export function bindMention(agent, {sessionId,roomId,memberId,maxChars=16000,hel
       if(typeof binding!=='function')return false;
       try{const lease=binding();return lease?.state==='held'&&lease.identity===memberId}catch{return false}
     },
+    // A read-only host ledger may check only this binding's exact event ID and
+    // scope. It is not wired to installed DSH here. Positive presence alone
+    // does not prove admission; the attached observer must also confirm this
+    // original native message. A malformed reply or thrown lookup is inconclusive.
+    reconcileHost:typeof reconcileHost==='function'?async request=>{
+      if(!request||request.key===undefined||request.roomId!==roomId||request.threadId!==sessionId)return {};
+      const answer=await reconcileHost({key:request.key,roomId,threadId:sessionId});
+      // Per-file receipts are not the host's durable admission ledger. Until
+      // a real host-owned ledger is injected, this fixture does not certify.
+      if(answer?.ledger!=='host-durable')return {present:null,key:null};
+      if(answer.present===true&&answer.key===request.key){
+        if(messages.has(request.key)&&accepted(messages.get(request.key)))return {present:true,key:request.key};
+        return {present:null,key:null};
+      }
+      if(answer.present===false&&answer.key===request.key)return {present:false,key:request.key};
+      // An authenticated conflicting record is explicit refusal, not absence.
+      if(typeof answer.key==='string'&&answer.key)return {present:true,key:null};
+      return {present:null,key:null};
+    }:undefined,
     // Never replace an existing host message, including after an unknown receipt.
     deliver:event=>{
       const existing=messages.get(event.id);

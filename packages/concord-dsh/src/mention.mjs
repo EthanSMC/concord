@@ -1,5 +1,5 @@
 export class MentionQueue {
-  constructor({deliver,scopeOf,reconcileHost}={}) {this.deliver=deliver;this.scopeOf=scopeOf;this.reconcileHost=reconcileHost;this.seen=new Map();this.entries=new Map();this.pending=new Map();this.log=[];}
+  constructor({deliver,scopeOf,reconcileHost}={}) {this.deliver=deliver;this.scopeOf=scopeOf;this.reconcileHost=reconcileHost;this.seen=new Map();this.entries=new Map();this.pending=new Map();this.unresolved=new Map();this.log=[];}
   receive(event) {
     const {eventId,key,seq,text,roomId,threadId}=event||{};
     if(typeof key!=='string'||!key||!Number.isSafeInteger(seq)||seq<=0||typeof text!=='string'||!roomId||!threadId)throw new TypeError('invalid mention');
@@ -13,7 +13,11 @@ export class MentionQueue {
     // Scope is not a revocable capability: injected scopeOf must remain accurate after removal.
     // No accepted, retry_required, or rejected record can be changed by an earlier admission.
     const done=this.seen.get(id);if(done!==undefined)return {kind:'duplicate',id:done};
-    const held=this.pending.get(id)||this.reconciling?.get(id);if(held)return held;
+    const inFlight=this.pending.get(id);if(inFlight)return inFlight;
+    const original=this.unresolved.get(id);
+    if(original?.status==='retry_required'){
+      const lookup=this.reconciling?.get(id);return lookup||this._resolve(original);
+    }
     const entry={id:undefined,key:id,seq,roomId,threadId,text,status:'queued'};
     entry.id='mention-'+Array.from({length:3},()=>Math.random().toString(16).slice(2,10)).join('');
     this.entries.set(entry.id,entry);this.log.push({type:'receive',id:entry.id});
@@ -28,17 +32,20 @@ export class MentionQueue {
     const snapshot=()=>{finish(Object.freeze({kind:'uncertain',id:entry.id}));};
     let result;try{result=Promise.resolve(operation())}catch{settle();snapshot();return}
     result.then(()=>{
-      const rejectedExplicitly=kind==='reconcile'&&entry.status==='rejected';
-      const uncertain=kind!=='reconcile'&&(entry.status==='queued'||entry.status==='withdrawn');
-      const receipt=rejectedExplicitly?{kind:'rejected',id:entry.id}:uncertain?{kind:'uncertain',id:entry.id}:this._reply(entry);
-      if(kind==='admit'&&entry.status==='queued')entry.status='retry_required';
-      // An explicit refusal/error during reconciliation does not certify absence.
-      // It is terminal for this query, but later arrivals retain original uncertainty.
+      // A refusal/unknown result from a read is not a verdict on the original act.
+      const refused=kind!=='admit'&&entry.status==='rejected';
+      const uncertain=entry.status==='queued'||entry.status==='withdrawn'||(kind!=='admit'&&entry.status==='retry_required');
+      const receipt=refused?{kind:'rejected',id:entry.id}:uncertain?{kind:'uncertain',id:entry.id}:this._reply(entry);
+      if(entry.status==='queued'||entry.status==='retry_required'){
+        entry.status='retry_required';this.unresolved.set(id,entry);
+      }
+      // An explicit refusal/error describes this query, not the original delivery.
+      // Keep the original record unknown for authorized later arrivals.
       const later=kind==='reconcile'&&entry.status==='rejected'?'retry_required':entry.status;
       // Settle the lookup and flight before waking any awaiters. The delivery
       // receipt stays frozen at its original value even if later transitions occur.
       settle();entry.status=later;void this._reply(entry);finish(Object.freeze(receipt));
-    },()=>{settle();snapshot()});
+    },()=>{settle();snapshot()},kind);
     // The advertised receive promise is this sealed first receipt, not a view of
     // later state changes. Retain an alias for callers reading explicit flight receipts.
     pending.flight=pending;
@@ -69,20 +76,27 @@ export class MentionQueue {
     const entry=this.entries.get(id);
     if(!entry)return {kind:'uncertain'};
     if(entry.status==='accepted')return {kind:'duplicate',id:entry.id};
-    if(this.reconciling?.has(entry.key))return this.reconciling.get(entry.key);
+    const held=this.reconciling?.get(entry.key);if(held)return held;
     if(entry.status!=='retry_required'||typeof this.reconcileHost!=='function')return {kind:'uncertain',id};
     let okay=false;try{okay=this.scopeOf(entry)===true}catch{}if(!okay)return {kind:'rejected',id};
     // Reserve before querying or awaiting host code, so no arrival can slip between
     // absence and delivery. Removal marks the original flight in the same table.
-    entry.status='retry_required';
+    return this._resolve(entry);
+  }
+  _resolve(entry) {
+    let lookup;
     const flight=this._flight(entry,async()=>{
       const result=await this.reconcileHost({key:entry.key,roomId:entry.roomId,threadId:entry.threadId});
       if(result?.present===true){
         if(result.key===entry.key){
-          if(entry.status!=='retry_required'||this.pending.get(`reconcile:${entry.key}`)!==flight)return;
+          if(entry.status!=='retry_required'||this.reconciling?.get(entry.key)!==lookup)return;
           entry.status='accepted';this.log.push({type:'reconciled',id:entry.id});this.seen.set(entry.key,entry.id);return;
         }
         entry.status='rejected';this.log.push({type:'rejected',id:entry.id});return;
+      }
+      if(result?.present===null&&result.key===null){
+        // The read could not prove presence or absence; no admission and no verdict.
+        return;
       }
       if(result?.present!==false||result.key!==entry.key){entry.status='rejected';this.log.push({type:'rejected',id:entry.id});return;}
       let okay=false;try{okay=this.scopeOf(entry)===true}catch{}
@@ -92,10 +106,10 @@ export class MentionQueue {
       // absence. No concurrent receive/retry/withdraw can target another flight.
       entry.status='queued';await this._admit(entry);
     },'reconcile');
+    lookup=flight;
     // This call's result is the reconciliation outcome, including a terminal
     // rejection or uncertainty; the initial receive promise stays sealed.
     return flight;
   }
   withdraw(id) {const e=this.entries.get(id);if(!e||e.status!=='queued')return false;e.status='withdrawn';this.log.push({type:'withdraw',id});return true}
 }
-

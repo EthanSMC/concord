@@ -5,19 +5,19 @@ const id='session-11111111-2222-4333-8444-555555555555';
 const delay=()=>new Promise(resolve=>setImmediate(resolve));
 const allowed=e=>typeof e.text==='string'&&e.roomId==='room_a'&&e.threadId===id;
 const ev={eventId:'authenticated:event_1',key:'rpc:event_1',seq:7,text:'hello',roomId:'room_a',threadId:id};
-test('775① original ledger presence reconciled only by key; presence of another key never confirms retry',async()=>{
+test('775① another key at the ledger leaves the original uncertain; same-ID aliases share only a lookup',async()=>{
   let calls=0,queries=0;
   const q=new MentionQueue({scopeOf:allowed,deliver:async()=>{calls++;throw Error('host received but receipt lost')},reconcileHost:async key=>{queries++;assert.equal(key.key,ev.eventId);return {present:true,key:'authenticated:other'}}});
   const first=await q.receive(ev);assert.equal(first.kind,'uncertain');assert.equal(calls,1);
   const checked=await q.retry(first.id);assert.equal(checked.kind,'rejected');assert.equal(checked.id,first.id);assert.equal(calls,1);assert.equal(queries,1);assert.equal(q.seen.has(ev.eventId),false);
   const q2=new MentionQueue({scopeOf:allowed,deliver:async()=>{calls++;throw Error('host received but receipt lost')},reconcileHost:async key=>{queries++;return {present:true,key:'authenticated:other'}}});
   const original=await q2.receive(ev);assert.equal(original.kind,'uncertain');assert.equal((await q2.retry(original.id)).kind,'rejected');assert.equal((await q2.retry(original.id)).kind,'rejected');assert.equal(calls,2);
-  const newAttempt=await q2.receive({...ev,key:'different-transport-alias'});assert.notEqual(newAttempt.id,original.id);assert.equal(newAttempt.kind,'uncertain');assert.equal(calls,3);
+  const alias=await q2.receive({...ev,key:'different-transport-alias'});assert.equal(alias.id,original.id,'unknown original is not proven rejected by a conflicting key');assert.equal(alias.kind,'rejected','the scope-authorized alias shares the refusal, not a fresh delivery attempt');assert.equal(queries,4,'two explicit retries plus the alias each read the ledger; delivery is still two attempts');assert.equal(calls,2);
   const checked2=await q.retry(first.id);assert.equal(checked2.kind,'rejected');
   assert.equal(q.log.filter(x=>x.type==='reconciled').length,0);
   const later=await q.receive({...ev,key:'different-transport-alias'});
-  assert.equal(later.kind,'uncertain');assert.notEqual(later.id,first.id,'refused ledger lookup is not a positive absence; arrival retains unknown original');assert.equal(q.seen.has(ev.eventId),false);
-  assert.equal(calls,4,'only the original attempt and the new entry attempt were delivered; reconciliation did not redeliver');
+  assert.equal(later.kind,'rejected');assert.equal(later.id,first.id,'an explicit authorized query refuses the original again without a fresh attempt');assert.equal(q.seen.has(ev.eventId),false);
+  assert.equal(calls,2,'only the two original attempts were delivered; retries and aliases never redeliver after the conflicting marker');
 });
 test('775① explicit present marker with the original key reconciles the uncertain receipt without redelivery',async()=>{
   let calls=0,queries=0;const q=new MentionQueue({scopeOf:allowed,deliver:async()=>{calls++;throw Error('host received but receipt lost')},reconcileHost:async key=>{queries++;assert.equal(key.key,ev.eventId);return {present:true,key:key.key}}});

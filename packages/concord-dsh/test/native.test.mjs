@@ -25,3 +25,50 @@ test('host reports admitted but throws afterward: retain uncertain, no automatic
 test('no host confirmation refuses rather than counting as accepted',async()=>{
   const a=mockAgent('noop');const n=bindMention(a,{sessionId,roomId:'r'});assert.equal((await n.queue.receive(ev)).kind,'uncertain');assert.equal(a.nextTurn.length,0);
 });
+test('injected ledger lookup remains inconclusive without positive native admission evidence',async()=>{
+  const a=mockAgent('throw_after');const requests=[];let positive=false,known=false;
+  const n=bindMention(a,{sessionId,roomId:'r',reconcileHost:request=>{
+    requests.push(request);if(!known)throw Error('lookup pending');return {ledger:'host-durable',present:positive,key:request.key};
+  }});
+  const first=await n.queue.receive(ev);const [lookup,reentry]=await Promise.all([n.queue.retry(first.id),n.queue.receive(ev)]);
+  assert.deepEqual(lookup,{kind:'uncertain',id:first.id});assert.deepEqual(reentry,{kind:'uncertain',id:first.id});
+  assert.equal(requests.length,1);assert.deepEqual(requests[0],{key:'e',roomId:'r',threadId:sessionId});
+  known=true;positive=true;
+  // A durable ledger marking the exact key does not report positive claim
+  // evidence on its own. That additionally requires the synthetic observer.
+  a.calls.length=0;
+  assert.deepEqual(await n.queue.retry(first.id),{kind:'uncertain',id:first.id});assert.equal(requests.length,2);
+  assert.equal(n.withdraw(first.id),false);
+  assert.equal(a.calls.length,0);assert.equal(a.nextTurn.length,1);
+  // An explicit arrival may query again, but cannot create another native slot.
+  assert.deepEqual(await n.queue.receive(ev),{kind:'uncertain',id:first.id});assert.equal(requests.length,3);
+  assert.equal(n.withdraw(first.id),false);assert.equal(a.calls.length,0);
+  assert.equal(n.queue.entries.size,1);assert.equal(n.queue.seen.size,0);
+  assert.equal(requests[0].key,ev.key);assert.equal(requests.every(request=>request.roomId==='r'&&request.threadId===sessionId),true);
+});
+test('native present lookup without confirmation stays uncertain without redistributing or removing',async()=>{
+  const a=mockAgent('throw_after');let present=false,attempts=0;
+  const n=bindMention(a,{sessionId,roomId:'r',
+    observeClaim:()=>true,
+    reconcileHost:()=>{attempts++;return {ledger:'host-durable',present,key:ev.key}},
+  });
+  const first=await n.queue.receive(ev);present=true;
+  assert.deepEqual(await n.queue.retry(first.id),{kind:'uncertain',id:first.id});assert.equal(attempts,1);
+  assert.equal(n.withdraw(first.id),false);assert.equal(a.calls.length,1,'no new followup or remove');
+  assert.equal((await n.queue.receive(ev)).id,first.id);assert.equal(attempts,2);
+});
+test('native read-only mismatched ledger key does not certify or release another ID slot',async()=>{
+  const a=mockAgent('throw_after');let conflict=false,known=false,attempts=0;
+  const n=bindMention(a,{sessionId,roomId:'r',reconcileHost:request=>{
+    attempts++;assert.equal(request.key,ev.key);
+    if(!known)return {ledger:'host-durable',present:null,key:null};
+    return {ledger:'host-durable',present:true,key:conflict?'another-key':ev.key};
+  }});
+  const first=await n.queue.receive(ev);known=true;
+  assert.deepEqual(await n.queue.retry(first.id),{kind:'uncertain',id:first.id});assert.equal(attempts,1);
+  conflict=true;
+  assert.deepEqual(await n.queue.retry(first.id),{kind:'rejected',id:first.id});assert.equal(attempts,2);
+  assert.equal((await n.queue.receive(ev)).id,first.id);assert.equal(attempts,3);
+  assert.equal(n.withdraw(first.id),false);assert.equal(a.calls.filter(c=>c[0]==='followup').length,1);
+  assert.equal(a.nextTurn.length,1);assert.equal(n.queue.seen.size,0);
+});

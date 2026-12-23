@@ -84,3 +84,26 @@ test('withdrawal during a host response cannot return queued; temporary rejectio
   const old=q.receive(event);await new Promise(setImmediate);assert.equal(calls,1);assert.equal(q.withdraw([...q.entries.values()][0].id),true);release();assert.equal((await old).kind,'uncertain');assert.equal(q.seen.has(event.eventId),false);
   const next=await q.receive({...event,key:'transport:two'});assert.equal(next.kind,'queued');assert.equal(calls,2);
 });
+// Same canonical ID, same memory instance only. A fresh instance or an unauthenticated
+// new ID has no shared reservation and is outside this guarantee.
+const event={eventId:'authenticated:alias-race',key:'transport:one',seq:3,roomId:'room_a',threadId:'session-11111111-2222-4333-8444-555555555555',text:'hello'};
+test('ambiguous receipt cannot hand an untrusted alias a fresh delivery slot',async()=>{
+  let calls=0;let query=0;const receiveArgs=[];
+  const q=new MentionQueue({scopeOf:e=>e.roomId==='room_a'&&e.threadId===id,deliver:async e=>{receiveArgs.push(e);calls++;throw Error('receipt lost')},reconcileHost:async()=>{query++;throw Error('lookup unavailable')}});
+  const first=await q.receive(event);assert.deepEqual(first,{kind:'uncertain',id:first.id});assert.ok(Object.isFrozen(first));assert.equal(calls,1);
+  const same=await q.receive(event);assert.notEqual(same,first);assert.deepEqual(same,first);assert.equal(calls,1);assert.ok(query<=1,'same-ID lookup can query on reentry, but never deliver again');
+  const alias=await q.receive({...event,key:'transport:alias'});assert.notEqual(alias,first);assert.equal(alias.kind,'uncertain');assert.equal(alias.id,first.id,'no new host or receipt');assert.equal(calls,1);assert.equal(query,2,'both the original-ID replay and its new alias checked the ledger');
+  assert.equal((await q.retry(first.id)).kind,'uncertain');assert.equal(calls,1);assert.equal(query,3);
+  assert.deepEqual(first,{kind:'uncertain',id:first.id});assert.equal(q.entries.size,1);assert.equal(q.log.filter(e=>e.type==='receive').length,1);assert.deepEqual(receiveArgs.map(e=>e.id),[first.id]);
+  assert.equal(q.withdraw(first.id),false);
+});
+test('reconciling or refusing another key never certifies this ID as delivered or rejected',async()=>{
+  let calls=0,queries=0;let q;
+  q=new MentionQueue({scopeOf:e=>e.roomId==='room_a'&&e.threadId===id,deliver:async()=>{calls++;throw Error('unknown')},reconcileHost:async()=>{queries++;throw Error('lookup failure')}});q.retry=q.retry.bind(q);
+  const receipt=await q.receive(event);const attempts=await Promise.all([q.retry(receipt.id),q.receive({...event,key:'alias'}),q.receive({...event,key:'third-alias'})]);
+  assert.deepEqual(attempts.map(r=>r.id),[receipt.id,receipt.id,receipt.id]);assert.deepEqual(attempts.map(r=>r.kind),['uncertain','uncertain','uncertain']);assert.equal(calls,1);assert.equal(queries,1);assert.equal(q.seen.size,0);
+  const refusal=await q.retry(receipt.id);assert.equal(refusal.kind,'uncertain');assert.equal(calls,1);assert.equal(q.seen.size,0);assert.equal(q.log.some(e=>e.type==='accepted'||e.type==='reconciled'),false);
+  // A refused query is not a terminal verdict on the original delivery.
+  const later=await q.receive({...event,key:'another-alias'});assert.equal(later.id,receipt.id);assert.equal(later.kind,'uncertain');assert.equal(calls,1);assert.equal(q.seen.size,0);assert.equal(q.log.some(e=>e.type==='accepted'||e.type==='reconciled'),false);
+  assert.equal(q.withdraw(receipt.id),false);
+});
