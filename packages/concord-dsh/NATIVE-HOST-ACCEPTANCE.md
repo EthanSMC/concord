@@ -4,6 +4,8 @@
 
 ## 当前可以核验的基线
 
+- **请求准备、流式分派与回调（仅源码对照，未做原生执行验收）**：打包 0.3.0-rc.4 的 `ReactLoopAgent.prepareRequest` 先对路由后的 `agent/request` 做 waterfall，再调用 `llm.prepareCall`；`step` 随后以 `preparedCall.stream(request)` 发起该轮（仅在该调用不存在时用 `llm.stream(request)`）。两者分别经 `dsh-agent-loop` 的 `agentEvents` 与 `dsh-llm` 的 `LlmRuntime.streamWithRegistration` 进入各自的 waterfall；`prepareCall` 也会调用适配器的准备函数。**不能只拦根级 `llm/stream` 来假定任何原生轮次或全部适配器准备都经过它，也不能把一次流式开始当作已经收到或执行模型输出。** 本轮没有可交付的请求闸、单调用取消或宿主控制实现，只有这一接缝核对。
+
 - **纯内存契约守卫（43 项中的 5 项）**：[bridge-host.test.mjs](test/bridge-host.test.mjs) 的注入测试验证了 consent、停止与选择、同 ID 调用共享一次等待、异常及未知状态不被升级为可撤回状态；`dispose` 后不确认。`connectContractHost` 抛出 `native_host_not_implemented`，不产生原生效果。[bridge-host.mjs](src/bridge-host.mjs) 没有原会话、持久队列或原生收件端。
 - **测试子 Agent 的工具限制**：[scoped-tools-probe.mjs](test/scoped-tools-probe.mjs) 证明该合成工具在受限子 Agent 的请求和一次直接批次中不可用。文档中的 `AgentToolRegistry` 显示另一类工具本来只在提供者向指定 Agent 添加后才列出；未列入当前目录不自动意味着它能被受限 Agent 调用。另一次隔离的**同步直接批次**观察 [direct-guard-probe.mjs](test/direct-guard-probe.mjs) 中，临时根级具名守卫使该惰性工具两次返回 `isError:true` 且计数不增；移除后另一控制调用成功。它不证明模型生成调用、作用域隔离、通配或任意工具拒绝、并发，也不替代下文的原生宿主验收。 其他工具的原本作用域与宿主级隔离强制未核验。
 - **模型请求前等待**：[pre-step-gate-probe.mjs](test/pre-step-gate-probe.mjs) 的合成 Agent 上 `agent/pre-step` 可延迟第二次请求；等待时独立 Agent 正常完成。`{kind:reject}` 阻止模型请求、被领取的 inbox 归零、`signal.aborted` 为假。输入仍被消费，后续请求没有重放。这不撤销已领取输入，也不证明模型或工具的原子停止。
