@@ -7,6 +7,7 @@
 - **纯内存契约守卫（43 项中的 5 项）**：[bridge-host.test.mjs](test/bridge-host.test.mjs) 的注入测试验证了 consent、停止与选择、同 ID 调用共享一次等待、异常及未知状态不被升级为可撤回状态；`dispose` 后不确认。`connectContractHost` 抛出 `native_host_not_implemented`，不产生原生效果。[bridge-host.mjs](src/bridge-host.mjs) 没有原会话、持久队列或原生收件端。
 - **测试子 Agent 的工具限制**：[scoped-tools-probe.mjs](test/scoped-tools-probe.mjs) 证明该合成工具在受限子 Agent 的请求和一次直接批次中不可用。文档中的 `AgentToolRegistry` 显示另一类工具本来只在提供者向指定 Agent 添加后才列出；未列入当前目录不自动意味着它能被受限 Agent 调用。另一次隔离的**同步直接批次**观察 [direct-guard-probe.mjs](test/direct-guard-probe.mjs) 中，临时根级具名守卫使该惰性工具两次返回 `isError:true` 且计数不增；移除后另一控制调用成功。它不证明模型生成调用、作用域隔离、通配或任意工具拒绝、并发，也不替代下文的原生宿主验收。 其他工具的原本作用域与宿主级隔离强制未核验。
 - **模型请求前等待**：[pre-step-gate-probe.mjs](test/pre-step-gate-probe.mjs) 的合成 Agent 上 `agent/pre-step` 可延迟第二次请求；等待时独立 Agent 正常完成。`{kind:reject}` 阻止模型请求、被领取的 inbox 归零、`signal.aborted` 为假。输入仍被消费，后续请求没有重放。这不撤销已领取输入，也不证明模型或工具的原子停止。
+- **待处理输入移除与独立的用户取消（仅合成测试输入）**：[queued-remove-probe.mjs](test/queued-remove-probe.mjs) 在测试工具于 pre-execute 策略挂起时，观察到另一个尚待处理输入可由原生 inbox 移除并返回 `true`，适配器只收到已开始的首步请求。随后由显式用户取消结束首个合成轮并释放测试挂起，记录为 `ABORTED_BEFORE_DISPATCH`；本轮后续新输入完成另一轮。该观察不证明目标之后必然不能运行，也不涵盖已经派发的目标、运行中的工具体或模型、外部副作用、持久撤回、进程强杀或原宿主接入。
 - **参考收件端与 HTTP 替身**：先前临时参考接缝检查验证了 `reference` 模式下若干协议调用和内存行为；七份校验材料在仓库外，不是可重复的原生验收，也不是 `checkHost`。其内存 `withdraw` 只说明该测试记录被撤回，不能证明真实声明的 `isolated` 等价于收到这种撤回。
 
 ## 由未来宿主提供的最低接入凭证
