@@ -26,6 +26,8 @@ Node v22.21.1，Windows。在本目录运行 `node --test --test-reporter=spec t
 
 原生 Agent 探测同样单独运行 `test/agent-probe.mjs`，非标准测试或交付证据，单独进程退出 0；标准单测 18/18。用打包的真实 Cordis/AgentLoop/SessionStore/inbox，只以内存会话数据取代持久化、无模型适配器。输入 `explicit test input` 被驱动 claim 后因未配置 provider/model 报错，未开始的 claim 返回队列；同轮第二个可重试输入仍 pending 时，`remove(otherId)` 返回 true，历史记录该输入为 canceled，未动第一条，也无公开回信。此探针未测试进行中的模型/工具调用、跨 Agent scope/工具权限、public send、服务端授权或真实宿主重载/崩溃恢复；不能据此承诺任意撤回、隔离或原生接入。须按监督方的独立复核条件重验。
 
+身份来源观察 `test/session-identity-probe.mjs` 同样单独运行（同一运行时环境变量，退出 0）。用真实打包 AgentRegistry 从已发布 Agent 读精确 `agent.id` / `session.id` / `session.header.id` 和 `cwd`；无此项的猜测 ID 和另一活会话都不命中，owner 销毁探针会话后旧引用不能重新命中。测试只调用 `readEvents` 观察，不改写输入，不向模型发送；释放 fixture 用的是测试 owner 的 disposer，不是原型发言权限。此证据只涉及内存 fixture 的身份与位置表面；没有真实 Profile、跨进程、唯一绑定、服务端授权或房间权限验收。
+
 同成员只读核对：仅有身份、位置和本机唯一绑定还不够，服务端 room/currentMember 与工具权限须一致；读不到即停。插件不自动把当前对话输出发群。
 
 本 Draft PR 仅交接脱敏的隔离实验；不是可安装插件或原生候选。尚无发布或安装包。
