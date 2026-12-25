@@ -345,3 +345,104 @@ test('legacy commit receipts retain private references and only publish safe sum
   assert.match(String(receipt?.result),/有人在处理/);
   assert.equal(receipt?.publicSummary,'受阻');
 });
+
+test('receipt wake is opt-in and addressed only to the sender, live and on catch-up via REST and MCP', async t=>{
+  const {store,room,sender,receiver,spec}=fixture(t);
+  const bystander=store.createMember(room.id,{owner:'peer',agentTool:'codex'});
+  const {seq}=assignTask(store,sender,spec);
+  const opts={sinceSeq:seq,mentionsOnly:true,includePlanReceipts:true,timeoutSeconds:1};
+  const waiting=store.waitForEvents(sender,opts);
+  updateTask(store,receiver,seq,{action:'start'});
+  updateTask(store,receiver,seq,{action:'finish',result:'secret result',summary:'public summary'});
+  const eventSeq=store.getLatestEventSeq(room.id);
+  const changes=[{taskSeq:seq,eventSeq,status:'task_done'}];
+  const now=await waiting;
+  assert.deepEqual(now.events,[]);
+  assert.deepEqual(now.planReceipts,changes);
+  const server=createChannelServer({store,port:0}), {url}=await server.start();
+  const client=new Client({name:'plan sender',version:'1'});
+  try {
+    const headers={Authorization:'Bearer '+sender.token};
+    const res=await fetch(url+'/api/agent/wait?mentions_only=true&include_plan_receipts=true&since_seq='+seq,{headers});
+    const page=await res.json();
+    assert.deepEqual(page.planReceipts,changes);
+    assert.equal(page.events.length,0);
+    assert.doesNotMatch(JSON.stringify(page),/secret result|public summary/);
+    await client.connect(new StreamableHTTPClientTransport(new URL(url+'/mcp'),{requestInit:{headers}}));
+    const got=await client.callTool({name:'channel_wait',arguments:{since_seq:seq,mentions_only:true,include_plan_receipts:true}});
+    assert.match(JSON.stringify(got),/\[receipt\] task #\d+ task_done/);
+    assert.doesNotMatch(JSON.stringify(got),/secret result|public summary/);
+    for(const member of [sender,receiver,bystander]){
+      const abort=new AbortController();
+      const promise=store.waitForEvents(member,{...opts,includePlanReceipts:member!==sender,signal:abort.signal});
+      abort.abort();
+      const skipped=await promise;
+      assert.equal(skipped.planReceipts,undefined);
+      assert.equal(skipped.events.length,0);
+    }
+  } finally {await client.close();await server.stop();}
+});
+
+
+test('only sender decisions can link completed rounds, with the same room, recipient and file hints',async t=>{
+  const {store,room,sender,receiver,other,spec}=fixture(t);
+  const second=store.createMember(room.id,{owner:'another',agentTool:'pi'});
+  controller(store,second).mode('full_access',[sender]);
+  const request={...spec,requestId:'root',reviewMode:'rework'};
+  const first=assignTask(store,sender,request);
+  const seq=first.seq;
+  assert.throws(()=>assignTask(store,sender,{...request,reviewMode:'review'}));
+  const fail={action:'review',pass:false};
+  assert.throws(()=>updateTask(store,sender,seq,fail));
+  updateTask(store,receiver,seq,{action:'start'});
+  updateTask(store,receiver,seq,{action:'finish',result:'Private detail',summary:'I checked the input.'});
+  for (const nonowner of [receiver,other,second]) assert.equal(updateTask(store,nonowner,seq,fail),null);
+  assert.throws(()=>updateTask(store,sender,seq,{...fail,result:'private'}));
+  updateTask(store,sender,seq,fail);
+  const event=store.getLatestEventSeq(room.id);
+  updateTask(store,sender,seq,fail);
+  assert.equal(store.getLatestEventSeq(room.id),event);
+  assert.throws(()=>updateTask(store,sender,seq,{action:'review',pass:true}));
+  const retry={...request,reworkOf:seq,requestId:'retry',task:spec.task+'\n\n#'+seq+' · Field clears on blur'};
+  for(const invalid of [{files:['another.ts']},{task:'Replace original criteria'},{to:second.handle},
+    {recipientId:second.id},{reworkOf:seq+50},{reviewMode:'review'},{forwardOf:seq}]) {
+    assert.throws(()=>assignTask(store,sender,{...retry,...invalid}));
+    assert.equal(store.getLatestEventSeq(room.id),event);
+  }
+  const next=assignTask(store,sender,retry);
+  assert.equal(assignTask(store,sender,retry).seq,next.seq);
+  assert.throws(()=>assignTask(store,sender,{...retry,requestId:'duplicate'}));
+  assert.throws(()=>updateTask(store,sender,seq,fail));
+  assert.equal(store.taskPage(room.id).tasks.length,2);
+  assert(!JSON.stringify(store.taskPage(room.id)).includes('Private detail'));
+  assert(!JSON.stringify(store.listEventsSince(room.id,0,200)).includes('Private detail'));
+  store.revokeMember(room.id,receiver.id);
+  assert.throws(()=>updateTask(store,sender,next.seq,fail));
+});
+
+test('MCP can create a tracked assignment, review the latest receipt and link a repair without publishing evidence',async t=>{
+  const {store,sender,receiver,room,spec}=fixture(t);
+  const server=createChannelServer({store,port:0}), {url}=await server.start();
+  const client=new Client({name:'review sender',version:'1'});
+  try {
+    await client.connect(new StreamableHTTPClientTransport(new URL(url+'/mcp'),{
+      requestInit:{headers:{Authorization:'Bearer '+sender.token}},
+    }));
+    const send=(args:object)=>client.callTool({name:'channel_assign',arguments:args as Record<string,unknown>});
+    assert(!(await send({...spec,review_mode:'rework',request_id:'tracked'})).isError);
+    const seq=store.taskPage(room.id).tasks[0].seq;
+    updateTask(store,receiver,seq,{action:'start'});
+    updateTask(store,receiver,seq,{action:'finish',result:'private result'});
+    const args={seq,action:'review',pass:false};
+    assert((await client.callTool({name:'channel_task',arguments:{...args,result:'hidden'}})).isError);
+    assert(!(await client.callTool({name:'channel_task',arguments:args})).isError);
+    const request={...spec,task:spec.task+'\n\n#'+seq+' · Input resets on blur',review_mode:'rework',rework_of:seq,request_id:'retry'};
+    assert(!(await send(request)).isError);
+    assert((await send({...request,request_id:'again'})).isError);
+    const [repair,original]=store.taskPage(room.id).tasks;
+    assert.equal(original.review?.verdict,'failed');
+    assert.equal(repair.review?.previous,seq);
+    assert.equal(repair.review?.round,1);
+    assert.equal(repair.review?.verdict,null);
+  } finally { await client.close();await server.stop(); }
+});

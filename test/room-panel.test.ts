@@ -180,3 +180,40 @@ test('task detail lookup pages in place and ignores a late response from a previ
   assert.deepEqual(await check($,false),{calls:2,opened:9,activePane:'chatView'});
   assert.deepEqual(await check($,true),{calls:1,opened:undefined,activePane:'chatView'});
 });
+
+test('only reviewed chains collapse, retain their public history and distinguish reported from verified work',()=>{
+  const nodes:Record<string,any>={};
+  const $=(id:string)=>nodes[id]||={value:'',hidden:true,querySelectorAll:()=>[],classList:{contains:()=>true,toggle:()=>{}}};
+  const ctx=new Function('$',[
+    "const t=(en,zh)=>zh, chinese=true, state={board:{room:{id:'r'},members:[]}}, activePane='tasksView';",
+    "const document={activeElement:null},avatar=()=>'',icon=()=>'',chatBody=m=>m.body,Option=class{},openDialog=()=>{};",
+    section('function escapeHtml(str)','function showToast('),
+    section('const stages = {','function resetTasks()'),
+    section('function taskHint(card)',"$('taskFilter').onchange"),
+    'return {taskChains,taskLane,reviewLabel,showTask,set:rows=>{taskCards=rows;}};',
+  ].join('\n'))($);
+  const message={id:'original',roomId:'r',body:'Check the editor',toHandle:'worker',fromHandle:'lead',
+    createdAt:new Date().toISOString(),relatedScopes:[]};
+  const ordinary={message:{...message,id:'untracked'},seq:5,status:'task_done',updates:[]};
+  const task={message,seq:1,status:'task_done',updates:[],review:{root:1,round:0,verdict:'failed',next:4,reviewedAt:message.createdAt}};
+  const repair={message:{...message,id:'fix',body:message.body+'\n\n#1 · Keep the draft <img src=x>'},seq:4,status:'task_working',
+    updates:[{kind:'task_working',createdAt:message.createdAt,body:'checking'}],
+    review:{root:1,previous:1,round:1,verdict:null as null|string}};
+  const list=[ordinary,repair,task];
+  assert.deepEqual(ctx.taskChains(list),[[ordinary],[task,repair]]);
+  assert.equal(ctx.taskLane(task),'task_blocked');
+  assert.equal(ctx.reviewLabel(ordinary),'');
+  assert.equal(ctx.reviewLabel(repair),'进行中');
+  repair.status='task_done';
+  assert.equal(ctx.taskLane(repair),'awaiting_review');
+  assert.equal(ctx.reviewLabel(repair),'待验收');
+  repair.review.verdict='passed';
+  assert.equal(ctx.taskLane(repair),'task_done');
+  ctx.set(list);
+  ctx.showTask('fix');
+  const details=$('taskInfo').innerHTML;
+  assert.match(details,/#4.*第 1 轮返工.*已验收.*#1.*原任务.*验收未通过/);
+  assert.match(details,/Keep the draft &lt;img/);
+  assert.doesNotMatch(details,/<img/);
+  assert.doesNotMatch(details,/#5/);
+});

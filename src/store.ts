@@ -11,6 +11,7 @@ import { feedbackRole } from './assignments.js';
 import { Delegations } from './signing/registry.js';
 import { TaskIntake } from './task-intake.js';
 import { TaskPermissions } from './task-permissions.js';
+import { TaskReviews } from './task-reviews.js';
 import { CapabilityDirectory } from './capabilities.js';
 import { WorkRouting } from './work-routing.js';
 import { RoomFollow } from './follow.js';
@@ -107,6 +108,7 @@ export class ChannelStore {
   private db: DatabaseSync;
   readonly capabilities = new CapabilityDirectory(this);
   readonly workRouting: WorkRouting;
+  readonly reviews: TaskReviews;
   readonly follow: RoomFollow;
   readonly admission: ProjectAdmission;
   readonly nativeHosts: NativeHosts;
@@ -168,6 +170,7 @@ export class ChannelStore {
     this.delegations = new Delegations(this.db, this);
     this.intake = new TaskIntake(this.db, this);
     this.permissions = new TaskPermissions(this.db, this);
+    this.reviews = new TaskReviews(this.db, this);
     this.workRouting = new WorkRouting(this.db, this);
     this.network = new AgentNetwork(this.db, this, this.queued);
     this.follow = new RoomFollow(this.db, this);
@@ -695,6 +698,10 @@ export class ChannelStore {
   permissionChanged(m:Member,seq:number,events:ChannelEvent[]) {
     this.recordEvent(m.roomId,'room_updated',m.handle,m.handle,'Task permission updated',
       {authorizedTask:seq,recipient:m.id},events);
+  }
+
+  reviewChanged(m:Member,seq:number,events:ChannelEvent[]) {
+    this.recordEvent(m.roomId,'room_updated',m.handle,null,'Task review updated',{reviewedTask:seq},events);
   }
 
   revokeMember(roomId: string, memberId: string, pending?: ChannelEvent[]): boolean {
@@ -1421,7 +1428,9 @@ export class ChannelStore {
       };
       const updates = progress.all(roomId, message.id, assignment.recipient).map(r => this.mapMessage(r));
       const rule=this.permissions.row(Number(row.seq));
+      const review=this.reviews.get(Number(row.seq));
       return { seq: Number(row.seq), recipientId: assignment.recipient, message, updates, status: updates.at(-1)?.kind ?? 'pending',
+        ...(review && {review}),
         ...(rule && {permission:this.permissions.state(rule),unresolved:this.permissions.unresolved(rule.seq)}),
         queued: !updates.length && this.queued.has(message.id) };
     });
@@ -1628,6 +1637,7 @@ export class ChannelStore {
       includeAssignments?: boolean;
       includeTextAssignments?: boolean;
       includeReceipts?: boolean;
+      includePlanReceipts?: boolean;
       includeTaskPermissions?: boolean;
       syncIntake?: boolean;
       includeOwnResponses?: boolean;
@@ -1636,6 +1646,7 @@ export class ChannelStore {
       signal?: AbortSignal;
     }
   ): Promise<{ events: ChannelEvent[]; latestSeq: number; timedOut: boolean;
+    planReceipts?: { taskSeq: number; eventSeq: number; status: string }[];
     listenerNotice?: { version: string; seq: number; body: string } }> {
     this.touchMember(member.id);
     if (options.mentionsOnly && options.includeAssignments && options.includeReceipts) this.workRouting.heartbeat(member);
@@ -1644,10 +1655,29 @@ export class ChannelStore {
     const onlyForMe = Boolean(options.onlyForMe);
     const mentionsOnly = Boolean(options.mentionsOnly);
     let notice = this.listenerNotice(member);
+    // A reply is never a command. Match immutable identities on both ends of
+    // the original assignment, then report just the change to its sender.
+    const receiptQuery = mentionsOnly && options.includePlanReceipts && member.agentTool !== 'human'
+      ? this.db.prepare(`SELECT p.seq FROM task_permissions p JOIN events e ON e.seq=p.seq
+          JOIN members m ON m.id=p.sender AND m.room_id=p.room AND m.revoked_at IS NULL
+          WHERE p.room=? AND p.sender=? AND p.receiver=? AND p.message=? AND e.room_id=p.room
+            AND json_extract(e.payload_json,'$.assignment.protocol')='receipt-v1'
+            AND json_extract(e.payload_json,'$.assignment.recipient')=p.receiver`) : null;
+    const changes = new Map<number, { taskSeq: number; eventSeq: number; status: string }>();
+    const planChange = (ev: ChannelEvent) => {
+      if (!receiptQuery || ev.type !== 'message' || ev.roomId !== member.roomId) return false;
+      const msg = ev.payload.message as Message;
+      if (!msg?.replyTo || !msg.fromMemberId || !['task_done','task_declined','task_blocked'].includes(msg.kind)) return false;
+      const task = receiptQuery.get(member.roomId, member.id, msg.fromMemberId, msg.replyTo);
+      if (!task) return false;
+      changes.set(ev.seq, { taskSeq: Number(task.seq), eventSeq: ev.seq, status: msg.kind });
+      return true;
+    };
     // Handle notices outside the message array on a mentions-only wait. Older
     // listeners can advance their cursors without replying to a system update.
     const batch = (events: ChannelEvent[], latestSeq: number, pending = notice) => ({
-      events: mentionsOnly && pending ? events.filter(e => e.seq !== pending.seq) : events,
+      events: events.filter(e => !(mentionsOnly && e.seq === pending?.seq) && !changes.has(e.seq)),
+      ...(receiptQuery && { planReceipts: [...changes.values()] }),
       latestSeq, timedOut: false,
       ...(pending && events.some(e => e.seq === pending.seq) && { listenerNotice: pending }),
     });
@@ -1659,6 +1689,7 @@ export class ChannelStore {
       if (ev.seq <= sinceSeq) return false;
       if (notice?.seq === ev.seq) return true;
       if (mentionsOnly) {
+        if (planChange(ev)) return true;
         if (options.syncIntake && ev.type === 'room_updated' && ev.payload.memberId === member.id &&
             typeof ev.payload.acceptsTasks === 'boolean') return true;
         if (options.includeTaskPermissions && ev.type==='room_updated' && ev.payload.recipient===member.id &&
@@ -1739,7 +1770,7 @@ export class ChannelStore {
           return;
         }
         if (matches(ev)) {
-          if (ev.type === 'message' && member.agentTool !== 'human' &&
+          if (!changes.has(ev.seq) && ev.type === 'message' && member.agentTool !== 'human' &&
               (ev.payload.message as Message).fromMemberId !== member.id) {
             const reached = this.notified.get(ev) ?? new Set<string>();
             reached.add(member.id);
