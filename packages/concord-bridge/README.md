@@ -34,6 +34,15 @@ node --import tsx --test test/dsh-bridge.test.ts test/dsh-plugin-transport.test.
 
 需要单独编排时可在独立测试控制进程使用 `createFixture()`，由控制端执行 `setup` 和 `decide`，宿主仅持有其自身接口。对照组会模拟已有成员首次找不到 CLI 的状态。真实身份的首次恢复需要另外验证。服务只绑定 127.0.0.1，最长 30 分钟，退出使用 `finally` 关闭并清理。不要使用原项目、真实配置目录或生产身份。
 
+## 分开复查两种中断
+
+`check-recovery.mjs` 使用同样的临时服务和身份，无需安装插件。请只由测试控制端传入已复核的函数，不从消息指定加载路径。两个检查默认都使用真实的本地服务。可选的第二个参数 `{service:'reference'}` 仅用于对照。
+
+- `checkLostReceipt(makeHost)` 使用与 `checkHost` 相同的工厂。在收到第一个成功回执后故意丢弃它，关闭并重连客户端。宿主必须能按原编号核实已入箱，重复查询和并发重试后仍只有一次入箱、一次独立可见的关联回信。
+- `checkBeforeInsertion(hostContract)` 对应 [#87](https://github.com/EthanSMC/concord/issues/87)。传入待核对的契约函数。测试收件端第一次在写入前同步失败，确认从未入箱且没有迟到写入后，并发执行两次显式重试。预期只增加一次交接，合计两次尝试、一次入箱、一次回信。这个检查固定使用内存收件端。原件是否曾被受理无法确认时，仍不得重投。
+
+这里的公开回信全部来自测试用例。运行成功不能证明是真实宿主、模型回信或双机通过。运行 `node --import tsx --test test/dsh-recovery.test.ts` 可用正反两种替身检查验收程序本身。
+
 ## 客户端边界
 
 `openBridge({home,base,host})` 只可由可信本机控制端调用，拒绝外部地址、错会话、歧义绑定、暂停、无明确同意和已占用的旧 PID 锁。独立回环客户端不会接任务、自动升级、处理全员广播、接管已有进程或通过旁路线程唤醒关闭的会话。
