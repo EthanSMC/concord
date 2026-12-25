@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
+import { setImmediate as yieldToIO } from 'node:timers/promises';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { run } from '../scripts/connect.mjs';
@@ -403,7 +404,12 @@ test('bounded recent tasks include older work with new receipts and exclude unre
   store.intake.set(x, { roomId: r.id, memberId: x.id, enabled: true, revision: 0, ownerConfirmed: true });
   await command(r, thread, ['task-mode', session,'full_access',peer.id]);
   const first = assignTask(store, peer, { to: target.handle, task: 'Long-running' });
-  for (let i = 0; i < 125; i++) assignTask(store, peer, { to: target.handle, task: 'Item ' + i });
+  // The test's HTTP server and client share this event loop. On slow disks
+  // a single synchronous burst can outlive the idle socket used by snapshot().
+  for (let i = 0; i < 125; i++) {
+    assignTask(store, peer, { to: target.handle, task: 'Item ' + i });
+    await yieldToIO();
+  }
   assignTask(store, peer, { to: x.handle, task: 'Should never appear' });
   updateTask(store, target, first.seq, { action: 'accept' });
   const data = await snapshot();
