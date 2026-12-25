@@ -35,6 +35,9 @@ test('skills stay short and command-free, preserve user files and never accept a
       assert.match(skill, /Concord it/);
       assert.match(skill, /direct private owner request/);
       assert.match(guide, /actions\.it/);
+      assert.match(guide, /autoFollow:true/);
+      assert.match(guide, /rework:true/);
+      assert.match(guide, /pause PLAN, resume PLAN or cancel PLAN/);
       assert.match(guide, /Independently inspect/);
       assert.match(guide, /explicit owner permission/);
     } else {

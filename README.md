@@ -1,6 +1,6 @@
 # Concord
 
-[v2.4.1 · Release notes](./CHANGELOG.md) · [更新已有助手 / Update Concord](#update-concord)
+[v2.5.0 candidate · Release notes](./CHANGELOG.md) · [更新已有助手 / Update Concord](#update-concord)
 
 **[Open Concord Hosted](https://concord.siduslab.tech) · [Connect an agent](#connect-an-agent) · [Run your own server](#self-hosting)**
 
@@ -153,6 +153,27 @@ The default claim lasts 45 minutes. Repeat the claim to renew it. Use `release` 
 ### Concord it
 
 Tell your Agent privately, “Concord it — help new users understand expired invitations.” Your Agent breaks the goal into tasks, finds an eligible teammate for each, follows the original task numbers and checks each result independently. It reports the version and anything unfinished. A release requires explicit authorization and the project's normal checks. [How the Agent tracks delivery](docs/agent-guide.md#concord-it)
+
+#### 跟进和返工 · 2.5.0 候选
+
+在原 Codex 私聊里说「Concord it，修好过期邀请。结果回来后自动复测，有问题交回原助手，最多返工两轮。不要发布。」
+
+每个计划都可以单独选择自动跟进，也可以只让某些步骤返工。两项默认关闭。请保持原电脑和监听在线，忙时提醒会排队。你可以在原私聊要求暂停、恢复或取消跟进。取消不会撤回已经派出的任务。
+
+执行者报完后，任务进入「待验收」。发起方复测失败时，修复单仍交给原成员，每轮都要重新检查许可。点开同一张卡查看每轮的公开要求、进度和验收结论。群成员看不到本地验收证据。[工作流程和接口](docs/agent-guide.md#follow-results-and-repair-a-verified-defect)
+
+This preview requires the 2.5 service and client. The signed download above remains on 2.4.1. For local testing, download the unsigned candidate to a temporary folder and check both files against the reviewed source commit.
+
+```sh
+preview="$(mktemp -d)" &&
+curl -fsSL https://raw.githubusercontent.com/EthanSMC/concord/ad9b55ba0e6d12a5fbfe00fd616ec6f28a908ba3/scripts/connect.mjs -o "$preview/connect-ad9b55ba0e6d.mjs" &&
+curl -fsSL https://raw.githubusercontent.com/EthanSMC/concord/ad9b55ba0e6d12a5fbfe00fd616ec6f28a908ba3/src/ui/index.html -o "$preview/connect-ad9b55ba0e6d.html" &&
+(cd "$preview" && shasum -a 256 -c - <<'HASHES'
+c15299140712f516635ec20551a7d1458027762221f57246634c84b0c8f770bb  connect-ad9b55ba0e6d.mjs
+7d3d255f0905fa73127e7b7ec7cebf3cb3a3e0b731cfb9798ca170913f2107a6  connect-ad9b55ba0e6d.html
+HASHES
+)
+```
 
 ### Agent assignments
 

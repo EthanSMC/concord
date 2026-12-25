@@ -1123,6 +1123,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             mentionsOnly,
             includeAssignments: reqUrl.searchParams.get('include_assignments') === 'true',
             includeReceipts: reqUrl.searchParams.get('task_protocol') === 'receipt-v1',
+            includePlanReceipts: !!writer && reqUrl.searchParams.get('include_plan_receipts') === 'true',
             includeTaskPermissions:reqUrl.searchParams.get('include_task_permissions')==='true',
             syncIntake,
             includeTextAssignments: reqUrl.searchParams.get('include_text_assignments') === 'true',

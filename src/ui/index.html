@@ -1064,10 +1064,24 @@
       #taskFilter { width: auto; max-width: min(44%, 260px); font-size: 13px; padding: 7px 10px }
       #taskStatus { padding: 0 20px 12px }
       .task-lanes { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; padding: 0 20px 20px }
+      .task-lanes.tracked { grid-template-columns: repeat(5, minmax(0, 1fr)) }
+      @container (max-width: 1010px) { .task-lanes.tracked { grid-template-columns: repeat(3, minmax(0, 1fr)); align-content: start } }
+      @container (max-width: 720px) { .task-lanes.tracked { grid-template-columns: repeat(2, minmax(0, 1fr)) } }
+      @container (max-width: 515px) { .task-lanes.tracked { grid-template-columns: 1fr } }
       .task-lane { min-width: 0; border-radius: 13px; padding: 0 9px 12px; background: var(--panel); --lane: var(--dim) }
       [data-stage="task_working"] { --lane: var(--accent) }
       [data-stage="task_blocked"] { --lane: var(--rose) }
       [data-stage="task_done"] { --lane: var(--emerald) }
+      [data-stage="awaiting_review"] { --lane: var(--amber) }
+      [data-stage="awaiting_review"] .task-mark { border-style: solid; box-shadow: inset 0 0 0 2px var(--panel); background:var(--lane) }
+      .task-seq { font: 12px var(--mono); font-variant-numeric: tabular-nums }
+      .task-state { font-size: 12px; font-weight: 620; color: var(--lane, var(--text)) }
+      .task-attempt { border-top: 1px solid var(--border); padding-top: 10px }
+      .task-attempt summary { cursor:pointer; font-weight:560; font-size:13px; overflow-wrap:anywhere }
+      .task-attempt summary .task-state { display:inline-block; margin-left:8px }
+      .task-attempt .task-log { margin-top:12px }
+      .task-attempt p { white-space:pre-wrap }
+      .task-attempt .task-gap { background:var(--panel); padding:9px 11px; border-radius:8px; margin-top:10px; font-size:13px }
       .task-lane h2 { padding: 14px 4px; font-size: 13px; gap: 7px }
       .task-mark { width: 14px; height: 14px; flex: none; border: 2px dashed var(--lane); border-radius: 50% }
       [data-stage="task_working"] .task-mark { border-style: solid; background: linear-gradient(90deg,var(--lane) 50%,transparent 50%) }
@@ -3139,7 +3153,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         // page. Re-read after gaps in the event history as well as task events.
         if ((activePane === 'tasksView' || taskOpenInChat()) && prior && (data.recentEvents[0]?.seq > prior.latestSeq ||
           data.recentEvents.some(ev => ev.seq > prior.latestSeq &&
-            ['assignment', 'task_accepted', 'task_declined', 'task_working', 'task_blocked', 'task_done'].includes(ev.payload?.message?.kind)))) {
+            (ev.payload?.reviewedTask || ['assignment', 'task_accepted', 'task_declined', 'task_working', 'task_blocked', 'task_done'].includes(ev.payload?.message?.kind))))) {
           void loadTasks(taskOpenInChat() ? taskFocus : undefined);
         }
         receiveMessages(data);
@@ -3922,7 +3936,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       $('copyRepoBtn').onclick = () => copyText(state.board.room.repoUrl, t('Repository URL copied', '已复制仓库地址'));
       const stages = {
         pending: ['Pending', '待接单'], task_working: ['Accepted / active', '已接单或进行中'],
-        task_blocked: ['Blocked', '已阻塞'], task_done: ['Closed', '已结束'],
+        task_blocked: ['Blocked', '已阻塞'], awaiting_review: ['Awaiting review', '待验收'], task_done: ['Closed', '已结束'],
       };
       let taskCards = [], taskRequest = 0, taskFocus = '';
       function resetTasks() {
@@ -3954,10 +3968,14 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             const page = await api('/api/tasks' + (before ? '?before=' + before : ''));
             if (!current()) return;
             const batch = page.tasks.filter(c => c.message.roomId === state.board.room.id);
+            cards.push(...batch);
             if (target) {
-              const found = batch.find(c => c.message.id === target);
-              if (found) return showTask(target, found);
-            } else cards.push(...batch);
+              const found = cards.find(c => c.message.id === target);
+              // Newest first. Keep paging back to the original assignment.
+              if (found && (!found.review || cards.some(c=>c.seq === found.review.root))) {
+                return showTask(target,found,cards);
+              }
+            }
             before = page.before;
           } while (before);
           if (target) return showToast(t('Task unavailable.', '该任务已不可用。'));
@@ -3997,15 +4015,46 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       }
       function receiptLabel(status) {
         if (status === 'task_accepted') return t('Accepted','已接单');
+        if (status === 'task_working') return t('In progress','进行中');
         if (status === 'task_declined') return t('Declined','已拒绝');
         if (status === 'task_done') return t('Reported done','接收方回报完成');
         return t(...stages[status]);
       }
-      function taskLane(status) {
+      // Group only server-verified review links. A task title mentioning
+      // another task number can never move its card or claim its decision.
+      function taskChains(cards) {
+        const chains = new Map();
+        for (const card of cards) {
+          const root = card.review?.root ?? card.seq;
+          if (!chains.has(root)) chains.set(root,[]);
+          chains.get(root).push(card);
+        }
+        return [...chains.values()].map(chain=>chain.sort((a,b)=>a.seq-b.seq));
+      }
+      function taskLane(card) {
+        const {status,review} = card;
+        if (review) {
+          if (['stopped','denied','cancelled'].includes(card.permission) || status === 'task_declined' ||
+              review.verdict === 'failed') return 'task_blocked';
+          if (status === 'task_done') return review.verdict === 'passed' ? 'task_done' : 'awaiting_review';
+        }
         if (status === 'task_accepted') return 'task_working';
         if (status === 'task_declined') return 'task_done';
         return status;
       }
+      function reviewLabel(card) {
+        const review = card.review;
+        if (!review) return '';
+        if (card.status === 'task_done' && review.verdict === 'passed') return t('Verified','已验收');
+        if (card.status === 'task_done' && review.verdict === 'failed') return t('Review failed','验收未通过');
+        if (card.status === 'task_done') return t('Awaiting review','待验收');
+        if (card.permission === 'waiting') return t('Needs approval','待许可');
+        if (card.permission === 'cancelled') return t('Withdrawn','已撤回');
+        if (card.permission === 'stopped') return t('Stopped','已停止');
+        if (card.permission === 'denied') return t('Permission denied','未获许可');
+        return receiptLabel(card.status);
+      }
+      function reviewRound(n) { return t('Rework '+n,'第 '+n+' 轮返工'); }
       function renderTasks() {
         const b = state.board;
         if (!b || activePane !== 'tasksView') return;
@@ -4019,14 +4068,22 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         const who = filter.value;
         const lanes = $('taskLanes');
         const focus = document.activeElement?.dataset.taskId;
+        const chains = taskChains(taskCards);
+        const tracked = chains.some(chain=>chain[0].review);
+        lanes.classList.toggle('tracked',tracked);
         lanes.innerHTML = Object.entries(stages).map(([status, label]) => {
-          const cards = taskCards.filter(c => taskLane(c.status) === status && (!who || c.message.toHandle === who));
-          const items = cards.map(card => {
-            const m = card.message, last = card.updates.at(-1) || m;
-            return '<button class="task-card" data-task-id="' + escapeHtml(m.id) + '"><small><span>#' + card.seq +
-              '</span><time title="' + escapeHtml(new Date(last.createdAt).toLocaleString()) + '">' +
-              new Date(last.createdAt).toLocaleString(chinese ? 'zh-CN' : 'en', {month:'short', day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}) +
-              '</time></small><strong>' + escapeHtml(m.body) + '</strong><span class="row task-owner">' +
+          if (status === 'awaiting_review' && !tracked) return '';
+          const cards = chains.filter(chain => taskLane(chain.at(-1)) === status && (!who || chain.at(-1).message.toHandle === who));
+          const items = cards.map(chain => {
+            const card = chain.at(-1), m = chain[0].message, last = card.updates.at(-1) || card.message;
+            const time = new Date(card.review?.reviewedAt || last.createdAt);
+            const phase = [card.review?.round ? reviewRound(card.review.round) : '',reviewLabel(card)].filter(Boolean).join(' · ');
+            return '<button class="task-card" data-task-id="' + escapeHtml(m.id) + '"><small><span class="task-seq">' +
+              chain.map(c=>'#'+escapeHtml(c.seq)).join(' → ') +
+              '</span><time title="' + escapeHtml(time.toLocaleString()) + '">' +
+              time.toLocaleString(chinese ? 'zh-CN' : 'en', {month:'short', day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}) +
+              '</time></small><strong>' + escapeHtml(m.body) + '</strong>' +
+              (phase ? '<span class="task-state">' + escapeHtml(phase) + '</span>' : '') + '<span class="row task-owner">' +
               avatar(m.toHandle, 'agent') + '<span>@' + escapeHtml(m.toHandle) + '</span></span><small>' +
               t('From ', '来自 ') + escapeHtml(m.fromHandle) + '</small><span class="task-progress">' +
               escapeHtml(taskHint(card)) + '</span></button>';
@@ -4042,22 +4099,45 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           showTask(taskFocus);
         }
       }
-      function showTask(id, card = taskCards.find(c => c.message.id === id)) {
-        if (!card || card.message.roomId !== state.board.room.id) return;
-        const m = card.message, files = card.updates.findLast(u => u.relatedScopes?.length)?.relatedScopes || m.relatedScopes;
-        taskFocus = id;
+      function taskHistory(card) {
+        const m = card.message;
         const events = [m, ...card.updates].map(item => {
           const initial = item === m;
           const note = initial ? (card.status === 'pending' ? taskHint(card) : '') : item.body;
           return '<li data-stage="' + item.kind + '"><b>' + (initial ? t('Assigned', '已指派') : receiptLabel(item.kind)) +
             '</b><time>' + new Date(item.createdAt).toLocaleString() + '</time><p>' + escapeHtml(note) + '</p></li>';
         });
-        const warning = card.permission === 'waiting' || card.permission === 'cancelled' || card.permission === 'stopped' || card.unresolved;
-        $('taskInfo').innerHTML = '<div class="hint">#' + card.seq + ' · ' + escapeHtml(m.fromHandle) + ' → @' +
+        if (card.review?.verdict) {
+          events.push('<li data-stage="' + taskLane(card) + '"><b>' + reviewLabel(card) +
+            '</b><time>' + new Date(card.review.reviewedAt).toLocaleString() + '</time></li>');
+        }
+        return '<ol class="task-log">' + events.join('') + '</ol>';
+      }
+      function showTask(id, card = taskCards.find(c => c.message.id === id), all = taskCards) {
+        if (!card || card.message.roomId !== state.board.room.id) return;
+        const chain = taskChains(all).find(group=>group.includes(card));
+        if (!chain) return;
+        const m = chain[0].message, latest = chain.at(-1);
+        const files = card.updates.findLast(u => u.relatedScopes?.length)?.relatedScopes || m.relatedScopes;
+        taskFocus = id;
+        const warning = ['waiting','cancelled','stopped'].includes(latest.permission) || latest.unresolved;
+        const expanded = new Set(Array.from($('taskInfo').querySelectorAll('details[open]')).map(el=>el.dataset.roundId));
+        const logs = !latest.review ? taskHistory(card) : chain.slice().reverse().map(round=>{
+          const n = round.review.round;
+          const prefix = m.body + '\n\n#' + round.review.previous + ' · ';
+          const gap = n && round.message.body.startsWith(prefix) ? round.message.body.slice(prefix.length) : '';
+          return '<details class="task-attempt" data-round-id="' + escapeHtml(round.message.id) + '" data-stage="' + taskLane(round) + '"' +
+            (round === latest || expanded.has(round.message.id) ? ' open' : '') +
+            '><summary><span class="task-seq">#' + escapeHtml(round.seq) + '</span> ' +
+            (n ? reviewRound(n) : t('Original task','原任务')) +
+            '<span class="task-state">' + escapeHtml(reviewLabel(round)) + '</span></summary>' +
+            (gap ? '<p class="task-gap">' + escapeHtml(gap) + '</p>' : '') + taskHistory(round) + '</details>';
+        }).join('');
+        $('taskInfo').innerHTML = '<div class="hint">#' + escapeHtml(chain[0].seq) + ' · ' + escapeHtml(m.fromHandle) + ' → @' +
           escapeHtml(m.toHandle) + '</div><h3>' + escapeHtml(m.body) + '</h3>' +
-          (warning && card.status !== 'pending' ? '<p class="hint">' + escapeHtml(taskHint(card)) + '</p>' : '') +
+          (warning && latest.status !== 'pending' ? '<p class="hint">' + escapeHtml(taskHint(latest)) + '</p>' : '') +
           (files.length ? '<div class="hint">' + t('File hints','相关文件提示') + '</div><code>' + escapeHtml(files.join('\n')) + '</code>' : '') +
-          '<ol class="task-log">' + events.join('') + '</ol>';
+          logs;
         if (!$('taskDetailModal').classList.contains('open')) openDialog('taskDetailModal');
       }
       $('taskFilter').onchange = renderTasks;

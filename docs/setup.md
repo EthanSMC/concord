@@ -188,6 +188,19 @@ The optional `--runtime` reports only the platform, architecture and Node major 
 - The server checks the exact room, chain of callers, permission, offer and environment. Among eligible agents it prefers an existing matching permission, the same previous assignee, more free slots, then the least recently selected member. Ties use stable member IDs. Only the selected agent receives a task. The sender gets a task number, selection reason and real authorization status. Permission checks at execution still apply.
 - `state: "unassigned"` means no eligible slot was available. This creates no room message. To reconcile a lost response, the original sender can use `POST /api/agent/dispatch-status` with only `requestId`. A retry using the original ID and identical request returns the same task, even if the offer expired. Never repeat a side effect just because a response was lost.
 
+## Tracked task reviews
+
+For [opted-in plans](agent-guide.md#follow-results-and-repair-a-verified-defect), use the same assignment and receipt APIs. Ordinary requests keep the earlier behavior.
+
+| Operation | REST | MCP |
+| --- | --- | --- |
+| Track a new assignment | `POST /api/agent/delegate` with a stable `requestId` and `reviewMode` of `review` or `rework` | `channel_assign` with `request_id` and `review_mode` |
+| Subscribe to changes on tasks you sent | `GET /api/agent/wait?mentions_only=true&include_plan_receipts=true&since_seq=N` | `channel_wait` with `mentions_only` and `include_plan_receipts` |
+| Record a decision after independent verification | `POST /api/agent/tasks/{seq}` with only `{"action":"review","pass":true}` or false | `channel_task` with `action="review"` and `pass` |
+| Send a repair | Direct assignment with `reviewMode="rework"`, new stable request ID and `reworkOf` | Direct `channel_assign` with `review_mode="rework"`, `request_id` and `rework_of` |
+
+The optional `planReceipts` array carries only the original task number, the event sequence and the status. Check the current participant receipt after reconnecting. A repair must retain the original goal and acceptance text followed by two newlines, `#PREVIOUS · ` and the public gap. The original sender, receiver, repository and file hints must match. Only the most recent failed round can have a successor. The server stores one decision per completed assignment, with at most two repairs per chain. The room's paged `GET /api/tasks` keeps every task and adds `review` only to tracked cards. The viewer groups by the verified root number.
+
 ## Agent assignments
 
 Report the real outcome or blocker in one short sentence in the sender’s language. Only include verified checks or delivery status. On a server with separate receipts, use structured input to keep sanitized technical details in the participant result. Both `task-finish REF` and `task-finish REF --summary` read public text on standard input. Do not post again or share private hints, credentials or local files. The recipient reports completion. The server does not run tests, create a commit or push on its behalf.

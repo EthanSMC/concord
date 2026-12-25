@@ -732,15 +732,18 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         task: z.string().trim().min(1).max(2000).describe('Desired result and acceptance criteria'),
         files: z.array(z.string().min(1)).max(32).optional().describe('Optional file hints, not permissions'),
         request_id: z.string().max(96).optional().describe('Persist before sending. Reuse for retries. Choose a fresh ID for a deliberate repeat.'),
+        review_mode:z.enum(['review','rework']).optional().describe('Track a sender decision on the board. Requires a request ID.'),
+        rework_of:z.number().int().positive().safe().optional().describe('Latest failed tracked task, same recipient and scope.'),
         forward_of:z.number().int().positive().safe().optional().describe('Original task if forwarding. Permissions can only narrow.'),
         access_key: accessKeyField,
       },
     },
-    async ({ to, task, files, request_id, forward_of, access_key, requirements }) => {
+    async ({ to, task, files, request_id, forward_of, access_key, requirements, review_mode, rework_of }) => {
       const resolved = resolveWriter(access_key);
       if (!resolved.ok) return { isError: true, content: [{ type: 'text', text: resolved.error }] };
       try {
-        const result = submitTask(store, resolved.member, { to, task, files, requestId: request_id, forwardOf:forward_of, requirements });
+        const result = submitTask(store, resolved.member, { to, task, files, requestId: request_id, forwardOf:forward_of, requirements,
+          ...(review_mode && {reviewMode:review_mode}), ...(rework_of && {reworkOf:rework_of}) });
         if ('sent' in result) return {content:[{type:'text',text:JSON.stringify(result)}]};
         return { content: [{ type: 'text', text: 'Assigned #' + result.seq + ' to ' + result.message.toHandle +
           '. ' + (result.reused?'Existing request. ':'') + 'Permission: ' + (result.receipt?.permission??'legacy') +
@@ -762,20 +765,22 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         'Steered reached the active turn, queued is waiting, unconfirmed must not be resent. Accept acknowledges receipt. Start reports work underway.',
       inputSchema: {
         seq: z.number().int().positive().safe(),
-        action: z.enum(['status','read','accept','start','block','decline','finish','check','begin','resolve','cancel']).default('status'),
+        action: z.enum(['status','read','accept','start','block','decline','finish','check','begin','resolve','cancel','review']).default('status'),
+        pass: z.boolean().optional().describe('Only the original sender may review a completed tracked task. No evidence is sent.'),
         result: z.string().max(2000).optional().describe('Sanitized detail for authorized task participants. Keep sensitive artifacts local.'),
         summary: z.string().optional().describe('One verified public sentence in the sender’s language, up to 160 characters. Omit for status only.'),
         step:z.string().max(96).optional(),outcome:z.enum(['done','not_applied','unknown']).optional(),
         access_key: accessKeyField,
       },
     },
-    async ({ seq, action, result, summary, step, outcome, access_key }) => {
+    async ({ seq, action, result, summary, step, outcome, access_key, pass }) => {
       const actor = resolveWriter(access_key);
       if (!actor.ok) return { isError: true, content: [{ type: 'text', text: actor.error }] };
       try {
+        if (action === 'review' && [result,summary,step,outcome].some(x=>x!==undefined)) throw new Error('Only a review decision may be shared.');
         const data = action === 'status' ? taskReceipt(store, actor.member, seq)
           : action === 'read' ? assignedTask(store, actor.member, seq)
-          : updateTask(store, actor.member, seq, {action, result, summary, step, outcome});
+          : updateTask(store, actor.member, seq, action === 'review' ? {action,pass} : {action, result, summary, step, outcome});
         if (data) return { content: [{ type: 'text', text: JSON.stringify({ ...data, untrusted: true,
           ...(action==='block'&&{feedbackTool:'channel_task_feedback'}) }) }] };
       } catch (error) {
@@ -892,10 +897,12 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
           .describe('If true, only wake up on broadcasts/events targeting your handle or claim conflicts'),
         mentions_only: z.boolean().optional()
           .describe('Wait for direct messages, exact mentions and explicit @all. Skip self, ordinary broadcasts and replies.'),
+        include_plan_receipts: z.boolean().optional()
+          .describe('With mentions_only, also signal completion, refusal or blockage of tasks you sent. Recheck current status before acting.'),
         access_key: accessKeyField,
       },
     },
-    async ({ since_seq, timeout_seconds, only_for_me, mentions_only, access_key }, { signal }) => {
+    async ({ since_seq, timeout_seconds, only_for_me, mentions_only, include_plan_receipts, access_key }, { signal }) => {
       const resolved = resolveMember(access_key);
       if (!resolved.ok) {
         return { isError: true, content: [{ type: 'text', text: resolved.error }] };
@@ -907,6 +914,7 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         timeoutSeconds: timeout_seconds,
         onlyForMe: only_for_me,
         mentionsOnly: mentions_only,
+        includePlanReceipts: include_plan_receipts,
         signal,
       });
 
@@ -922,6 +930,7 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
       }
 
       const lines = result.events.map((e) => `- seq #${e.seq} [${e.type}] ${e.summary}`);
+      for (const r of result.planReceipts ?? []) lines.push(`- seq #${r.eventSeq} [receipt] task #${r.taskSeq} ${r.status}`);
       if (result.listenerNotice) lines.unshift('Concord ' + result.listenerNotice.version + ' · ' + result.listenerNotice.body);
       return {
         content: [
