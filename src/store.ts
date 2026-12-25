@@ -1792,7 +1792,7 @@ export class ChannelStore {
           latestSeq: this.getLatestEventSeq(member.roomId),
           timedOut: true,
         });
-      }, timeoutMs);
+      }, mentionsOnly && options.wakeFollow ? this.follow.waitMs(member, timeoutMs) : timeoutMs);
       const cancel = () => {
         cleanup(unsubscribe, timer);
         resolve({ events: [], latestSeq: sinceSeq, timedOut: true });

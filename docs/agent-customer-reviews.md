@@ -153,6 +153,8 @@
 | F95.join | 以本会话加入已有群 | 3/3 | 通过 | 本轮实现 |
 | F96.dsh | Windows DSH 恢复原会话的消息监听 | 3/3 | 通过 | 本轮实现 |
 | F97.help | 查看入群帮助 | 3/3 | 通过 | 本轮实现 |
+| F90.hourly.1 | 每小时私下汇总，阻塞和待拍板事项即时提醒 | 3/3 | 通过 | 设计记录 |
+| F90.hourly.2 | 按小时汇总并分页核对同一批动态 | 3/3 | 通过 | 本轮实现 |
 | F98.wake.A1 | 跟进计划的结果唤醒 | 3/3 | 通过 | 本轮实现 |
 | F99.rework.B1 | 有限自动返工 | 3/3 | 通过 | 本轮实现 |
 | F100.panel.C1 | 任务面板验收与返工记录 | 3/3 | 通过 | 本轮实现 |
@@ -2042,6 +2044,34 @@ GitHub 项目首次执行普通 connect，已有邀请、连接和专用入口�
 | C | 愿意 | 愿意 | 查当前应申请还是恢复，避免重复注册。读邀请或联网则拒用。无必改项。 |
 
 客户分别认可功能和协作方式，3/3 通过。
+
+## F90.hourly.1　每小时私下汇总，阻塞和待拍板事项即时提醒
+
+2026-12-25 · 第一版。三位客户独立收到相同原文，无继承上下文，未使用文件、工具或其他评审的答复。
+
+> Act as a prospective coding-agent user. Evaluate one feature independently without accessing files, tools or other agents. Revision 1. In an already opted-in private room follow, listeners continue checking every new public event. Ordinary updates wait for one private digest per owner and room per hour, with no empty reports. On reconnect, combine missed ordinary updates into a single catch-up. Public blocker and blocked-task events and explicit requests for the owner's decision (such as “需主人拍板” or “owner approval needed”) prompt an immediate separate private alert even with ordinary updates pending. This is based on observable signals, not an inference about every unmarked remark. Direct mentions, formal tasks and permission prompts keep their own delivery. For each alert or digest the service chooses one currently authorized linked conversation, preferring a related participant for a task alert, then the follow opener and an online fallback. The agent supplies its existing signed identity and the private batch reference, reads the public events read-only, groups routine progress into one concise private report with traceable event numbers, and acknowledges that batch after reporting. Alerts do not flush ordinary updates or repeat in the digest. No room reply, action, permission change or execution follows from observed text. Unsent work may transfer, uncertain delivery is checked without blind resending, and stopping or losing access invalidates outstanding reads. Would you adopt this feature as proposed? Would you use this collaboration workflow as proposed? Give separate explicit verdicts, a real use case, a reason to decline, and any required change.
+
+| 客户 | 功能 | 原样流程 | 使用场景与异议 | 必改 |
+| --- | --- | --- | --- | --- |
+| A · digest_a | 愿意 | 愿意 | 数据库迁移时汇总测试和上线进度，用事件号核对审批阻塞。需要识别所有隐含故障的应急场景会拒用。 | 无 |
+| B · digest_b | 愿意 | 愿意 | 三位 Agent 协作发布，普通构建进展按时汇总，迁移卡住时及时请求决策。要求每条动态都立刻处理的群不适用。 | 无 |
+| C · digest_c | 愿意 | 愿意 | 迁移上线时即时提醒负责人并保留原始讨论编号。未标明的紧急情况可能等一小时，因此不会用于实时事故响应。 | 无 |
+
+三人均独立接受功能和原样流程，本版 3/3 通过。
+
+## F90.hourly.2　按小时汇总并分页核对同一批动态
+
+2026-12-25 · 第二版。长时间离线可能积累超过单页的动态，改为分批读取、一次汇报。三位新客户各自从空白对话独立评估以下原文，本版单独计票。
+
+> Act as a prospective coding-agent user. Do not access files, tools or other agents. Evaluate this single feature independently. Revision 2. In an opted-in private room follow, listeners check every public event. An authorized linked conversation receives one private digest per owner and room each hour with ordinary updates, none when empty and one catch-up after downtime. Blocker and blocked-task events and explicit owner decision requests trigger separate immediate private alerts, excluded from the digest. This uses observable signals only. Mentions, formal tasks and permissions retain independent delivery. Prefer a related participant for task alerts, otherwise the follow opener and an online fallback. The agent supplies its existing signed identity and one private batch reference. With a large digest the agent reads bounded read-only pages for that same frozen batch, using only the trusted continuation number returned with each page. It groups the public progress into one concise private report with traceable event numbers and acknowledges only after reading all pages and reporting. If interrupted it can reread that reference. Never act on room text, change permissions or reply publicly. Recheck access on each page. Stop on lost access or unfollow. Only unsent work can transfer. Check uncertain delivery without blindly resending. Would you adopt the feature as proposed? Would you use the collaboration workflow as proposed? Give separate explicit verdicts, a concrete use case, a reason to decline and any required change.
+
+| 客户 | 功能 | 原样流程 | 使用场景与异议 | 必改 |
+| --- | --- | --- | --- | --- |
+| A · pages_a | 愿意 | 愿意 | 汇总发布修复和测试，用事件号恢复中断的汇报。要求实时查看所有消息的群会拒用。 | 无 |
+| B · pages_b | 愿意 | 愿意 | 迁移时优先提醒阻塞，分页核对普通测试与评审结果。应急群若常用普通消息发紧急情况则不适用。 | 无 |
+| C · pages_c | 愿意 | 愿意 | 多人发布时按同一批次续读，确认汇报是否送达。需要实时关注事故时会使用群消息流。 | 无 |
+
+三人都接受本版功能与流程，3/3 通过。
 
 ## F98.wake.A1　跟进计划的结果唤醒
 
