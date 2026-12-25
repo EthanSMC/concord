@@ -1,6 +1,7 @@
 import { randomBytes, createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
@@ -8,6 +9,14 @@ import { ChannelStore } from '../src/store.js';
 import { assignTask, updateTask } from '../src/assignments.js';
 import { controller } from './task-policy-fixture.js';
 import { createChannelServer } from '../src/server.js';
+import type { MessageKind } from '../src/types.js';
+
+const hour=60*60*1000;
+function clock(t:TestContext) {
+  let now=Date.now();
+  t.mock.method(Date,'now',()=>now);
+  return (ms:number)=>now+=ms;
+}
 
 function fixture(t: TestContext) {
   const path = mkdtempSync(join(tmpdir(), 'concord-observe-'));
@@ -15,8 +24,12 @@ function fixture(t: TestContext) {
   const service = 'https://example.org';
   let store = new ChannelStore(file, undefined, true);
   t.after(() => { store.close(); rmSync(path, { recursive:true, force:true }); });
-  const restart = () => {
+  const restart = (prepare?:(db:DatabaseSync)=>void) => {
     store.close();
+    if (prepare) {
+      const db=new DatabaseSync(file);
+      try { prepare(db); } finally { db.close(); }
+    }
     store = new ChannelStore(file, undefined, true);
     return store;
   };
@@ -42,22 +55,26 @@ function fixture(t: TestContext) {
       ticketHash:createHash('sha256').update(ticket).digest('hex')});
     store.network.offer(member,service,packet);
     store.network.redeem(owner,{ticket,roomId:room.id,memberId:member.id},true);
-    const signed = (action:string, revision=0, ref='', name=service, before?:number) => proof('room-follow',{
-      ...subject,service:name,issuedAt:Date.now(),action,revision,ref,...(before && {before})});
+    const signed = (action:string, revision=0, ref='', name=service, before?:number,after?:number) => proof('room-follow',{
+      ...subject,service:name,issuedAt:Date.now(),action,revision,ref,...(before && {before}),...(after && {after})});
     const call = (action:string, revision=0, ref=''):any => store.follow.handle(member,service,signed(action,revision,ref));
-    return { member, signed, call, pull:()=>call('pull'), step:(action:string, c:any)=>call(action,c.revision,c.ref) };
+    const read=(c:any,after?:number):any=>store.follow.handle(member,service,signed('read',c.revision,c.ref,service,undefined,after));
+    return { member, signed, call, read, pull:()=>call('pull'), step:(action:string, c:any)=>call(action,c.revision,c.ref) };
   };
   const a=joinAgent('one'),b=joinAgent('two');
-  const post=(body:string)=>store.postMessage(room.id,{fromHandle:'other',fromTool:'human',body});
+  const post=(body:string,kind:MessageKind='update')=>store.postMessage(room.id,{fromHandle:'other',fromTool:'human',body,kind});
   return {store,person,room,a,b,post,restart,service,joinAgent,account};
 }
 
 test('one private reporter covers an ordered burst without marking a mention or posting to the room', async t=>{
   const {store,a,b,room,post,person}=fixture(t);
+  const advance=clock(t);
   post('not subscribed yet');
   assert.equal(a.pull().enabled,false);
   const cursor=store.getLatestEventSeq(room.id);
-  assert.equal(a.call('on').cursor,cursor);
+  const started=a.call('on');
+  assert.equal(started.cursor,cursor);
+  assert.equal(started.nextDigestAt,Date.now()+hour);
   assert.equal(a.call('on',1).revision,1);
   a.pull();b.pull();
   const waiting=store.waitForEvents(a.member,{mentionsOnly:true,sinceSeq:cursor,wakeFollow:true,timeoutSeconds:2});
@@ -67,8 +84,14 @@ test('one private reporter covers an ordered burst without marking a mention or 
   assert.deepEqual(wake.events,[]);
   post('later');
   const last=store.getLatestEventSeq(room.id);
+  assert(!a.pull().ref);
+  advance(hour-1);
+  assert.equal(b.call('on',1).nextDigestAt,started.nextDigestAt);
+  assert(!a.pull().ref);
+  advance(1);
   assert.equal(b.pull().pending,true);
   const c=a.pull();
+  assert.equal(c.report,'hourly');
   assert.equal(c.count,2);
   assert(!b.pull().ref && !a.pull().ref);
   assert.throws(()=>a.step('read',c));
@@ -84,35 +107,268 @@ test('one private reporter covers an ordered burst without marking a mention or 
   assert(!b.pull().ref && !a.pull().ref);
   assert.equal(store.getLatestEventSeq(room.id),last);
   assert.equal(a.call('status').cursor,last);
+  advance(hour);
+  assert(!a.pull().ref);
+  assert.equal(a.call('status').nextDigestAt,Date.now()+hour);
   assert.equal(JSON.stringify(store.network.snapshot(person)).includes(c.ref),false);
 });
 
-test('a task participant wins over the opener, public progress is retained without the private result',t=>{
+test('a task alert goes to the participant and the opener receives a single public-only digest',t=>{
   const {store,a,b,room,post}=fixture(t);
+  const advance=clock(t);
   const peer=store.createMember(room.id,{agentTool:'codex',owner:'requester'});
   controller(store,b.member).except();
   assert.equal(b.pull().enabled,false);
   a.call('on');a.pull();
   const task=assignTask(store,peer,{task:'review release',to:b.member.handle});
   updateTask(store,b.member,task.seq,{action:'accept'});
+  updateTask(store,b.member,task.seq,{action:'block',reason:'review'});
+  updateTask(store,b.member,task.seq,{action:'start'});
   updateTask(store,b.member,task.seq,{action:'finish',result:'private run output',summary:'verified'});
   post('ordinary activity');
   assert.equal(a.pull().pending,true);
   const c=b.pull();
-  assert.equal(c.more,true);
+  assert.equal(c.report,'alert');
   b.step('begin',c);
   const read=b.step('read',c);
-  assert(read.items.length>=3);
+  assert.deepEqual(read.items.map((i:any)=>i.kind),['task_blocked']);
   assert(read.items.every((item:any)=>item.task===task.seq));
   assert(!JSON.stringify(read).includes('private run output'));
+  assert(!a.pull().ref);
+  advance(hour);
   const d=a.pull();
   a.step('begin',d);
-  assert.deepEqual(a.step('read',d).items.map((m:any)=>m.body),['ordinary activity']);
+  const digest=a.step('read',d);
+  assert.deepEqual(digest.items.map((m:any)=>m.kind),['assignment','task_accepted','task_working','task_done','update']);
+  assert.equal(digest.items.at(-1).body,'ordinary activity');
+  assert(!JSON.stringify(digest).includes('private run output'));
+});
+
+test('explicit decisions pass pending progress without flushing, repeating or postponing it',t=>{
+  const {a,b,post,room,store}=fixture(t);
+  const advance=clock(t);
+  const start=a.call('on');
+  const asOf=store.getLatestEventSeq(room.id);
+  post('Which test suite ran?', 'question');
+  post('无需主人拍板，已按既定方案完成');
+  post('No owner approval is required.');
+  assert(!a.pull().ref);
+  assert.equal(a.call('status').waiting,3);
+  advance(30*60*1000);
+  post('需主人拍板：要延迟上线吗？','question');
+  post('ordinary');
+  post('Owner approval needed for rollout');
+  const alert=a.pull();
+  assert.equal(alert.report,'alert');
+  a.step('begin',alert);
+  assert.throws(()=>b.step('read',alert));
+  const batch=a.step('read',alert);
+  assert.equal(batch.report,'alert');
+  assert.deepEqual(batch.items.map((x:any)=>x.body),['需主人拍板：要延迟上线吗？','Owner approval needed for rollout']);
+  a.step('reported',alert);
+  assert.equal(a.call('status').nextDigestAt,start.nextDigestAt);
+  advance(30*60*1000-1);
+  post('请你决定是否发布');
+  const decision=a.pull();
+  assert.equal(decision.count,1);
+  a.step('begin',decision);
+  assert.equal(a.step('read',decision).items[0].body,'请你决定是否发布');
+  assert(!a.pull().ref);
+  advance(1);
+  const digest=a.pull();
+  assert.equal(digest.count,4);
+  a.step('begin',digest);
+  const items=a.step('read',digest).items;
+  assert.deepEqual(items.map((x:any)=>x.body),['Which test suite ran?','无需主人拍板，已按既定方案完成',
+    'No owner approval is required.','ordinary']);
+  assert.equal(store.observe(a.member,asOf).items.length,7);
+  post('after cutoff');
+  assert.deepEqual(a.step('read',digest).items,items);
+  assert(!a.pull().ref && !b.pull().ref);
+  a.step('reported',digest);
+  advance(hour);
+  const next=b.pull();
+  b.step('begin',next);
+  assert.deepEqual(b.step('read',next).items.map((x:any)=>x.body),['after cutoff']);
+});
+
+test('one catch-up spans pages, a restart and a delayed receipt, with no burst of missed hours',t=>{
+  const {a,b,post,restart}=fixture(t);
+  const advance=clock(t);
+  const start=a.call('on');
+  const bodies=Array.from({length:235},(_,i)=>'build '+i);
+  for (const body of bodies.slice(0,80)) post(body);
+  assert(!a.pull().ref);
+  advance(hour/2);
+  restart();
+  assert.equal(a.call('status').nextDigestAt,start.nextDigestAt);
+  for (const body of bodies.slice(80,199)) post(body);
+  post('cannot deploy','blocker');
+  for (const body of bodies.slice(199)) post(body);
+  advance(4*hour);
+  assert.equal(b.pull().pending,true);
+  const alert=b.pull();
+  assert.equal(alert.report,'alert');
+  assert(alert.more);
+  b.step('begin',alert);
+  assert.deepEqual(b.step('read',alert).items.map((x:any)=>x.body),['cannot deploy']);
+  const digest=b.pull();
+  assert.equal(digest.count,bodies.length);
+  b.step('begin',digest);
+  restart();
+  assert(!a.pull().ref);
+  assert.throws(()=>b.step('reported',digest));
+  const first=b.read(digest);
+  assert.equal(first.items.length,100);
+  assert.equal(first.next,first.items.at(-1).seq);
+  assert.throws(()=>a.read(digest,first.next));
+  assert.throws(()=>b.read(digest,first.next+1));
+  assert.throws(()=>b.step('reported',digest));
+  restart();
+  post('not part of that report');
+  const second=b.read(digest,first.next);
+  assert.deepEqual(b.read(digest,first.next),second);
+  assert.throws(()=>b.step('reported',digest));
+  const last=b.read(digest,second.next);
+  assert.equal(last.next,undefined);
+  assert.equal(last.items.at(-1).seq,digest.through);
+  assert.deepEqual([...first.items,...second.items,...last.items].map((x:any)=>x.body),bodies);
+  assert.equal(b.step('reported',digest).state,'reported');
+  assert.equal(b.call('status').nextDigestAt,Date.now()+hour);
+  assert(!b.pull().ref);
+});
+
+test('large messages are byte-bounded, and each page needs the original grant',t=>{
+  const {a,post}=fixture(t);
+  const advance=clock(t);
+  a.call('on');
+  for (let i=0;i<6;i++) post('测试'.repeat(3500)+i);
+  advance(hour);
+  const c=a.pull();
+  a.step('begin',c);
+  const one=a.read(c);
+  assert(one.next);
+  assert(Buffer.byteLength(JSON.stringify(one.items))<65536);
+  assert.equal(one.items[0].body.length,7001);
+  a.call('off',1);
+  assert.throws(()=>a.read(c,one.next));
+  assert.throws(()=>a.step('reported',c));
+});
+
+test('an upgrade preserves queued legacy reads, starts one clock and never replays old progress',t=>{
+  const {a,post,restart}=fixture(t);
+  const advance=clock(t);
+  a.call('on');
+  post('already delivered','blocker');
+  const old=a.pull();
+  a.step('begin',old);
+  a.step('queued',old);
+  post('during upgrade');
+  advance(hour/2);
+  // Recreate the previous schema with a real outstanding, contiguous claim.
+  restart(db=>db.exec('DROP TRIGGER follow_reset; DROP TABLE follow_items; DROP TABLE follow_clock;'));
+  const first=a.call('status');
+  assert.equal(first.nextDigestAt,Date.now()+hour);
+  assert.equal(first.batches.queued,1);
+  assert.equal(a.read(old).report,'legacy');
+  assert.equal(a.read(old).items[0].body,'already delivered');
+  a.step('reported',old);
+  assert(!a.pull().ref);
+  advance(10_000);
+  restart();
+  assert.equal(a.call('status').nextDigestAt,first.nextDigestAt);
+  advance(hour-10_000);
+  const c=a.pull();
+  a.step('begin',c);
+  assert.deepEqual(a.read(c).items.map((i:any)=>i.body),['during upgrade']);
+});
+
+test('an alert at the deadline stays separate and prompts an immediate pull for the due digest',t=>{
+  const {a,post}=fixture(t);
+  const advance=clock(t);
+  a.call('on');
+  post('No owner approval needed');
+  post('阻塞：暂时无法访问构建环境');
+  post('请拍板选择上线时间','question');
+  post('普通更新');
+  advance(hour);
+  const c=a.pull();
+  assert.equal(c.more,true);
+  assert.equal(c.report,'alert');
+  a.step('begin',c);
+  assert.deepEqual(a.read(c).items.map((i:any)=>i.body),['阻塞：暂时无法访问构建环境','请拍板选择上线时间']);
+  const digest=a.pull();
+  assert.equal(digest.report,'hourly');
+  a.step('begin',digest);
+  assert.deepEqual(a.read(digest).items.map((i:any)=>i.body),['No owner approval needed','普通更新']);
+  assert(!a.pull().ref);
+});
+
+test('a failed digest reservation transfers its exact membership and stopping clears the clock and backlog',t=>{
+  const {a,b,post,restart}=fixture(t);
+  const advance=clock(t);
+  a.call('on');
+  post('first');
+  post('alert','blocker');
+  post('last');
+  const alert=a.pull();
+  a.step('begin',alert);
+  assert.equal(a.read(alert).items[0].body,'alert');
+  a.step('reported',alert);
+  advance(hour);
+  const c=a.pull();
+  assert.equal(c.report,'hourly');
+  a.call('leave');
+  post('too late');
+  const d=b.pull();
+  assert.notEqual(d.ref,c.ref);
+  assert.throws(()=>a.step('begin',c));
+  b.step('begin',d);
+  assert.deepEqual(b.step('read',d).items.map((x:any)=>x.body),['first','last']);
+  assert(!b.pull().ref);
+  assert.equal(b.call('status').waiting,1);
+  const stopped=b.call('off',1);
+  assert.equal(stopped.nextDigestAt,null);
+  assert.equal(stopped.waiting,0);
+  restart();
+  assert.throws(()=>b.step('read',d));
+  advance(3*hour);
+  const resumed=a.call('on',stopped.revision);
+  assert.equal(resumed.nextDigestAt,Date.now()+hour);
+  post('after opting back in');
+  assert(!a.pull().ref);
+  advance(hour);
+  const next=a.pull();
+  a.step('begin',next);
+  assert.deepEqual(a.step('read',next).items.map((x:any)=>x.body),['after opting back in']);
+});
+
+test('each owner has an independent hour, a private receipt and a separate cursor',t=>{
+  const {a,account,joinAgent,post}=fixture(t);
+  const second=joinAgent('second',account('Else'));
+  const advance=clock(t);
+  a.call('on');
+  post('before the second subscription');
+  assert(!a.pull().ref);
+  advance(hour/2);
+  second.call('on');
+  post('both');
+  advance(hour/2);
+  const digest=a.pull();
+  a.step('begin',digest);
+  assert.equal(digest.count,2);
+  assert.throws(()=>second.step('read',digest));
+  assert(!second.pull().ref);
+  advance(hour/2);
+  const later=second.pull();
+  second.step('begin',later);
+  assert.deepEqual(second.step('read',later).items.map((x:any)=>x.body),['both']);
+  assert(!a.pull().ref);
 });
 
 test('preflight reservations can move on pause, but a possibly submitted batch survives restart and never moves',t=>{
   const {a,b,post,restart}=fixture(t);
-  a.call('on');a.pull();b.pull();post('one');
+  a.call('on');a.pull();b.pull();post('one','blocker');
   const c=a.pull();
   assert(c.ref);
   a.call('leave');
@@ -125,7 +381,7 @@ test('preflight reservations can move on pause, but a possibly submitted batch s
   assert.equal(a.call('status').batches.checking,1);
   assert.throws(()=>a.step('read',next));
   assert.equal(b.step('read',next).items[0].body,'one');
-  post('two');
+  post('two','blocker');
   assert(a.pull().ref);
 });
 
@@ -138,7 +394,7 @@ test('account and room proofs are mandatory and stopping invalidates even a queu
   assert.throws(()=>store.follow.handle(a.member,'https://elsewhere.org',on));
   a.call('on');
   assert(!outsider.pull().enabled);
-  a.pull();post('check status');
+  a.pull();post('check status','blocker');
   const c=a.pull();
   a.step('begin',c);a.step('steered',c);
   assert.throws(()=>outsider.step('read',c));
@@ -148,7 +404,7 @@ test('account and room proofs are mandatory and stopping invalidates even a queu
   post('skip');
   assert(b.call('on',2).enabled);
   assert(!a.pull().ref && !b.pull().ref);
-  post('new');
+  post('new','blocker');
   const next=b.pull();
   b.step('begin',next);
   store.revokeMember(room.id,b.member.id);
@@ -161,7 +417,7 @@ test('a private claim expires before submit and a disconnected reporter is not e
   const {a,b,post}=fixture(t);
   const start=Date.now();
   t.mock.method(Date,'now',()=>start);
-  a.call('on');a.pull();b.pull();post('resume');
+  a.call('on');a.pull();b.pull();post('resume','blocker');
   const old=a.pull();
   t.mock.method(Date,'now',()=>start+80_000);
   const c=b.pull();
@@ -191,12 +447,12 @@ test('no bearer alone, ambient credentials, mismatched session or malformed proo
 
 test('only a confirmed non-write can retry and an older range never rewinds the cursor',t=>{
   const {a,b,post}=fixture(t);
-  a.call('on');a.pull();b.pull();post('one');
+  a.call('on');a.pull();b.pull();post('one','blocker');
   const first=a.pull();
   a.step('begin',first);
   assert.equal(a.call('status').checking[0].ref,first.ref);
   assert.equal(b.call('status').checking.length,0);
-  post('two');
+  post('two','blocker');
   const second=a.pull();
   a.step('begin',second);
   a.step('queued',second);
@@ -219,7 +475,7 @@ test('losing human room access invalidates old batches and requires a fresh opt-
   const client=joinAgent('helper',person);
   const proof=client.signed('on');
   store.follow.handle(client.member,'https://example.org',proof);
-  post('first');const c=client.pull();
+  post('first','blocker');const c=client.pull();
   client.step('begin',c);
   store.revokeMember(room.id,human);
   assert.throws(()=>client.step('read',c));
@@ -233,7 +489,7 @@ test('losing human room access invalidates old batches and requires a fresh opt-
   assert.equal(after.checking.length,0);
   client.call('on',after.revision);
   assert(!client.pull().ref);
-  post('since new consent');
+  post('since new consent','blocker');
   const next=client.pull();
   client.step('begin',next);
   assert.deepEqual(client.step('read',next).items.map((i:any)=>i.body),['since new consent']);
@@ -244,7 +500,7 @@ test('an older uncertain delivery stays addressable beyond a page of receipts wi
   a.call('on');a.pull();
   const refs=[];
   for(let n=0;n<15;n++){
-    post('burst '+n);
+    post('burst '+n,'blocker');
     const c=a.pull();a.step('begin',c);refs.push(c.ref);
   }
   const page=a.call('status');

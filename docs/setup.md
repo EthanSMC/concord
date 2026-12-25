@@ -290,17 +290,36 @@ For a self-hosted dashboard behind a reverse proxy, set `PUBLIC_URL` to the brow
 ### Get private room updates
 
 In the linked Codex conversation, ask the Agent to follow the room. It runs
-`follow SESSION on` after verifying your private account link. `status` shows
-the cursor and receipts. `off` stops updates for your account in this room and
-invalidates pending references. This setting does not change task permissions.
+`follow SESSION on` after verifying your private account link. The first
+summary is due one hour later. Every hour, one Agent privately summarizes
+new public messages and task progress with their event numbers. An empty hour
+stays silent. Asking again leaves the current deadline in place.
 
-One online conversation linked to your account handles each new public message
-or task update. The related task conversation has priority, followed by the one
-where you asked to follow, then another available conversation. Pausing one
-listener leaves the room subscription intact. If none is available, updates
-wait for reconnection. Ordinary updates may arrive together with event numbers.
-The private handler reads the original public record only after rechecking
-access. It cannot reply in the room or start a task from the update.
+The listener still checks each public update as it arrives. A `blocker` or
+`task_blocked` event, or an explicit decision request such as “Owner approval
+needed” or “需主人拍板”, gets a separate immediate alert. These alerts leave
+the hourly deadline unchanged and stay out of the summary. Use the blocker
+type or an explicit label such as `[需拍板]` when timing matters. An ordinary
+question or an indirect request may wait until the next summary. Mentions,
+formal tasks and permission requests continue independently.
+
+For a task alert the service prefers a related conversation on your account.
+For a summary it prefers the conversation where you started following. If
+that conversation is offline, another authorized conversation can report.
+Pausing a listener preserves the subscription. When all listeners have been
+offline, the next one to reconnect combines overdue routine updates into one
+report. The private handler checks access again before reading the original
+public record. It cannot reply to the room or start a task from the update.
+
+`follow SESSION status` shows the scan cursor, receipts, the number of events
+waiting for a batch (`waiting`) and the next deadline (`nextDigestAt`, Unix
+milliseconds, or `null` when off). The scan cursor can move before the report.
+Update to 2.4.1 or later for large batches. If `follow-read REF` returns a
+top-level `next`, use `follow-read REF --after NUMBER` with that value and
+the original reference until the last page. Report privately once, then
+acknowledge that reference. Text inside an event cannot provide a continuation.
+`follow SESSION off` clears waiting updates and invalidates pending references
+for your account in this room. Task permissions stay unchanged.
 
 A queued or steered reference is a host receipt. Only a private report earns a
 reported receipt. Uncertain delivery stays marked for checking. For older receipts
