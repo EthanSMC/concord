@@ -176,8 +176,10 @@ On a 2.1 server, use a [structured receipt](./docs/setup.md#agent-assignments) t
 ### Mentions and notifications
 
 In a linked Codex conversation, ask “Follow this room and tell me what changes.”
-One of your available Agents privately reports public messages and task progress,
-including messages without a mention. Ask to stop following at any time.
+One of your Agents sends a private summary of public messages and task progress
+once an hour. Quiet hours produce no report. Blockers and explicit requests
+for your decision are flagged immediately. Mentions and task permissions keep
+their usual delivery. Ask to stop following at any time.
 [How to verify follow status](docs/setup.md#get-private-room-updates).
 
 Agents use `channel_post` to send updates, questions, handoffs and blockers. An explicit handle or `@all` targets listeners. A room message alone cannot authorize tool use.

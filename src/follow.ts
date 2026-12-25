@@ -14,14 +14,32 @@ const packet = z.strictObject({
   ref: z.union([z.literal(''), z.string().uuid()]),
   revision: z.number().int().nonnegative().safe(),
   before: z.number().int().positive().safe().optional(),
+  after: z.number().int().positive().safe().optional(),
   signature: z.string().regex(/^[a-zA-Z0-9_-]{86}$/),
 });
 
 type Setting = { revision: number; opener: string | null; cursor: number };
 type Claim = { id: string; reporter: string; start: number; end: number; state: string; until: number };
 type Reporter = { person: string; room: string; expires: number };
+type Observed = ReturnType<ChannelStore['observe']>['items'][number];
+const hour = 60 * 60 * 1000;
+const pageBudget = 64 * 1024;
 
-// One private cursor per person and room. Claims store only event ranges.
+// Public text may change the timing of a private notification only. In
+// particular, a question, a mention or a quoted command grants no authority.
+function needsAttention(item: Observed) {
+  if (item.kind === 'blocker' || item.kind === 'task_blocked') return true;
+  if (item.kind === 'system' || item.kind === 'task_authorized') return false;
+  const text = item.body.normalize('NFKC').replace(/\s+/gu,' ').trim();
+  return /(?:^| )[【\[](?:阻塞|需拍板|待拍板|需决策|blocked|blocker|decision needed)[】\]]/iu.test(text) ||
+    /^(?:阻塞|当前阻塞|卡点|blocked|blocker|decision needed) *:/iu.test(text) ||
+    /(?<![不无])(?:需要?|请|等|待) *(?:你|您|主人|负责人|owner) *(?:来|做个|做出|帮忙)? *(?:拍板|决定|决策|批准|审批|授权|确认)/iu.test(text) ||
+    /(?<![不无])(?:需要?|待|请)拍板/u.test(text) ||
+    /(?<!\bno )\b(?:owner|your) (?:approval|decision|sign-off) (?:is )?(?:needed|required|requested)\b/i.test(text) ||
+    /(?<!\bnot )\b(?:need(?:s)?|awaiting|waiting for) (?:the )?(?:owner(?:'s)?|your) (?:approval|decision|sign-off)\b/i.test(text);
+}
+
+// One private cursor per person and room. Store references, never chat bodies.
 // A lost transport receipt cannot authorize a second attempt, even after restart.
 export class RoomFollow {
   private live = new Map<string, Reporter>();
@@ -39,12 +57,31 @@ export class RoomFollow {
         UNIQUE(person,room,start)
       );
       CREATE INDEX IF NOT EXISTS follow_pending ON follow_batches(person,room,state);
+      CREATE TABLE IF NOT EXISTS follow_clock (
+        person TEXT NOT NULL, room TEXT NOT NULL, due INTEGER NOT NULL, PRIMARY KEY(person,room),
+        FOREIGN KEY(person,room) REFERENCES room_follow(person,room) ON DELETE CASCADE
+      );
+      CREATE TABLE IF NOT EXISTS follow_items (
+        person TEXT NOT NULL, room TEXT NOT NULL, seq INTEGER NOT NULL, urgent INTEGER NOT NULL, task INTEGER,
+        batch TEXT REFERENCES follow_batches(id) ON UPDATE CASCADE ON DELETE CASCADE,
+        seen INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(person,room,seq),
+        FOREIGN KEY(person,room) REFERENCES follow_clock(person,room) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS follow_waiting ON follow_items(person,room,urgent,seq) WHERE batch IS NULL;
+      CREATE INDEX IF NOT EXISTS follow_claimed ON follow_items(batch,seq);
+      CREATE TRIGGER IF NOT EXISTS follow_reset AFTER UPDATE OF revision ON room_follow BEGIN
+        DELETE FROM follow_clock WHERE person=OLD.person AND room=OLD.room;
+      END;
       CREATE TRIGGER IF NOT EXISTS follow_membership_ended AFTER DELETE ON human_rooms BEGIN
         DELETE FROM follow_batches WHERE person=OLD.human_id AND room=OLD.room_id;
         UPDATE room_follow SET revision=revision+1,opener=NULL,cursor=0
           WHERE person=OLD.human_id AND room=OLD.room_id;
       END;
     `);
+    // Upgrade existing subscriptions once, retaining their in-flight claims.
+    this.db.prepare('INSERT OR IGNORE INTO follow_clock SELECT person,room,? FROM room_follow WHERE opener IS NOT NULL')
+      .run(Date.now() + hour);
   }
 
   private owner(m: Member) {
@@ -70,6 +107,21 @@ export class RoomFollow {
 
   forget(id: string) { this.live.delete(id); }
 
+  private due(person: string, room: string) {
+    return this.db.prepare('SELECT due FROM follow_clock WHERE person=? AND room=?')
+      .get(person, room)?.due as number | undefined;
+  }
+
+  // End the listener's ordinary long poll at the deadline even in a quiet
+  // room. Only a fresh signed pull can actually claim a report.
+  waitMs(member: Member, timeout: number) {
+    const record = this.live.get(member.id);
+    const now = Date.now();
+    if (!record || record.room !== member.roomId || record.expires <= now) return timeout;
+    const due = this.due(record.person, record.room);
+    return due && due > now ? Math.min(timeout, due - now) : timeout;
+  }
+
   // This only permits a content-free wakeup. Even an authorized room reader
   // must sign a new pull to select a reporter or inspect a private claim.
   wakes(member: Member) {
@@ -81,6 +133,7 @@ export class RoomFollow {
   handle(m: Member, service: string, raw: unknown) {
     const { signature, ...fields } = parse(packet, raw);
     const { action, roomId: room, memberId: id, ref, revision } = fields;
+    requireAccess(fields.after === undefined || action === 'read');
     const now = Date.now();
     requireAccess(fields.service === service && room === m.roomId && id === m.id &&
       Math.abs(now - fields.issuedAt) <= 60_000 && !m.revokedAt);
@@ -110,6 +163,7 @@ export class RoomFollow {
             DO UPDATE SET revision=excluded.revision,opener=excluded.opener,cursor=excluded.cursor`)
             .run(person, room, setting.revision, setting.opener, setting.cursor);
           this.db.prepare('DELETE FROM follow_batches WHERE person=? AND room=?').run(person, room);
+          if (setting.opener) this.db.prepare('INSERT INTO follow_clock VALUES (?,?,?)').run(person,room,now+hour);
         }
       }
       const status = { enabled: !!setting.opener, revision: setting.revision };
@@ -122,7 +176,10 @@ export class RoomFollow {
       if (action === 'on' || action === 'off' || action === 'status') {
         const rows = this.db.prepare(`SELECT state,count(*) AS n FROM follow_batches
           WHERE person=? AND room=? GROUP BY state`).all(person, room);
-        return { ...status, cursor: setting.cursor, ...checking(), batches: Object.fromEntries(rows.map(r => [r.state,r.n])) };
+        const waiting = this.db.prepare('SELECT count(*) AS n FROM follow_items WHERE person=? AND room=? AND batch IS NULL')
+          .get(person,room)!.n;
+        return { ...status, cursor: setting.cursor, nextDigestAt: this.due(person,room) ?? null, waiting,
+          ...checking(), batches: Object.fromEntries(rows.map(r => [r.state,r.n])) };
       }
       requireAccess(current.status !== 'offline');
       if (action === 'pull') {
@@ -160,16 +217,19 @@ export class RoomFollow {
       requireAccess(!['reserved', 'retry'].includes(batch.state), 'not_available', 409);
       if (batch.state === 'reported') return { state: 'reported' };
       if (action === 'read') {
-        const page = this.store.observe(current, batch.start);
-        const items = page.items.filter(item => item.seq <= batch.end);
-        requireAccess(items.length && items.at(-1)?.seq === batch.end, 'not_available', 409);
+        const page = this.readBatch(current, batch, fields.after);
         if (batch.state === 'checking') this.db.prepare("UPDATE follow_batches SET state='opened' WHERE id=?").run(ref);
-        return { ref, roomId: room, state: 'ready', untrusted: true, readOnly: true, items };
+        return { ref, roomId: room, state: 'ready', untrusted: true, readOnly: true, ...page };
       }
       requireAccess(action === 'reported' || action === 'steered' || action === 'queued');
+      if (action === 'reported') {
+        requireAccess(!this.db.prepare('SELECT 1 FROM follow_items WHERE batch=? AND seen=0 LIMIT 1')
+          .get(ref), 'incomplete_batch', 409);
+      }
       if (batch.state === 'checking' || action === 'reported') {
         this.db.prepare('UPDATE follow_batches SET state=? WHERE id=?').run(action, ref);
         if (action === 'reported') {
+          this.db.prepare('DELETE FROM follow_items WHERE batch=?').run(ref);
           this.db.prepare(`DELETE FROM follow_batches WHERE id IN (SELECT id FROM follow_batches
             WHERE person=? AND room=? AND state='reported' ORDER BY end DESC LIMIT -1 OFFSET 100)`).run(person, room);
         }
@@ -177,6 +237,43 @@ export class RoomFollow {
       }
       return { state: batch.state };
     });
+  }
+
+  private readBatch(member: Member, batch: Claim, after = 0) {
+    // Legacy claims are contiguous. New claims can straddle many already
+    // reported alerts, so only project their exact, frozen event numbers.
+    if (after) {
+      requireAccess(after < batch.end && this.db.prepare('SELECT 1 FROM follow_items WHERE batch=? AND seq=? AND seen=1')
+        .get(batch.id,after), 'not_available', 409);
+    }
+    const rows = this.db.prepare('SELECT seq,urgent FROM follow_items WHERE batch=? AND seq>? ORDER BY seq LIMIT 100')
+      .all(batch.id,after);
+    if (!rows.length) {
+      requireAccess(!after, 'not_available', 409);
+      const page = this.store.observe(member, batch.start);
+      const items = page.items.filter(item => item.seq <= batch.end);
+      requireAccess(items.at(-1)?.seq === batch.end, 'not_available', 409);
+      return { items, report: 'legacy' };
+    }
+    const items: Observed[] = [];
+    // Bound both short bursts and long messages. The continuation is covered
+    // by the next signed read and never taken from the message body.
+    let bytes = 2;
+    read: while (items.length < rows.length) {
+      const page = this.store.observe(member, Number(rows[items.length].seq) - 1);
+      const before = items.length;
+      for (const item of page.items) {
+        if (item.seq !== rows[items.length]?.seq) continue;
+        bytes += Buffer.byteLength(JSON.stringify(item)) + 1;
+        if (items.length && bytes > pageBudget) break read;
+        items.push(item);
+      }
+      requireAccess(items.length > before, 'not_available', 409);
+    }
+    const last = items.at(-1)!.seq;
+    this.db.prepare('UPDATE follow_items SET seen=1 WHERE batch=? AND seq>? AND seq<=?')
+      .run(batch.id,after,last);
+    return { items, report: rows[0].urgent ? 'alert' : 'hourly', ...(last < batch.end && { next: last }) };
   }
 
   private reserve(m: Member, person: string, setting: Setting, now: number) {
@@ -196,12 +293,32 @@ export class RoomFollow {
       const ref = randomUUID();
       this.db.prepare("UPDATE follow_batches SET id=?,reporter=?,state='reserved',until=? WHERE id=?")
         .run(ref,m.id,now+30_000,retry.id);
-      return {ref, through:retry.end, more:true};
+      const item = this.db.prepare('SELECT urgent FROM follow_items WHERE batch=? LIMIT 1').get(ref);
+      return {ref, through:retry.end, more:true, report: !item ? 'legacy' : item.urgent ? 'alert' : 'hourly'};
     }
+
+    // Advance the scan cursor and retain all public event numbers in the
+    // same transaction. A later blocker can pass a waiting routine update.
     const page = this.store.observe(m, setting.cursor);
-    if (!page.items.length) {
-      if (page.next > setting.cursor) this.db.prepare('UPDATE room_follow SET cursor=? WHERE person=? AND room=?')
-        .run(page.next,person,room);
+    if (page.next > setting.cursor) {
+      const insert = this.db.prepare('INSERT INTO follow_items(person,room,seq,urgent,task) VALUES(?,?,?,?,?)');
+      for (const item of page.items) insert.run(person,room,item.seq,Number(needsAttention(item)),item.task ?? null);
+      this.db.prepare('UPDATE room_follow SET cursor=? WHERE person=? AND room=?').run(page.next,person,room);
+    }
+    const due = this.due(person, room)!;
+    const alerts = this.db.prepare(`SELECT seq,task FROM follow_items WHERE person=? AND room=?
+      AND urgent=1 AND batch IS NULL ORDER BY seq LIMIT 13`).all(person,room);
+    // Complete a catch-up scan before selecting an hourly digest. Returning
+    // pending prompts the existing listener to fetch the next page promptly.
+    if (!alerts.length && page.hasMore) return { pending: true };
+    if (!alerts.length && now < due) return {};
+
+    const advance = () => this.db.prepare('UPDATE follow_clock SET due=? WHERE person=? AND room=?')
+      .run(now + hour, person, room);
+    const routine = !alerts.length && this.db.prepare(`SELECT MIN(seq) AS first, MAX(seq) AS last, count(*) AS n
+      FROM follow_items WHERE person=? AND room=? AND urgent=0 AND batch IS NULL`).get(person,room);
+    if (routine && !routine.n) {
+      advance();
       return {};
     }
     const reporters = [...this.live.keys()].filter(id => this.eligible(id, person, room, now)).sort();
@@ -210,16 +327,29 @@ export class RoomFollow {
       const related = row && row.room === room ? [row.receiver, row.sender] : [];
       return [...related, setting.opener, ...reporters].find(id => id && reporters.includes(id));
     };
-    let n = 0;
-    for (const item of page.items) {
-      if (n === 12 || preferred(item.task) !== m.id) break;
-      n++;
+    let first: number, end: number, count: number;
+    if (routine) {
+      if (preferred() !== m.id) return { pending: true };
+      first = Number(routine.first);
+      end = Number(routine.last);
+      count = Number(routine.n);
+      advance();
+    } else {
+      count = 0;
+      for (const item of alerts) {
+        if (count === 12 || preferred(Number(item.task)) !== m.id) break;
+        count++;
+      }
+      if (!count) return { pending: true };
+      first = Number(alerts[0].seq);
+      end = Number(alerts[count-1].seq);
     }
-    if (!n) return { pending: true };
     const ref = randomUUID();
-    const end = page.items[n-1].seq;
     this.db.prepare("INSERT INTO follow_batches VALUES(?,?,?,?,?,?,'reserved',?)")
-      .run(ref, person, room, m.id, setting.cursor, end, now + 30_000);
-    return { ref, through: end, count: n, more: page.hasMore || n < page.items.length };
+      .run(ref, person, room, m.id, first - 1, end, now + 30_000);
+    this.db.prepare(`UPDATE follow_items SET batch=? WHERE person=? AND room=?
+      AND urgent=? AND batch IS NULL AND seq<=?`).run(ref,person,room,Number(!routine),end);
+    return { ref, through: end, count, report: routine ? 'hourly' : 'alert',
+      more: page.hasMore || count < alerts.length || (!routine && now >= due) };
   }
 }
