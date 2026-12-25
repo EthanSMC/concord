@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {existsSync, readFileSync, readdirSync, writeFileSync, unlinkSync} from 'node:fs';
-import {join} from 'node:path';
+import {dirname,join} from 'node:path';
 import {test, type TestContext} from 'node:test';
 import {createFixture, memoryHost} from '../packages/concord-bridge/fixture.mjs';
 import {checkHost} from '../packages/concord-bridge/check.mjs';
+import {checkLostReceipt} from '../packages/concord-bridge/check-recovery.mjs';
 
 test('explicit reference mode is labelled and has the same small acceptance checks as the server',async()=>{
   const factory=({cwd}:{cwd:string})=>{
@@ -341,4 +342,47 @@ test('receipts written before the consent check are not reply authority',async t
   }
   assert.deepEqual(await f.answers(a),[]);
   assert.deepEqual(await f.answers(b),[]);
+});
+
+test('the independent check observes actual temporary settings and membership',async t=>{
+  const {f,prefix}=await setup(t);
+  f.decide(true,false);
+  const expected={memberCount:2,tasks:false,updates:false};
+  assert.deepEqual(f.inspect(),expected);
+  const verifyChange=(suffix:string, change:object, reason:RegExp)=>{
+    const file=prefix+suffix;
+    const contents=readFileSync(file);
+    writeFileSync(file,JSON.stringify({...JSON.parse(contents.toString()),...change}));
+    try {assert.throws(()=>f.inspect(),reason);}
+    finally {writeFileSync(file,contents);}
+    assert.deepEqual(f.inspect(),expected);
+  };
+  verifyChange('.json',{autoUpdate:true},/test_member_changed/);
+  verifyChange('.json',{tasksDisabled:false},/test_member_changed/);
+  verifyChange('.bridge-consent.json',{autoUpdate:true},/test_preference_changed/);
+  verifyChange('.bridge-consent.json',{enabled:false},/test_preference_changed/);
+  f.decide(false);
+  assert.deepEqual(f.inspect(),expected);
+  f.revoke();
+  assert.throws(()=>f.inspect(),/test_members_changed/);
+});
+
+test('settings changed on host disposal fail the check without leaking the disposable profile',async()=>{
+  for(const verify of [checkHost,checkLostReceipt]){
+    let home='';
+    await assert.rejects(verify(({cwd}:{cwd:string})=>{
+      home=dirname(cwd);
+      const h=memoryHost(cwd);
+      return {...h,countInputs:(id:string)=>h.calls.filter((key:string)=>key===id).length,
+        dispose(){
+          const root=join(home,'.concord','hosted');
+          const dir=join(root,readdirSync(root)[0]);
+          const file=readdirSync(dir).find(x=>x.endsWith('.bridge-consent.json'))!;
+          const saved=JSON.parse(readFileSync(join(dir,file),'utf8'));
+          writeFileSync(join(dir,file),JSON.stringify({...saved,autoUpdate:true}));
+        }
+      };
+    }),{message:'test_preference_changed'});
+    assert.ok(home&&!existsSync(home));
+  }
 });

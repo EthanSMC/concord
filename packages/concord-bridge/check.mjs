@@ -8,13 +8,13 @@ import {createFixture,memoryHost} from './fixture.mjs';
 
 export async function checkHost(makeHost,{service='concord'}={}) {
   const test=await createFixture({service});
-  let host,bridge;
+  let host,bridge,completed=false;
   try {
     // Only a disposable project directory crosses this boundary.
     host=await makeHost({cwd:test.cwd});
     const live=host.current();
     assert.equal(live.isolated,true);
-    assert.equal(realpathSync(live.cwd),test.cwd);
+    assert.ok(realpathSync(live.cwd)===test.cwd,'wrong test directory');
     test.setup(live.sessionId);
     await assert.rejects(test.connect(host),/permission_unknown/);
     test.decide(true,false);
@@ -52,10 +52,15 @@ export async function checkHost(makeHost,{service='concord'}={}) {
     test.decide(false);
     await assert.rejects(bridge.pollOnce(),/stopped|permission_changed/);
     await assert.rejects(test.connect(host),/paused/);
+    completed=true;
     return {service,transport:'loopback',inboxCount:1,replyCount:1,withdrawal:withdrawal.state,
       modelReplyVerified:false,dualDeviceVerified:false};
   } finally {
-    try { bridge?.close(); await host?.dispose?.(); } finally { await test.close(); }
+    try {
+      bridge?.close();
+      await host?.dispose?.();
+      if(completed)test.inspect();
+    } finally {await test.close();}
   }
 }
 

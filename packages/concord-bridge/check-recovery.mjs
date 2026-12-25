@@ -7,7 +7,7 @@ import {createFixture} from './fixture.mjs';
 
 async function runCase(makeHost, {service, before}) {
   const f=await createFixture({service});
-  let host, bridge;
+  let host, bridge, completed=false;
   try {
     host=await makeHost({cwd:f.cwd});
     const live=host.current();
@@ -70,10 +70,15 @@ async function runCase(makeHost, {service, before}) {
     const replies=await f.answers(original);
     assert.ok(replies.length===1&&replies[0]===answer,'expected one matching public test reply');
     assert.deepEqual(f.inspect(),{memberCount:2,tasks:false,updates:false});
+    completed=true;
     return {service,loss:before?'before-insertion':'after-insertion',attempts,inboxCount,replyCount:replies.length,
       nativeHostVerified:false,modelReplyVerified:false,dualDeviceVerified:false};
   } finally {
-    try {bridge?.close();await host?.dispose?.();} finally {await f.close();}
+    try {
+      bridge?.close();
+      await host?.dispose?.();
+      if(completed)f.inspect();
+    } finally {await f.close();}
   }
 }
 

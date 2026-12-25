@@ -52,4 +52,4 @@ node --import tsx --test test/dsh-bridge.test.ts test/dsh-plugin-transport.test.
 - `reply(eventId, publicText)` 只接收本条被明确选定的公开文本，不采集对话输出。发送中断会保留待核状态并查询原服务。撤回返回 `cancelled` 表示队列已移除，`suppressed` 仅表示后续回复已阻止。已发出的回复不撤销。
 - `cancel(eventId)` 选择单个事件。`close()` 终止本机连接并释放自己持有的锁。遇到其他进程的锁、失效锁或不明状态均拒绝接管。旧客户端的未记录决定不会被推断为允许。
 
-[完整验收范围](../../docs/dsh-plugin-acceptance.md)。单机实测前不使用线上房间做测试。
+[完整验收范围](../../docs/dsh-plugin-acceptance.md)。检查在宿主退出前后核对临时成员、原绑定、监听和更新选择、任务权限及版本。发现意外变化时中止，只报告变化类型。单机实测前不使用线上房间做测试。
