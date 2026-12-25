@@ -55,7 +55,14 @@ export async function openBridge({home, base, host}) {
     guard();
     return data;
   }
+  async function verifyHost() {
+    guard();
+    try { await host.verifyCurrent?.(); }
+    catch { close(); throw Error('host_not_ready'); }
+    guard();
+  }
   async function verifyRemote() {
+    await verifyHost();
     const board = await api('board');
     const self = board.members?.find(m=>m.id===owner.memberId);
     if (!(board.role === 'member' && board.room?.id === owner.roomId &&
@@ -224,6 +231,8 @@ export async function openBridge({home, base, host}) {
     if (r.state!=='accepted') return result(r);
     await verifyRemote();
     const info=await original(r);
+    // The child can exit or switch sessions while the HTTP read is in flight.
+    await verifyHost();
     const now=record(id);
     if (now.state!=='accepted') return result(now);
     if (info.replyId||info.updateId) return result(update(now,info.replyId?'sent':'suppressed'));

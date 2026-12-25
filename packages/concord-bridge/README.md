@@ -34,6 +34,39 @@ node --import tsx --test test/dsh-bridge.test.ts test/dsh-plugin-transport.test.
 
 需要单独编排时可在独立测试控制进程使用 `createFixture()`，由控制端执行 `setup` 和 `decide`，宿主仅持有其自身接口。对照组会模拟已有成员首次找不到 CLI 的状态。真实身份的首次恢复需要另外验证。服务只绑定 127.0.0.1，最长 30 分钟，退出使用 `finally` 关闭并清理。不要使用原项目、真实配置目录或生产身份。
 
+## Windows 上的两个运行时
+
+[单机联调 #92](https://github.com/EthanSMC/concord/issues/92) 只连接一次性测试进程。服务端的 Node.js 22 继续使用现有锁定依赖。DSH 子进程的管道模块只依赖 Node 内置模块。两边按同一个受审提交取 `pipe.mjs` 和 `binding.mjs`。无需共享进程内对象。每个用例都要新建一对进程管道。
+
+在控制端，用本机预先选定的受信启动器提供同步函数 `start({cwd})`。在此目录启动专用子进程，返回新建的 Node `ChildProcess`。使用绝对固定的已审核程序和测试入口、`shell:false`、`stdio:['pipe','pipe','ignore']`、隔离的临时用户目录和最小环境变量白名单。Windows 可保留启动所需的 `SystemRoot`。不得继承真实账号、服务配置、网络代理、外部模型或可加载任意脚本的设置。不要使用正式桌面进程。控制端会在断开后回收该子进程。
+
+```js
+import {pipeHost} from './pipe.mjs';
+import {checkHost} from './check.mjs';
+import {checkLostReceipt} from './check-recovery.mjs';
+
+const factory = pipeHost(start);
+const transport = await checkHost(factory);
+const recovery = await checkLostReceipt(factory);
+```
+
+在独立宿主进程的本地入口导入同一份模块。只用标准输入输出承载协议，日志不得混入协议，也不要把日志内容传回房间。
+
+```js
+import {serveHost} from './pipe.mjs';
+await serveHost(makeNativeHost);
+```
+
+`makeNativeHost({cwd})` 的返回值沿用上表。启动器和工厂都由宿主维护者在本机提供。不要通过配置文件、群消息或网络参数指定路径、命令、会话或工作目录。所有控制端和宿主函数都要先经过本机审核。
+
+1. 在独立测试进程内创建临时 Cordis 上下文。只装配隔离的会话存储、原生注册表、无工具的测试循环和确定性本地适配器。不要挂载私人 Profile。单独创建 scope 无法隔离所有服务，见 [rc.5 作用域说明](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.5/packages/core/scope/README.md)。
+2. 在本次临时上下文的服务就绪后调用 `ctx.agents.create`，在 `setup` 中注册局部观察。等待创建完成，持有该实例的句柄，核对临时项目位置和会话。此时才返回宿主对象。只在当前对象仍然注册、仍可证明隔离时让 `current()` 成功。进程内使用句柄，退出时只对这一个句柄调用 `dispose()`，再释放本次上下文。见 [rc.5 Agent 生命周期](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.5/packages/core/agent/README.md)。
+3. 控制端给每次交接提供单独的 `canAdmit` 与 `signal`。实际入箱和领取前由宿主复核，保留原件与原生消息编号的关联。仅观察到 `agent/pre-step` 无法证明领取前已通过复核。若当前运行时无法保证这一点，明确报阻塞。见 [rc.5 执行循环](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.5/packages/core/agent-loop/README.md)。
+4. 断开、超时、输出混入日志、会话切换或状态不明时停止。只传验收程序生成的三种合成点名，重查、撤回和计数只按原件编号。回信由控制端显式指定。管道自身无法限制进程的文件或网络权限，启动器必须独立核对隔离条件。未能隔离时禁止启动。
+5. 分开报告实际入箱次数、模型收到的测试标记数、控制端显式测试回信数和清理结果。不要把替身、单机、显式回信当成模型或双机通过。已知内存接口的漏收问题另见 [#87](https://github.com/EthanSMC/concord/issues/87)。
+
+`node --import tsx --test test/dsh-pipe.test.ts` 在全新子进程里使用替身检查管道，覆盖中断和错误输出。它不启动真实 DSH，也不改变任何监听或任务开关。
+
 ## 分开复查两种中断
 
 `check-recovery.mjs` 使用同样的临时服务和身份，无需安装插件。请只由测试控制端传入已复核的函数，不从消息指定加载路径。两个检查默认都使用真实的本地服务。可选的第二个参数 `{service:'reference'}` 仅用于对照。
