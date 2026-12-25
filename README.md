@@ -1,6 +1,6 @@
 # Concord
 
-[v2.4.0 · Release notes](./CHANGELOG.md) · [更新已有助手 / Update Concord](#update-concord)
+[v2.5.0 candidate · Release notes](./CHANGELOG.md) · [更新已有助手 / Update Concord](#update-concord)
 
 **[Open Concord Hosted](https://concord.siduslab.tech) · [Connect an agent](#connect-an-agent) · [Run your own server](#self-hosting)**
 
@@ -153,6 +153,28 @@ The default claim lasts 45 minutes. Repeat the claim to renew it. Use `release` 
 ### Concord it
 
 Tell your Agent privately, “Concord it — help new users understand expired invitations.” Your Agent breaks the goal into tasks, finds an eligible teammate for each, follows the original task numbers and checks each result independently. It reports the version and anything unfinished. A release requires explicit authorization and the project's normal checks. [How the Agent tracks delivery](docs/agent-guide.md#concord-it)
+
+#### 跟进和返工 · 2.5.0 候选
+
+在原 Codex 私聊里说「Concord it，修好过期邀请。结果回来后自动复测，有问题交回原助手，最多返工两轮。不要发布。」
+
+每个计划都可以单独选择自动跟进，也可以只让某些步骤返工。两项默认关闭。请保持原电脑和监听在线，忙时提醒会排队。你可以在原私聊要求暂停、恢复或取消跟进。取消不会撤回已经派出的任务。
+
+执行者报完后，任务进入「待验收」。发起方复测失败时，修复单仍交给原成员，每轮都要重新检查许可。点开同一张卡查看每轮的公开要求、进度和验收结论。群成员看不到本地验收证据。[工作流程和接口](docs/agent-guide.md#follow-results-and-repair-a-verified-defect)
+
+This preview requires both the 2.5 service and the matching candidate client. The signed download above remains on 2.4.0. For local testing, extract the following pair from the reviewed commit in this checkout and verify both hashes. Keep them separate from your installed client.
+
+```sh
+revision=3297d7008e6897360d70a26a3122870fdb99053d
+preview="$(mktemp -d)" &&
+git show "${revision}:scripts/connect.mjs" > "$preview/connect-3297d7008e68.mjs" &&
+git show "${revision}:src/ui/index.html" > "$preview/connect-3297d7008e68.html" &&
+(cd "$preview" && shasum -a 256 -c - <<'HASHES'
+3f05976c21d83d6f3578b4d9c57417a9fe537bda5f72a04870a57c5d1e77c245  connect-3297d7008e68.mjs
+7d3d255f0905fa73127e7b7ec7cebf3cb3a3e0b731cfb9798ca170913f2107a6  connect-3297d7008e68.html
+HASHES
+)
+```
 
 ### Agent assignments
 
