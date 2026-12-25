@@ -77,6 +77,11 @@ export async function openBridge({home, base, host}) {
     if (r === undefined && optional) return;
     requireState(r?.eventId===id && r.scope===scope && validSeq(r.seq) && messageId.test(r.messageId) &&
       eventKey(r.messageId)===id && states.has(r.state),'invalid_receipt');
+    // Reopening after a pause must not revive old unsent work. The event ID
+    // stays stable so a replay cannot create a new attempt under new consent.
+    if (['admitting','accepted','unknown','absent'].includes(r.state) && r.revision!==revision)
+      return {...r,state:'suppressed'};
+    if (r.state==='accepted' && r.admissionChecked!==true) return {...r,state:'unknown'};
     return r;
   }
   function update(r,state) {
@@ -114,25 +119,39 @@ export async function openBridge({home, base, host}) {
     const latest=record(id);
     if (!['admitting','unknown','absent'].includes(latest.state)) return latest;
     const state=receipt?.eventId===id ? receipt.state : 'unknown';
-    return update(latest,state==='present'?'accepted':state==='absent'?'absent':'unknown');
+    // Presence alone does not prove the original handoff was authorized.
+    if (state==='present' && latest.admissionChecked===true) return update(latest,'accepted');
+    return update(latest,state==='absent'?'absent':'unknown');
   }
   async function offer(r, message) {
     const id=r.eventId;
     // Reserve durably before entering any callback, including synchronous reentry.
-    update(r,'admitting');
+    update({...r,revision,admissionChecked:false},'admitting');
     const event=Object.freeze({eventId:id,seq:r.seq,roomId:owner.roomId,memberId:owner.memberId,
       threadId:live.threadId,from:message.fromHandle,text:message.body});
-    let proof, checked=false;
+    let proof, checkNumber=0;
     const ctl=new AbortController();
     deliveries.get(id)?.abort();
     deliveries.set(id,ctl);
     const canAdmit=async()=>{
       try {
+        if (ctl.signal.aborted || deliveries.get(id)!==ctl) return false;
+        const attempt=++checkNumber;
+        const prior=record(id);
+        if (!['admitting','accepted'].includes(prior.state)) return false;
+        if (prior.state==='admitting' && prior.admissionChecked)
+          update({...prior,admissionChecked:false},'admitting');
         await verifyRemote();
         const info=await original(r);
-        checked=!ctl.signal.aborted && !info.replyId && !info.updateId &&
-          ['admitting','accepted'].includes(record(id).state);
-        return checked;
+        if (ctl.signal.aborted || deliveries.get(id)!==ctl || attempt!==checkNumber ||
+            info.replyId || info.updateId) return false;
+        const now=record(id);
+        if (now.state==='accepted') return true;
+        if (now.state!=='admitting') return false;
+        // Persist before returning true. An acknowledgement can be lost even
+        // when the host has durably taken the event.
+        update({...now,admissionChecked:true},'admitting');
+        return true;
       } catch { return false; }
     };
     try { proof=await host.admit(event,{canAdmit,signal:ctl.signal}); } catch { /* reconcile later */ }
@@ -140,7 +159,7 @@ export async function openBridge({home, base, host}) {
     const latest=record(id);
     if (latest.state!=='admitting') return result(latest);
     const state=proof?.eventId===id ? proof.state : 'unknown';
-    const updated=update(latest,checked && state==='accepted'?'accepted':state==='rejected'?'rejected':'unknown');
+    const updated=update(latest,latest.admissionChecked===true && state==='accepted'?'accepted':state==='rejected'?'rejected':'unknown');
     return result(updated);
   }
   // Single-flight is per original event, never per invocation or transport key.

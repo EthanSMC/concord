@@ -192,3 +192,153 @@ test('rechecking the session, isolation and membership gates each public send',a
   await assert.rejects(b.reply(receipt.eventId,'late'),/service_40[13]|stopped/);
   assert.deepEqual(await f.answers(m),[]);
 });
+
+test('a missing admission check cannot be replaced by a later inbox lookup',async t=>{
+  const {f,h}=await setup(t);
+  f.decide(true);
+  let calls=0;
+  h.admit=async ({eventId}:{eventId:string})=>{
+    calls++;
+    return {eventId,state:'accepted'};
+  };
+  h.lookup=async (eventId:string)=>({eventId,state:'present'});
+  const first=await f.connect(h);
+  const m=await f.send('no check');
+  const r=(await first.pollOnce()).receipts[0];
+  assert.equal(r.state,'unknown');
+  first.close();
+  const next=await f.connect(h);
+  assert.equal((await next.check(r.eventId)).state,'unknown');
+  assert.equal((await next.retry(r.eventId)).state,'unknown');
+  assert.equal((await next.reply(r.eventId,'unexpected')).state,'unknown');
+  assert.equal(calls,1);
+  assert.deepEqual(await f.answers(m),[]);
+});
+
+test('new consent cannot revive an older accepted or uncertain input',async t=>{
+  const {f,h,prefix}=await setup(t);
+  f.decide(true);
+  const a=await f.connect(h);
+  const one=await f.send('first'),two=await f.send('second');
+  const admit=h.admit;
+  h.admit=async (...args:any[])=>{
+    const ack=await admit(...args);
+    if(args[0].seq===two.seq)throw Error('lost accepted response');
+    return ack;
+  };
+  const {receipts}=await a.pollOnce();
+  assert.deepEqual(receipts.map(r=>r.state),['accepted','unknown']);
+  f.decide(false);
+  a.close();
+  f.decide(true);
+  unlinkSync(prefix+'.bridge/cursor.json');
+  const b=await f.connect(h);
+  assert.deepEqual(b.pending(),[]);
+  for(const r of receipts) {
+    assert.equal((await b.check(r.eventId)).state,'suppressed');
+    assert.equal((await b.retry(r.eventId)).state,'suppressed');
+    assert.equal((await b.reply(r.eventId,'late')).state,'suppressed');
+  }
+  const fresh=await f.send('fresh request');
+  const batch=await b.pollOnce();
+  assert.deepEqual(batch.receipts.map(r=>r.state),['suppressed','suppressed','accepted']);
+  assert.equal(h.calls.length,3);
+  assert.deepEqual(await f.answers(one),[]);
+  assert.deepEqual(await f.answers(two),[]);
+  assert.equal((await b.reply(batch.receipts[2].eventId,'fresh reply')).state,'sent');
+  assert.deepEqual(await f.answers(fresh),['fresh reply']);
+});
+
+test('pausing cannot erase a sent reply or trigger another send after losing its receipt',async t=>{
+  const {f,h}=await setup(t);f.decide(true);
+  const b=await f.connect(h);
+  const m=await f.send('confirm after resume');
+  const id=(await b.pollOnce()).receipts[0].eventId;
+  const original=globalThis.fetch;
+  let sends=0;
+  t.mock.method(globalThis,'fetch',async (url:string,init:RequestInit)=>{
+    const res=await original(url,init);
+    if(url.endsWith('/reply')){sends++;await res.text();throw Error('lost reply receipt');}
+    return res;
+  });
+  assert.equal((await b.reply(id,'one')).state,'sending');
+  f.decide(false);
+  b.close();
+  f.decide(true);
+  const c=await f.connect(h);
+  assert.equal((await c.check(id)).state,'sent');
+  assert.equal((await c.reply(id,'two')).state,'sent');
+  assert.equal(sends,1);
+  assert.deepEqual(await f.answers(m),['one']);
+});
+
+test('lookup does not reuse a gate check from a previous unsuccessful attempt',async t=>{
+  const {f,h}=await setup(t);
+  f.decide(true);
+  let attempts=0,firstCheck;
+  h.admit=async (e:any,ctl:any)=>{
+    attempts++;
+    if(attempts===1)firstCheck=await ctl.canAdmit();
+    return {eventId:e.eventId,state:'unknown'};
+  };
+  const b=await f.connect(h);
+  const m=await f.send('retry must recheck');
+  const first=(await b.pollOnce()).receipts[0];
+  assert.equal(first.state,'unknown');
+  assert.equal(firstCheck,true);
+  assert.equal((await b.retry(first.eventId)).state,'unknown');
+  h.lookup=async (eventId:string)=>({eventId,state:'present'});
+  assert.equal((await b.check(first.eventId)).state,'unknown');
+  assert.equal(attempts,2);
+  assert.deepEqual(await f.answers(m),[]);
+});
+
+test('a late check cannot authorize a new attempt or a withdrawn input',async t=>{
+  const {f,h}=await setup(t);
+  f.decide(true);
+  const b=await f.connect(h);
+  let stale:()=>Promise<boolean>;
+  const checks:(boolean|string)[]=[];
+  let calls=0;
+  h.admit=async ({eventId}:any,ctl:any)=>{
+    calls++;
+    if(calls===1) stale=ctl.canAdmit;
+    else {
+      checks.push(await stale(),await ctl.canAdmit());
+      checks.push((await b.cancel(eventId)).state,await ctl.canAdmit());
+    }
+    return {eventId,state:'accepted'};
+  };
+  const m=await f.send('retry in flight');
+  const r=(await b.pollOnce()).receipts[0];
+  assert.equal(r.state,'unknown');
+  assert.equal((await b.retry(r.eventId)).state,'suppressed');
+  assert.equal(calls,2);
+  assert.deepEqual(checks,[false,true,'suppressed',false]);
+  assert.equal((await b.reply(r.eventId,'late')).state,'suppressed');
+  assert.deepEqual(await f.answers(m),[]);
+});
+
+test('receipts written before the consent check are not reply authority',async t=>{
+  const {f,h,prefix}=await setup(t);
+  f.decide(true);
+  const first=await f.connect(h);
+  const a=await f.send('no revision'), b=await f.send('no check');
+  const {receipts}=await first.pollOnce();
+  first.close();
+  for(const [index,r] of receipts.entries()){
+    const path=join(prefix+'.bridge',r.eventId+'.json');
+    const current=JSON.parse(readFileSync(path,'utf8'));
+    delete current.admissionChecked;
+    if(index===0) delete current.revision;
+    writeFileSync(path,JSON.stringify(current));
+  }
+  const second=await f.connect(h);
+  for(const [index,r] of receipts.entries()){
+    const expected=index===0?'suppressed':'unknown';
+    assert.equal((await second.check(r.eventId)).state,expected);
+    assert.equal((await second.reply(r.eventId,'late')).state,expected);
+  }
+  assert.deepEqual(await f.answers(a),[]);
+  assert.deepEqual(await f.answers(b),[]);
+});
