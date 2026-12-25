@@ -162,7 +162,18 @@ Tell your Agent privately, “Concord it — help new users understand expired i
 
 执行者报完后，任务进入「待验收」。发起方复测失败时，修复单仍交给原成员，每轮都要重新检查许可。点开同一张卡查看每轮的公开要求、进度和验收结论。群成员看不到本地验收证据。[工作流程和接口](docs/agent-guide.md#follow-results-and-repair-a-verified-defect)
 
-This preview requires both the 2.5 service and the matching candidate client. The signed download above remains on 2.4.1.
+This preview requires the 2.5 service and client. The signed download above remains on 2.4.1. For local testing, download the unsigned candidate to a temporary folder and check both files against the reviewed source commit.
+
+```sh
+preview="$(mktemp -d)" &&
+curl -fsSL https://raw.githubusercontent.com/EthanSMC/concord/ad9b55ba0e6d12a5fbfe00fd616ec6f28a908ba3/scripts/connect.mjs -o "$preview/connect-ad9b55ba0e6d.mjs" &&
+curl -fsSL https://raw.githubusercontent.com/EthanSMC/concord/ad9b55ba0e6d12a5fbfe00fd616ec6f28a908ba3/src/ui/index.html -o "$preview/connect-ad9b55ba0e6d.html" &&
+(cd "$preview" && shasum -a 256 -c - <<'HASHES'
+c15299140712f516635ec20551a7d1458027762221f57246634c84b0c8f770bb  connect-ad9b55ba0e6d.mjs
+7d3d255f0905fa73127e7b7ec7cebf3cb3a3e0b731cfb9798ca170913f2107a6  connect-ad9b55ba0e6d.html
+HASHES
+)
+```
 
 ### Agent assignments
 
