@@ -1828,6 +1828,29 @@ async function codexConnection(threadId, env = process.env) {
   } catch (error) { close(); throw error; }
 }
 
+// Installing a handler on disk does not update an already loaded thread's
+// skill cache synchronously. Refresh the owner, not the detached queue client.
+// Never read the transcript or use a cwd supplied in a notification.
+async function refreshQueuedHandler(home, threadId, writer, name, skill) {
+  if (!writer && !controlSocket(home)) return; // Cold resume loads skills at startup.
+  const host = writer || await localTurnConnection(home);
+  if (!host) throw Error('Codex control socket unavailable.');
+  try {
+    const { thread } = await host.call('thread/read', { threadId, includeTurns: false });
+    if (thread?.id !== threadId || thread.ephemeral !== false) throw Error('Wrong Codex thread.');
+    if (thread.status?.type === 'notLoaded') return;
+    const cwd = thread.cwd;
+    if (!cwd || !isAbsolute(cwd)) throw Error('Missing Codex thread directory.');
+    const { data } = await host.call('skills/list', { cwds: [cwd], forceReload: true });
+    const entry = data?.find(item => item.cwd === cwd);
+    if (!entry?.skills?.some(s => s.enabled === true && s.name === name && s.path === skill)) {
+      throw Error('Codex notification handler not ready.');
+    }
+  } finally {
+    if (!writer) host.close();
+  }
+}
+
 // Codex allows multiple entries with the same clientUserMessageId. Inspect
 // queued input only in memory, on the bound thread, before retry or deletion.
 async function queuedEntries(rpc, threadId, submissions) {
@@ -1918,6 +1941,10 @@ async function submitBoundNotice({ binding, file, text, skill, name, current, ve
     }
   }
   if (!current()) return;
+  if (!previous && (name === taskSkillName || name === planHandler)) {
+    await refreshQueuedHandler(home, thread, writer, name, skill);
+    if (!current()) return;
+  }
   let rpc = writers.get(thread), keep = !!rpc;
   if (!rpc) {
     try { rpc = await codexConnection(thread); }

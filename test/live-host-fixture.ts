@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import type { TestContext } from 'node:test';
@@ -10,7 +10,7 @@ import type { TestContext } from 'node:test';
 export async function fakeTurnHost(t: TestContext, home: string, thread: string) {
   const log = join(home, 'deliveries');
   const flag = (name: string) => existsSync(log + '.' + name);
-  const hooks: { beforeTurn?: () => void; afterSteer?: () => void } = {};
+  const hooks: { beforeTurn?: () => void; afterSteer?: () => void; refresh?: () => void } = {};
   const dir = join(home, '.codex', 'app-server-control');
   const path = join(dir, 'app-server-control.sock');
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -40,9 +40,21 @@ export async function fakeTurnHost(t: TestContext, home: string, thread: string)
         };
         const reject = (message: string) => send(undefined, { code: -32602, message });
         if (method === 'initialize') send({});
+        else if (method === 'skills/list') {
+          if (!params.forceReload || params.cwds?.length !== 1 || params.cwds[0] !== home) {
+            reject('wrong skill scope');
+            continue;
+          }
+          hooks.refresh?.();
+          const skills = ['concord-task','concord-it-progress'].map(name => ({
+            name, enabled: !flag('disabled-skill'),
+            path: join(realpathSync(home),'.codex','skills',name,flag('wrong-skill') ? 'other.md' : 'SKILL.md'),
+          }));
+          send({ data: [{ cwd: home, skills }] });
+        }
         else if (params.threadId !== thread) reject('wrong conversation');
         else if (method === 'thread/read' && params.includeTurns === false) {
-          send({ thread: { id: flag('foreign') ? 'other' : thread, ephemeral: false,
+          send({ thread: { id: flag('foreign') ? 'other' : thread, cwd: home, ephemeral: false,
             status: { type: flag('active') ? 'active' : 'idle' } } });
         } else if (method === 'thread/turns/list' && params.itemsView === 'notLoaded' && params.limit === 1) {
           hooks.beforeTurn?.();

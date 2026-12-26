@@ -369,7 +369,7 @@ function fakeCodex(home: string) {
     failResume: () => writeFileSync(log + '.resume-fail', ''),
     resumes: () => readFileSync(log + '.resumes', 'utf8').trim().split('\n'),
     rejectAll: () => writeFileSync(log + '.reject', ''),
-    attempts: () => readFileSync(log + '.attempts', 'utf8').trim().split('\n') };
+    attempts: () => !existsSync(log + '.attempts') ? [] : readFileSync(log + '.attempts', 'utf8').trim().split('\n') };
 }
 
 test('creating a room listens in the creating conversation by default and respects an explicit opt-out',
@@ -1226,6 +1226,8 @@ test('a task queues only a reference for its bound busy thread, with owner permi
   const started = performance.now();
   const elapsed = () => Math.round(performance.now() - started);
   const turnReads: number[] = [];
+  let refreshed = false;
+  f.host!.refresh = () => { refreshed = f.attempts().length === 0; };
   f.host!.beforeTurn = () => { turnReads.push(elapsed()); };
   const mode = await command('task-mode', f.me.id, 'request_permission');
   const configuredMs = elapsed();
@@ -1250,6 +1252,7 @@ test('a task queues only a reference for its bound busy thread, with owner permi
     throw error;
   }
   assert.deepEqual(turnReads, []);
+  assert.equal(refreshed, true);
   assert.equal(f.steered().length, 0);
   assert.equal(f.deliveries().length, 1);
   const [rpc] = f.deliveries();
@@ -1595,9 +1598,35 @@ test('an unreadable binding stops the worker and releases its own lock without a
   }
 });
 
+test('a busy host must confirm the enabled handler before the first task queue write', fakeCli, async t => {
+  const f = await notificationFixture(t,true);
+  f.flag('active');
+  await run(['task-mode', f.me.id, 'request_permission'], f.env, f.home, f.url);
+  let reads = 0;
+  f.host!.refresh = () => { reads++; };
+  f.flag('disabled-skill');
+  const sent = assignTask(f.store,f.peer,{to:f.me.handle,task:'Refresh pending handler'});
+  await until(()=>reads === 1, 'first refresh');
+  await delay(150);
+  assert.equal(f.attempts().length,0);
+  f.flag('wrong-skill');
+  rmSync(join(f.home,'deliveries.disabled-skill'));
+  await until(()=>reads === 2, 'second refresh');
+  await delay(150);
+  assert.equal(f.attempts().length,0);
+  rmSync(join(f.home,'deliveries.wrong-skill'));
+  await until(()=>taskReceipt(f.store,f.peer,sent.seq)?.deliveryMethod === 'queued','handler ready');
+  assert.equal(reads,3);
+  assert.equal(f.attempts().length,1);
+  assert.equal(f.deliveries().length,1);
+  assert.equal(f.steered().length,0);
+});
+
 test('an opted-in plan queues a coalesced local reference, verifies the bound thread and ignores stale notices', fakeCli, async t => {
   const f = await notificationFixture(t,true);
   f.flag('active');
+  let refreshed = false;
+  f.host!.refresh = () => { if (!f.attempts().length) refreshed = true; };
   taskController(f.store,f.peer).mode('full_access',[f.me]);
   const send = (args:string[],data?:object) => run(args,f.env,f.home,f.url,Readable.from(data ? [JSON.stringify(data)] : []));
   const plan = (args:string[],data?:object) => send(['it',f.me.id,...args],data);
@@ -1610,6 +1639,7 @@ test('an opted-in plan queues a coalesced local reference, verifies the bound th
   for (const step of job.steps) updateTask(f.store,f.peer,step.seq,{action:'finish',result:'Private evidence',summary:'No more changes'});
   const ref = (i:number) => f.deliveries()[i].input[0].text.split('#')[1];
   await until(()=>f.deliveries().length===1 && f.listening(),'one plan wake');
+  assert.equal(refreshed,true);
   const item = f.deliveries()[0];
   assert.equal(item.threadId,f.env.CODEX_THREAD_ID);
   assert.equal(item.input[1].name,'concord-it-progress');

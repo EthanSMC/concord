@@ -158,6 +158,7 @@
 | F98.wake.A1 | 跟进计划的结果唤醒 | 3/3 | 通过 | 本轮实现 |
 | F99.rework.B1 | 有限自动返工 | 3/3 | 通过 | 本轮实现 |
 | F100.panel.C1 | 任务面板验收与返工记录 | 3/3 | 通过 | 本轮实现 |
+| F98.refresh.1 | 原会话首次入队前确认处理技能 | 3/3 | 通过 | 本轮实现 |
 
 ## F01　独立会话与恢复
 
@@ -2108,3 +2109,17 @@ GitHub 项目首次执行普通 connect，已有邀请、连接和专用入口�
 | C | 愿意 | 愿意 | 跟进移动端登录修复。已有其他看板时不想重复维护。 |
 
 三人均明确接受原功能和流程，均无必改项。双认可 3/3，通过。
+
+## F98.refresh.1　原会话首次入队前确认处理技能
+
+2026-12-27，修订 1。三位评审各自在空白对话中独立收到以下说明，未读取文件、调用工具或看到其他答复。
+
+> Act as a prospective coding-agent user. Do not use files, tools, or other agents. Independently assess this repair, revision 1. In an opted-in coding session, formal assignments and private progress notices currently queue a short reference and a named local handler. After an upgrade, a running host may have an outdated skill list. Before a new queue write the listener would ask the verified local host owning that same conversation to refresh the list for the conversation’s directory and check for the installed enabled handler. When this host is available but the refresh fails, defer the write until a later verified check. For a cold start with no live control connection, keep the existing queue and resume behavior. Recheck permissions and local handler before writing. No change to message text, destinations, permissions, user actions or duplicate handling. You supply your normal bound session and receive the reference with handler as before. Would you adopt this repair as proposed? Would you use the proposed workflow as is? Give separate explicit verdicts, a concrete use case, reason to decline and any required changes. Respond briefly.
+
+| 客户 | 用功能 | 用流程 | 场景与顾虑 |
+| --- | --- | --- | --- |
+| A · refresh_a | 愿意 | 愿意 | 长会话中升级后接收任务，不必重启。对必须立即送达的场景，持续刷新失败造成的延迟不可接受。 |
+| B · refresh_b | 愿意 | 愿意 | 已打开的会话需要调用新安装的处理技能。担心紧急任务延后，希望本地能诊断多次等待。 |
+| C · refresh_c | 愿意 | 愿意 | 长时间编码期间升级并接收私有进度。若刷新持续失败，时效性任务可能延误。 |
+
+三位均明确接受功能和原样流程，无必改项，3/3 通过。沿用原有任务重试上限和失败回执，不把技能刷新当作投递成功。
