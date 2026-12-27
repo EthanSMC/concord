@@ -25,7 +25,7 @@ async function until(read) {
   }
   throw Error('Fixture timed out');
 }
-async function check(name) {
+async function check(name, stdio) {
   const root = fs.realpathSync(fs.mkdtempSync('/tmp/cq-'));
   const home = join(root,'.codex'), dir = join(home,'app-server-control');
   const sock = join(dir,'app-server-control.sock');
@@ -55,7 +55,7 @@ async function check(name) {
       'wire_api="responses"','requires_openai_auth=false','[analytics]','enabled=false',
     ].join('\n'));
     const file=join(root,'client.mjs');
-    fs.writeFileSync(file,source+'\nexport {localTurnConnection,submitBoundNotice,ensureSkill,save};\n');
+    fs.writeFileSync(file,source+'\nexport {localTurnConnection,codexConnection,submitBoundNotice,ensureSkill,save};\n');
     const client=await import(pathToFileURL(file).href);
     process.env.HOME=root;
     process.env.CODEX_HOME=home;
@@ -67,9 +67,13 @@ async function check(name) {
     for (const existing of ['concord','concord-mention','concord-observe','concord-task']) {
       if (existing!==name) assert(previous.ensureSkill(root,env,existing));
     }
-    child=spawn(cli,['app-server','--listen','unix://'+sock],{env,cwd:root,stdio:'ignore'});
-    await until(()=>fs.existsSync(sock));
-    rpc=await client.localTurnConnection(home);
+    if(stdio) {
+      rpc=await client.codexConnection('',env);
+    } else {
+      child=spawn(cli,['app-server','--listen','unix://'+sock],{env,cwd:root,stdio:'ignore'});
+      await until(()=>fs.existsSync(sock));
+      rpc=await client.localTurnConnection(home);
+    }
     const {thread}=await rpc.call('thread/start',{cwd:root,modelProvider:'fixture',model:'gpt-5.4',
       ephemeral:false,approvalPolicy:'never',sandbox:'read-only'});
     const threadId=thread.id;
@@ -102,12 +106,21 @@ async function check(name) {
     const body=fs.readFileSync(skill,'utf8').split('---\n').at(-1).trim();
     const got=next.input.some(item=>item.role==='user' && item.content?.some(part=>
       part.text?.includes('<name>'+name+'</name>') && part.text.includes(body)));
-    console.log({name,queued:row.input?.[1]?.name===name,reference:serialized.includes(text),body:got});
+    const note=next.input.some(item=>item.role==='user' && item.content?.some(part=>
+      part.text?.includes('Local verification only · '+name) && part.text.includes(body)));
+    console.log({name,stdio,queued:row.input?.[1]?.name===name,reference:serialized.includes(text),native:got,verifiedNote:note});
     assert.equal((await delivery)?.method,'queued');
     assert.equal(row.input?.[1]?.path,skill);
     assert(serialized.includes(text));
     assert(!first.input.some(item=>item.content?.some?.(part=>part.text?.includes(body))));
-    assert(got,'handler body missing from model input');
+    if (stdio) {
+      assert(note,'verified local handler note missing from stdio input');
+      assert.equal(row.input[2].type,'text');
+      assert(!row.input[2].text.includes(root));
+    } else {
+      assert(got,'native handler body missing from socket host input');
+      assert(!note);
+    }
   } finally {
     fixture.closeAllConnections();
     fixture.close();
@@ -122,8 +135,8 @@ async function check(name) {
   }
 }
 // Run both cases even when the baseline fails one of them.
-for (const name of ['concord-it-progress','concord-task']) {
-  try { await check(name); }
+for (const stdio of [false,true]) for (const name of ['concord-it-progress','concord-task']) {
+  try { await check(name,stdio); }
   catch (error) {
     console.error(name, error);
     process.exitCode = 1;

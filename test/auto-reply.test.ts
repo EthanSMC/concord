@@ -324,7 +324,13 @@ function fakeCodex(home: string) {
     "   if (!q.id) return;",
     "   const done = result => console.log(JSON.stringify({id:q.id,result}));",
     "   const records = file => fs.existsSync(file) ? fs.readFileSync(file,'utf8').split('\\n').slice(0,-1).map(x=>JSON.parse(x)) : [];",
-    "   if (q.method === 'thread/turns/list') {",
+    "   if (q.method === 'skills/list') {",
+    "     const cwd = require('node:path').dirname(log);",
+    "     if (!q.params.forceReload || q.params.cwds.length!==1 || q.params.cwds[0]!==cwd) return done({data:[]});",
+    "     const skills=['concord-task','concord-it-progress'].map(name=>({name,enabled:!fs.existsSync(log+'.disabled-skill'),",
+    "       path:require('node:path').join(fs.realpathSync(process.env.CODEX_HOME),'skills',name, 'SKILL.md')}));",
+    "     done({data:[{cwd,skills}]});",
+    "   } else if (q.method === 'thread/turns/list') {",
     "     done({data:[{id:'detached',status:'inProgress'}]});",
     "   } else if (q.method === 'turn/steer') {",
     "     fs.appendFileSync(log+'.steers', JSON.stringify({...q.params,detached:true})+'\\n');",
@@ -355,7 +361,7 @@ function fakeCodex(home: string) {
     "     fs.appendFileSync(log + '.resumes', q.params.threadId+'\\n');",
     "     console.log(JSON.stringify({id:q.id, error:{message:'already has an active writer'}}));",
     "   } else console.log(JSON.stringify({id:q.id, result:q.method === 'thread/read' ?",
-    "     {thread:{id:q.params.threadId,name:'Private thread',ephemeral:false,status:{type:'active'}}} : {}}));",
+    "     {thread:{id:q.params.threadId,name:'Private thread',ephemeral:false,cwd:require('node:path').dirname(log),status:{type:'notLoaded'}}} : {}}));",
     " });",
     "} else if (args.includes('--help')) console.log('--thread --message --resume');",
   ].join('\n'), { mode: 0o700 });
@@ -1596,6 +1602,26 @@ test('an unreadable binding stops the worker and releases its own lock without a
   } finally {
     writeFileSync(config,JSON.stringify({...binding, enabled:false}),{mode:0o600});
   }
+});
+
+test('a detached queue verifies the enabled local handler and only appends trusted rules',fakeCli,async t=>{
+  const f=await notificationFixture(t);
+  await run(['task-mode', f.me.id, 'request_permission'], f.env, f.home, f.url);
+  f.flag('disabled-skill');
+  const task=assignTask(f.store,f.peer,{to:f.me.handle,task:'Do not echo this private example'});
+  await delay(450);
+  assert.deepEqual(f.attempts(),[]);
+  rmSync(join(f.home,'deliveries.disabled-skill'));
+  await until(()=>f.deliveries().length===1,'verified stdio delivery');
+  const {input}=f.deliveries()[0];
+  assert.equal(input[0].text.split('\n')[0],'Concord · 任务通知 · #'+task.seq);
+  assert.equal(input[1].name,'concord-task');
+  assert.equal(input[2].type,'text');
+  assert.match(input[2].text,/Local verification only · concord-task/);
+  assert.match(input[2].text,/Verify the numeric first-line reference/);
+  assert.doesNotMatch(input[2].text,/private example|<skill>|mem_|cc_|task-read REF|\.mjs/);
+  assert(!input[2].text.includes(f.home));
+  assert.equal(taskReceipt(f.store,f.peer,task.seq)?.permission,'waiting');
 });
 
 test('a busy host must confirm the enabled handler before the first task queue write', fakeCli, async t => {

@@ -1394,6 +1394,10 @@ function isOldHandler(name, text) {
       '86755320da8c4bb6255591a83e89ecee568d2e1175f5047243e152644fa7a60a'].includes(digest);
   });
 }
+function installedGuideText(name) {
+  const instructions = guideText(name);
+  return '<!-- concord-guide ' + clientVersion + ' ' + guideHash(name, clientVersion, instructions) + ' -->\n' + instructions;
+}
 function ensureSkill(dir, env, name = skillName) {
   const file = skillPath(dir, env, name), folder = dirname(file);
   const guide = join(folder, 'GUIDE.md');
@@ -1406,8 +1410,7 @@ function ensureSkill(dir, env, name = skillName) {
     }
     const body = skillText(name), previous = ownedText(file), prior = ownedText(guide);
     if (previous !== undefined && previous !== body && !isOldHandler(name, previous)) return null;
-    const instructions = guideText(name);
-    const content = '<!-- concord-guide ' + clientVersion + ' ' + guideHash(name, clientVersion, instructions) + ' -->\n' + instructions;
+    const content = installedGuideText(name);
     if (prior !== undefined && prior !== content) {
       const metadata = prior.match(/^<!-- concord-guide (\d+\.\d+\.\d+) ([a-f0-9]{64}) -->\n/);
       if (!metadata || !stableVersion.test(metadata[1]) ||
@@ -1828,27 +1831,45 @@ async function codexConnection(threadId, env = process.env) {
   } catch (error) { close(); throw error; }
 }
 
-// Installing a handler on disk does not update an already loaded thread's
-// skill cache synchronously. Refresh the owner, not the detached queue client.
-// Never read the transcript or use a cwd supplied in a notification.
-async function refreshQueuedHandler(home, threadId, writer, name, skill) {
-  if (!writer && !controlSocket(home)) return; // Cold resume loads skills at startup.
-  const host = writer || await localTurnConnection(home);
+// The persistent queue is shared. The host's skill cache is not. Prefer
+// the writer or the private control socket that has this exact thread.
+// A detached queue RPC can check the on-disk skill but cannot refresh
+// another stdio host. Return false in that case, never on a failed check.
+async function refreshQueuedHandler(home, threadId, writer, queue, name, skill) {
+  const socket = !writer && controlSocket(home);
+  const host = writer || (socket ? await localTurnConnection(home) : queue);
   if (!host) throw Error('Codex control socket unavailable.');
   try {
-    const { thread } = await host.call('thread/read', { threadId, includeTurns: false });
-    if (thread?.id !== threadId || thread.ephemeral !== false) throw Error('Wrong Codex thread.');
-    if (thread.status?.type === 'notLoaded') return;
+    const readThread = async rpc => {
+      const { thread } = await rpc.call('thread/read', { threadId, includeTurns: false });
+      if (thread?.id !== threadId || thread.ephemeral !== false ||
+          !['active', 'idle', 'notLoaded'].includes(thread.status?.type)) throw Error('Wrong Codex thread.');
+      return thread;
+    };
+    let thread = await readThread(host);
+    const loaded = !!(writer || socket) && thread.status.type !== 'notLoaded';
+    const verifier = loaded ? host : queue;
+    if (verifier !== host) thread = await readThread(verifier);
     const cwd = thread.cwd;
     if (!cwd || !isAbsolute(cwd)) throw Error('Missing Codex thread directory.');
-    const { data } = await host.call('skills/list', { cwds: [cwd], forceReload: true });
+    const { data } = await verifier.call('skills/list', { cwds: [cwd], forceReload: true });
     const entry = data?.find(item => item.cwd === cwd);
     if (!entry?.skills?.some(s => s.enabled === true && s.name === name && s.path === skill)) {
       throw Error('Codex notification handler not ready.');
     }
+    return loaded;
   } finally {
-    if (!writer) host.close();
+    if (socket) host.close();
   }
+}
+
+// Use only the built-in handler, never file contents or sender-provided
+// data. Keep the typed skill and first-line reference intact. This is plain
+// text, not a synthetic skill invocation, and confers no authority.
+function queuedHandlerNote(name) {
+  return '\n\nLocal verification only · ' + name + '\n' +
+    'Use the installed guide in $CODEX_HOME/skills/' + name + '/ only. Stop if missing or unauthorized.\n' +
+    skills[name].slice(1).join('\n');
 }
 
 // Codex allows multiple entries with the same clientUserMessageId. Inspect
@@ -1889,7 +1910,8 @@ async function submitBoundNotice({ binding, file, text, skill, name, current, ve
   if (!threadId.test(submission)) throw new Error('Invalid local submission.');
   const input = [{ type: 'text', text, text_elements: [] }, { type: 'skill', name, path: skill }];
   const params = { threadId: thread, clientUserMessageId: submission, input };
-  const digest = inputDigest(input);
+  let digest = inputDigest(input);
+  const queuedHandler = name === taskSkillName || name === planHandler;
   const result = (method, state = 'listening') => ({ method, state });
   function record(transport) {
     const item = maybeRead(file);
@@ -1902,7 +1924,8 @@ async function submitBoundNotice({ binding, file, text, skill, name, current, ve
   }
   async function reserve(channel) {
     if (!current() || (verify && !await verify()) || !current()) return false;
-    if (skill !== realpathSync(join(home, 'skills', name, 'SKILL.md')) || ownedText(skill) !== skillText(name)) {
+    if (skill !== realpathSync(join(home, 'skills', name, 'SKILL.md')) || ownedText(skill) !== skillText(name) ||
+        (queuedHandler && ownedText(join(dirname(skill), 'GUIDE.md')) !== installedGuideText(name))) {
       throw new Error('The local notification handler has changed.');
     }
     if (!record({ method: 'unconfirmed', channel, digest })) return false;
@@ -1941,10 +1964,6 @@ async function submitBoundNotice({ binding, file, text, skill, name, current, ve
     }
   }
   if (!current()) return;
-  if (!previous && (name === taskSkillName || name === planHandler)) {
-    await refreshQueuedHandler(home, thread, writer, name, skill);
-    if (!current()) return;
-  }
   let rpc = writers.get(thread), keep = !!rpc;
   if (!rpc) {
     try { rpc = await codexConnection(thread); }
@@ -1960,6 +1979,10 @@ async function submitBoundNotice({ binding, file, text, skill, name, current, ve
       row = existing?.get(submission);
       if (!Array.isArray(row?.input) || inputDigest(row.input) !== previous.digest) return result('unconfirmed');
     } else {
+      if (queuedHandler && !await refreshQueuedHandler(home, thread, keep ? rpc : null, rpc, name, skill)) {
+        input.push({ type: 'text', text: queuedHandlerNote(name), text_elements: [] });
+        digest = inputDigest(input);
+      }
       if (!await reserve('queue')) return;
       try {
         row = (await rpc.call('thread/queue/add', params))?.queuedSubmission;

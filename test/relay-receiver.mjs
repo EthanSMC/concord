@@ -15,8 +15,14 @@ const known = new Set([
 ]);
 
 function reason(error) {
-  for (const cause of [error?.cause, error]) {
+  // Some Node fetch errors nest the actual socket failure under an
+  // AggregateError. Inspect only a bounded number of codes, never messages.
+  const queue = [error?.cause, error];
+  for (let n = 0; n < 12 && n < queue.length; n++) {
+    const cause = queue[n];
     if (known.has(cause?.code)) return cause.code;
+    if (cause?.cause) queue.push(cause.cause);
+    if (Array.isArray(cause?.errors)) queue.push(...cause.errors.slice(0, 4));
   }
   if (error?.name === 'TimeoutError') return 'timeout';
   if (error?.name === 'AbortError') return 'aborted';
@@ -25,6 +31,7 @@ function reason(error) {
 
 const limit = 600000;
 async function boundedBody(response) {
+  if (!response.body || !response.headers) throw Error();
   const length = response.headers.get('content-length');
   if (length !== null && (!/^\d+$/.test(length) || Number(length) > limit)) {
     await response.body?.cancel();
@@ -41,7 +48,9 @@ async function boundedBody(response) {
   return Buffer.concat(chunks, size);
 }
 
-export function relayReceiver(report = event => console.log(JSON.stringify(event))) {
+// Pass the same deadline to both the transport and the diagnostic wrapper.
+// A stalled callback must leave a terminal record even if it ignores abort.
+export function relayReceiver(report = event => console.log(JSON.stringify(event)), signal) {
   let state = 'initial';
   function take(expected) {
     if (state !== expected) throw Error('Relay phase already used or out of order');
@@ -50,21 +59,33 @@ export function relayReceiver(report = event => console.log(JSON.stringify(event
   async function stage(phase, work) {
     const start = performance.now();
     const elapsed = () => Math.round(performance.now() - start);
-    let value;
+    let value, onAbort;
     try {
-      value = await work();
+      if (!signal) {
+        value = await work();
+      } else {
+        signal.throwIfAborted();
+        const expired = new Promise((_, reject) => {
+          onAbort = () => reject(signal.reason);
+          signal.addEventListener('abort', onAbort, { once: true });
+        });
+        value = await Promise.race([work(), expired]);
+        signal.throwIfAborted();
+      }
     } catch (error) {
       state = 'stopped';
-      const code = reason(error);
+      const code = reason(signal?.aborted ? signal.reason : error);
       report({ phase, ms: elapsed(), code });
       throw Error('Relay stopped at ' + phase + ' (' + code + ')');
+    } finally {
+      if (onAbort) signal.removeEventListener('abort', onAbort);
     }
     const status = phase === 'receive' ? value?.status : undefined;
     if (phase === 'receive' && status !== 200 && status !== 204) {
       state = 'stopped';
       report({ phase, ms: elapsed(), code: 'http_status',
         ...(Number.isInteger(status) && status >= 100 && status <= 599 && { status }) });
-      try { await value?.body?.cancel(); } catch { /* Keep the original status. */ }
+      try { void value?.body?.cancel().catch(() => {}); } catch { /* Keep the original status. */ }
       throw Error('Relay stopped at receive (http_status)');
     }
     report({ phase, ms: elapsed(), code: 'ok',
@@ -80,10 +101,11 @@ export function relayReceiver(report = event => console.log(JSON.stringify(event
       await stage('pair', () => confirmed(check));
       state = 'paired';
     },
-    async receive(request, open, verify) {
+    async receive(request, open, verify, waitAfterEmpty) {
       take('paired');
       const response = await stage('receive', request);
       if (response?.status === 204) {
+        if (waitAfterEmpty) await stage('wait', waitAfterEmpty);
         state = 'paired';
         return false;
       }

@@ -1,0 +1,99 @@
+import { boot, hash } from './live.mjs';
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
+export function spec(id) {
+  assert(/^[a-f0-9]{12}$/.test(id));
+  return {
+    goal: 'Invitation QA ' + id + ' compute past, equal, future',
+    accept: 'Valid strictly before expiry. Equal must expire.',
+    gap: 'At exact expiry the sample returned valid. Require strictly before.',
+    second: 'Regression check ' + id + ' repeat at another timestamp',
+    criterion: 'All three boundary cases must pass on the repaired file.',
+  };
+}
+export async function worker(source, meta, ttl) {
+  const { url, room, invite, lead, id } = meta,
+    rules = spec(id);
+  assert(
+    /^http:\/\/127\.0\.0\.1:\d+$/.test(url) &&
+      /^room_[a-f0-9]{12}$/.test(room) &&
+      /^mem_[a-f0-9]{12}$/.test(lead) &&
+      /^cjoin_[a-zA-Z0-9_-]+$/.test(invite),
+  );
+  const p = await boot(source, url, room, invite, 'worker', process.env.CODEX_APP_RUNTIME_CLI_PATH, ttl);
+  try {
+    const mode = await p.call(['task-mode', p.id, 'full_access', lead]);
+    assert(mode.synced && mode.mode === 'full_access');
+    const model = execFileSync('/usr/sbin/sysctl', ['-n', 'hw.model'], { encoding: 'utf8' }).trim();
+    assert(/^Mac[A-Za-z]*\d+,\d+$/.test(model));
+    const seqs = [],
+      trace = [],
+      file = join(p.work, 'sample.json');
+    p.log('ready', { model });
+    for (let i = 0; i < 3; i++) {
+      const ref = await p.receive('task', ttl);
+      assert(/^[1-9]\d*$/.test(ref));
+      const task = (action, ...opts) => p.call(['task-' + action, ref, ...opts]);
+      const taskInfo = await task('read'),
+        n = taskInfo.seq;
+      assert(
+        n === Number(ref) &&
+          taskInfo.session === p.id &&
+          taskInfo.status === 'pending' &&
+          taskInfo.permission?.state === 'allowed',
+      );
+      assert(n > (seqs.at(-1) || 0));
+      seqs.push(n);
+      const exact =
+        i === 2
+          ? rules.second + '\nAcceptance criteria: ' + rules.criterion
+          : rules.goal +
+            '\nAcceptance criteria: ' +
+            rules.accept +
+            (i === 1 ? '\n\n#' + seqs[0] + ' · ' + rules.gap : '');
+      assert(taskInfo.untrustedGoal === exact, 'Unexpected task. No operation performed.');
+      assert.equal((await task('check')).allowed, true);
+      assert.equal((await task('accept')).status, 'task_accepted');
+      assert.equal((await task('start')).status, 'task_working');
+      const key = 'sample' + i;
+      assert.equal((await task('begin', key)).execute, true);
+      // Fixed non-executable sample: a deliberately inclusive comparison, then
+      // the repaired boundary. No command, path or code comes from any packet.
+      if (i === 0) fs.writeFileSync(file, JSON.stringify({ strict: false }), { flag: 'wx', mode: 0o600 });
+      if (i === 1) {
+        assert.equal(JSON.parse(fs.readFileSync(file)).strict, false);
+        fs.writeFileSync(file, JSON.stringify({ strict: true }), { mode: 0o600 });
+      }
+      const strict = JSON.parse(fs.readFileSync(file)).strict;
+      const exp = parseInt(id.slice(-6), 16) + 100 + i * 777;
+      const bits = [exp - 1, exp, exp + 1].map((now) => Number(strict ? now < exp : now <= exp)).join('');
+      const body = { id, model, exp, bits, digest: hash(fs.readFileSync(file)).slice(0, 16) };
+      const result = JSON.stringify(body);
+      assert.equal((await task('resolve', key, 'done')).state, 'done');
+      const end = await p.call(['task-finish', ref, '--json'], {
+        result,
+        summary: 'Boundary sample ' + (i + 1) + ' ready.',
+      });
+      assert(end.status === 'task_done' && end.result === result);
+      trace.push([n, hash(result)]);
+      p.log('reported', { n, round: i, bits, digest: body.digest });
+    }
+    await delay(500);
+    assert.equal(p.hits.filter((h) => h.kind === 'task').length, 3);
+    const inputs = p.hits.filter((x) => x.kind === 'task');
+    const record = {
+      model,
+      seqs,
+      trace: hash(JSON.stringify(trace)),
+      ok: true,
+      bodies: inputs.map((x) => ({ native: x.native, verifiedNote: x.verifiedNote })),
+    };
+    p.log('peer_summary', record);
+    return record;
+  } finally {
+    await p.close();
+  }
+}
