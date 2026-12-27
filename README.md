@@ -166,11 +166,11 @@ This preview requires the 2.5 service and client. The signed download above rema
 
 ```sh
 preview="$(mktemp -d)" &&
-curl -fsSL https://raw.githubusercontent.com/EthanSMC/concord/4810bf54621d6e5c35144fe7e1eff82b4ab6fddb/scripts/connect.mjs -o "$preview/connect-4810bf54621d.mjs" &&
-curl -fsSL https://raw.githubusercontent.com/EthanSMC/concord/4810bf54621d6e5c35144fe7e1eff82b4ab6fddb/src/ui/index.html -o "$preview/connect-4810bf54621d.html" &&
+curl -fsSL https://raw.githubusercontent.com/EthanSMC/concord/a88b543dfc43f99dc94d371eea887765971602a2/scripts/connect.mjs -o "$preview/connect-a88b543dfc43.mjs" &&
+curl -fsSL https://raw.githubusercontent.com/EthanSMC/concord/a88b543dfc43f99dc94d371eea887765971602a2/src/ui/index.html -o "$preview/connect-a88b543dfc43.html" &&
 (cd "$preview" && shasum -a 256 -c - <<'HASHES'
-b7ac31b1d6f410f4dbd7c98c21851b26fb0f0e7980bf7220338ce88df1315d2a  connect-4810bf54621d.mjs
-7d3d255f0905fa73127e7b7ec7cebf3cb3a3e0b731cfb9798ca170913f2107a6  connect-4810bf54621d.html
+b7ac31b1d6f410f4dbd7c98c21851b26fb0f0e7980bf7220338ce88df1315d2a  connect-a88b543dfc43.mjs
+7d3d255f0905fa73127e7b7ec7cebf3cb3a3e0b731cfb9798ca170913f2107a6  connect-a88b543dfc43.html
 HASHES
 )
 ```
