@@ -6,7 +6,13 @@ import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { files, hash, checksumList } from './intake.mjs';
 
-export const bootstrap = ['test/relay-receiver.mjs', 'test/qa250/intake.mjs', 'test/qa250/receiver.mjs'];
+export const bootstrap = [
+  'test/relay-receiver.mjs',
+  'test/qa250/intake.mjs',
+  'test/qa250/receiver.mjs',
+  'test/qa250/packet.mjs',
+  'test/qa250/forwarder.mjs',
+];
 export function packCandidate(commit, read) {
   if (!/^[a-f0-9]{40}$/.test(commit)) throw Error('Use a full source commit');
   const version = JSON.parse(read('package.json')).version;
@@ -24,6 +30,7 @@ export function packCandidate(commit, read) {
     panelSha256: hash(read('src/ui/index.html')),
     payloadSha256: hash(payload),
     manifestSha256: hash(checksumList(contents)),
+    mailboxSha256: hash(read('test/qa250/mailbox.mjs')),
   };
   return { pins, payload };
 }

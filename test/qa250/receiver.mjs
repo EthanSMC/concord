@@ -4,8 +4,9 @@ import { spawn } from 'node:child_process';
 import { accessSync, constants, statSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { privateDir, receiveCandidate, verifyDirectory } from './intake.mjs';
+import { pump } from './forwarder.mjs';
 
-export async function runReceiver({ exchange, cli, seconds = 1200, ...options }) {
+export async function runReceiver({ exchange, cli, transfer, seconds = 1200, ...options }) {
   if (
     typeof cli !== 'string' ||
     !isAbsolute(cli) ||
@@ -28,10 +29,15 @@ export async function runReceiver({ exchange, cli, seconds = 1200, ...options })
   });
   const report = options.report ?? ((event) => console.log(JSON.stringify(event)));
   const started = performance.now();
-  let child;
+  let child, bridge;
   try {
     verifyDirectory(dir, expected);
     privateDir(exchange);
+    // A supplied paired relay owns this directory. Never run an independent
+    // legacy uploader alongside it. Only the transport can be resumed.
+    if (transfer) {
+      bridge = pump({ ...transfer, role: 'mini', exchange, ready: receipt, resume: false, report });
+    }
     child = spawn(process.execPath, [join(dir, 'mini.mjs'), exchange, receipt.run], {
       cwd: dir,
       stdio: ['ignore', 'inherit', 'inherit'],
@@ -51,10 +57,13 @@ export async function runReceiver({ exchange, cli, seconds = 1200, ...options })
       child.once('error', reject);
     });
     report({ phase: 'start', code: 'ok', ms: Math.round(performance.now() - started) });
-    if ((await exit) !== 0) throw Error();
+    const code = await exit;
+    if (bridge) await bridge.close(code === 0);
+    if (code !== 0) throw Error();
     report({ phase: 'run', code: 'ok', ms: Math.round(performance.now() - started) });
     return receipt;
   } catch {
+    await bridge?.close(false).catch(() => {});
     report({
       phase: child?.pid ? 'run' : 'start',
       code: 'failed',

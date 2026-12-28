@@ -181,6 +181,7 @@ export async function host(id, makePeer, ttl = 65000) {
     assert.equal(ack.trace, proofHash);
     assert.deepEqual(ack.seqs, seqs);
     assert.equal(ack.ok, true);
+    peer.verifyEffects(seqs);
     assert.equal(p.hits.filter((x) => x.kind === 'progress').length, 3);
     log('candidate_verified', {
       seqs,

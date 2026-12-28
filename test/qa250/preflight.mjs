@@ -9,17 +9,22 @@ import { join, isAbsolute } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildKit } from './pack.mjs';
 import { hash, verifyDirectory } from './intake.mjs';
+import { loopback } from './loopback.mjs';
+import { pump } from './forwarder.mjs';
 
 const cli = process.env.CODEX_APP_RUNTIME_CLI_PATH;
 assert(process.platform === 'darwin' && isAbsolute(cli), 'Requires a trusted local Codex CLI on macOS');
 const root = mkdtempSync('/tmp/concord-qa-');
-const dir = join(root, 'exchange'),
+const dir = join(root, 'host'),
+  remoteDir = join(root, 'mini'),
   ack = join(root, 'ready.json');
 const kit = join(root, 'kit'),
   run = randomBytes(6).toString('hex');
 const commit = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 let requests = 0,
   server,
+  mailbox,
+  sender,
   host,
   done;
 try {
@@ -28,6 +33,7 @@ try {
   const bundle = readFileSync(join(kit, 'bundle.json.gz'));
   assert.equal(hash(bundle), pins.payloadSha256);
   mkdirSync(dir, { mode: 0o700 });
+  mkdirSync(remoteDir, { mode: 0o700 });
   server = createServer((req, res) => {
     requests++;
     res
@@ -37,14 +43,16 @@ try {
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   const id = { run, commit, manifestSha256: pins.manifestSha256 };
+  const receipt = { ...id, ready: true };
+  mailbox = await loopback(root, receipt, process.argv.includes('--drop-ack'));
   const channel = {
     pair: async () => ({ ...id, paired: true }),
     receive: (_id, signal) => fetch('http://127.0.0.1:' + address.port, { redirect: 'error', signal }),
     open: (bytes) => ({ run, bytes }),
     ready: async () => {
       assert(!host);
-      const receipt = { ...id, ready: true };
       writeFileSync(ack, JSON.stringify(receipt), { mode: 0o600, flag: 'wx' });
+      sender = pump({ ...mailbox.config('host'), exchange: dir });
       host = spawn(
         process.execPath,
         [
@@ -73,7 +81,8 @@ try {
   };
   const result = await runReceiver({
     root,
-    exchange: dir,
+    exchange: remoteDir,
+    transfer: mailbox.config('mini'),
     run,
     cli,
     pins,
@@ -86,6 +95,8 @@ try {
     },
   });
   assert.equal(await done, 0);
+  await sender.close();
+  mailbox.check();
   assert.equal(requests, 2);
   assert.equal(result.run, run);
   console.log('Local preflight complete. No second machine used.');
@@ -94,6 +105,8 @@ try {
     host.kill();
     await done;
   }
+  await sender?.close(false).catch(() => {});
+  mailbox?.close();
   server?.closeAllConnections();
   server?.close();
   rmSync(root, { recursive: true, force: true, maxRetries: 3 });

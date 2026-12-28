@@ -14,7 +14,7 @@ export function spec(id) {
     criterion: 'All three boundary cases must pass on the repaired file.',
   };
 }
-export async function worker(source, meta, ttl) {
+export async function worker(source, meta, ttl, stopped) {
   const { url, room, invite, lead, id } = meta,
     rules = spec(id);
   assert(
@@ -34,7 +34,7 @@ export async function worker(source, meta, ttl) {
       file = join(p.work, 'sample.json');
     p.log('ready', { model });
     for (let i = 0; i < 3; i++) {
-      const ref = await p.receive('task', ttl);
+      const ref = await p.receive('task', ttl, stopped);
       assert(/^[1-9]\d*$/.test(ref));
       const task = (action, ...opts) => p.call(['task-' + action, ref, ...opts]);
       const taskInfo = await task('read'),

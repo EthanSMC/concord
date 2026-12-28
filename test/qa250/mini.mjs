@@ -4,7 +4,7 @@ import http from 'node:http';
 import { randomBytes } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { worker } from './worker.mjs';
-import { link } from './wire.mjs';
+import { link, coalesceDelivery } from './wire.mjs';
 const [, , dir, id] = process.argv;
 const ttl = +process.env.QA_SECONDS * 1000 || 1200000;
 const pipe = link(dir, id, ttl);
@@ -15,6 +15,15 @@ try {
     session = 'cc_' + randomBytes(24).toString('hex');
   let counter = 0,
     stopping = false;
+  const forward = coalesceDelivery(
+    async (request) => {
+      const n = ++counter;
+      assert(n <= 130);
+      pipe.send('req-' + n, request);
+      return pipe.read('res-' + n, request.route === 'wait' ? 58000 : 19000);
+    },
+    (seq) => console.log(JSON.stringify({ phase: 'delivery_reused', seq })),
+  );
   const proxy = http.createServer(async (req, res) => {
     const reject = () => {
       if (!res.headersSent) {
@@ -22,6 +31,7 @@ try {
         res.end('{}');
       }
     };
+    let delivery = false;
     try {
       if (!['GET', 'POST'].includes(req.method) || !req.url.startsWith('/api/')) return reject();
       const u = new URL(req.url, 'http://127.0.0.1');
@@ -50,24 +60,31 @@ try {
         assert(text.length <= 4096);
       }
       const body = text ? JSON.parse(text) : undefined;
-      const n = ++counter;
-      assert(n <= 130);
+      delivery = route === 'task' && body?.action === 'delivery';
+      if (delivery) assert.equal(req.method, 'POST');
       if (route === 'register') assert(body.owner === 'worker' && body.agentTool === 'codex');
-      pipe.send('req-' + n, {
+      const { data, status } = await forward({
         route,
         body,
         ...(route === 'task' && { seq: Number(match[1]) }),
         ...(route === 'wait' && { since: Number(u.searchParams.get('since_seq')) }),
       });
-      const { data, status } = await pipe.read('res-' + n, route === 'wait' ? 58000 : 19000);
       assert([200, 201].includes(status));
       if (route === 'register') {
         assert(data.room.id === meta.room && data.member.handle === 'worker/codex');
         data.accessKey = session;
       }
+      // A timed-out local HTTP caller may have disconnected while another
+      // caller still awaits the same verified delivery acknowledgement.
+      if (res.destroyed) return;
       res.writeHead(status, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(data));
     } catch (e) {
+      if (delivery && !stopping) {
+        try {
+          pipe.send('stop', { failed: true });
+        } catch {}
+      }
       if (!stopping) console.error('Stopped fixture request');
       reject();
     }
@@ -78,6 +95,7 @@ try {
       new URL('./connect.mjs', import.meta.url),
       { id, invite, room: meta.room, lead: meta.lead, url: 'http://127.0.0.1:' + proxy.address().port },
       ttl,
+      pipe.stopped,
     );
     pipe.send('peer', summary);
     console.log('LOCAL_COMPLETE', summary.trace);

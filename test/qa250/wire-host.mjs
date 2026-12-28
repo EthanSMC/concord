@@ -42,7 +42,7 @@ function readyHost() {
   );
   // Compare the uncompressed manifest as well as the two reviewed artifacts.
   // Compression can differ between platforms and Node versions.
-  for (const field of ['version', 'manifestSha256', 'clientSha256', 'panelSha256'])
+  for (const field of ['version', 'manifestSha256', 'clientSha256', 'panelSha256', 'mailboxSha256'])
     assert.equal(local[field], pins[field]);
   process.env.QA_CLIENT_SHA256 = pins.clientSha256;
   writeFileSync(ackFile + '.started', id, { mode: 0o600, flag: 'wx' });
@@ -54,6 +54,13 @@ async function bridge(meta, store) {
     stop = false;
   const log = (k, fields = {}) => console.log(JSON.stringify({ at: new Date().toISOString(), k, ...fields }));
   const active = new AbortController();
+  const effects = new Set();
+  const actions = ['delivery', 'accept', 'start', 'begin', 'resolve', 'finish'];
+  peer.verifyEffects = (seqs) => {
+    const expected = new Set(seqs.flatMap((n) => actions.map((action) => n + '-' + action)));
+    assert.deepEqual(effects, expected);
+    log('effects_checked', { writes: effects.size, tasks: seqs.length, duplicates: 0 });
+  };
   const view = await (await fetch(meta.url + '/api/invite/' + meta.invite, { redirect: 'error' })).json();
   assert(view.room.id === meta.room && view.room.allowSelfRegister);
   pipe.send('start', {
@@ -105,14 +112,19 @@ async function bridge(meta, store) {
         assert(row && row.room === meta.room && row.receiver === member.id && row.sender === meta.lead);
         if (body) {
           assert(
-            ['delivery', 'accept', 'start', 'check', 'begin', 'resolve', 'finish', 'queued'].includes(
-              body.action,
-            ),
+            ['delivery', 'accept', 'start', 'check', 'begin', 'resolve', 'finish'].includes(body.action),
           );
           if (body.action === 'delivery') assert(body.method === 'queued' && body.messageId === row.message);
           if (['begin', 'resolve'].includes(body.action)) assert(/^sample[012]$/.test(body.step));
           if (body.action === 'finish')
             assert(body.result.length <= 240 && JSON.parse(body.result).id === id);
+          // Stop before a second business write, even under a different
+          // transport packet number. Checks and reads are deliberately fresh.
+          if (actions.includes(body.action)) {
+            const key = seq + '-' + body.action;
+            assert(!effects.has(key), 'Duplicate fixture operation');
+            effects.add(key);
+          }
         }
         path = '/api/agent/tasks/' + seq;
       } else throw Error('Disallowed operation');
