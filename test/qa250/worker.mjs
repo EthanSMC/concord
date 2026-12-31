@@ -88,6 +88,9 @@ export async function worker(source, meta, ttl, stopped) {
       trace.push([n, hash(result)]);
       p.log('reported', { n, round: i, bits, digest: body.digest });
     }
+    const withdrawn=await p.call(['checkin',p.id,'Regression finished','--withdraw']);
+    assert.equal(withdrawn.workOffer.published,false);
+    p.log('slot_withdrawn',{slots:0});
     await delay(500);
     assert.equal(p.hits.filter((h) => h.kind === 'task').length, 3);
     const inputs = p.hits.filter((x) => x.kind === 'task');

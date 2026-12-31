@@ -57,6 +57,7 @@ async function bridge(meta, store) {
   const effects = new Set();
   const actions = ['delivery', 'accept', 'start', 'begin', 'resolve', 'finish'];
   peer.verifyEffects = (seqs) => {
+    assert(peer.offered && peer.withdrawn && !store.workRouting.status(member).published);
     const expected = new Set(seqs.flatMap((n) => actions.map((action) => n + '-' + action)));
     assert.deepEqual(effects, expected);
     log('effects_checked', { writes: effects.size, tasks: seqs.length, duplicates: 0 });
@@ -91,11 +92,18 @@ async function bridge(meta, store) {
       if (route === 'board' && !body) {
         path = '/api/board';
       } else if (route === 'offer') {
-        assert.deepEqual(body, {
+        const withdraw=body?.availability===null;
+        assert.deepEqual(body, withdraw ? {task:'Regression finished',availability:null} : {
           task:'Boundary regression', availability:{profiles:['qa.boundary'], availableSlots:1},
         });
-        assert(!peer.offered && store.taskPage(meta.room).tasks.length===2);
-        peer.offered=true;
+        const history=store.taskPage(meta.room).tasks;
+        if (withdraw) {
+          assert(peer.offered && !peer.withdrawn && history.length===3 && history[0].status==='task_done');
+          peer.withdrawn=true;
+        } else {
+          assert(!peer.offered && history.length===2 && history[0].status==='task_working');
+          peer.offered=true;
+        }
         path='/api/agent/checkin';
       } else if (route === 'intake') {
         path = '/api/agent/task-intake';
@@ -146,10 +154,11 @@ async function bridge(meta, store) {
     let data = await r.json();
     if (!r.ok) throw Error('HTTP ' + r.status + ' ' + route);
     if (route === 'offer') {
-      assert.equal(data.workOffer?.published,true);
+      const withdraw=body.availability===null;
+      assert.equal(data.workOffer?.published,!withdraw);
       assert.equal(store.workRouting.openSeats(meta.room),0);
       data={workOffer:data.workOffer};
-      log('capacity_reserved',{slots:1,free:0});
+      log(withdraw?'capacity_withdrawn':'capacity_reserved',{slots:withdraw?0:1,free:0});
     }
     if (route === 'register') {
       member = store.getMemberById(data.member.id);

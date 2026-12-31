@@ -64,7 +64,8 @@ try {
       delivery = route === 'task' && body?.action === 'delivery';
       if (delivery) assert.equal(req.method, 'POST');
       if (route === 'register') assert(body.owner === 'worker' && body.agentTool === 'codex');
-      if (route === 'offer') assert.deepEqual(body, {
+      if (route === 'offer') assert.deepEqual(body, body?.availability===null
+        ? {task:'Regression finished',availability:null} : {
         task:'Boundary regression', availability:{profiles:['qa.boundary'], availableSlots:1},
       });
       const { data, status } = await forward({
