@@ -42,6 +42,7 @@ export interface Member {
 }
 
 export type PublicMember = Omit<Member, 'token'> & {
+  persona?: import('./agent-personas.js').AgentPersona;
   listening?: boolean; listeningForMentions?: boolean; acceptsTasks?: boolean;
   taskMode?: 'chat_only' | 'request_permission' | 'full_access';
 };

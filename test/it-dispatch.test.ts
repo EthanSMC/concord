@@ -19,7 +19,7 @@ const plan = {
     requirements:{profile:'review.ui', nodeMajor:Number(process.versions.node.split('.')[0])}, files:['ui/invite.ts'] }],
 };
 
-async function setup(t: TestContext) {
+async function setup(t: TestContext, spec:object=plan) {
   const home = mkdtempSync(join(tmpdir(),'it-dispatch-')), before = process.cwd();
   process.chdir(home);
   const db = join(home,'tasks.db');
@@ -35,13 +35,13 @@ async function setup(t: TestContext) {
   const gateway = createServer((req,res) => {
     const path = req.url!;
     if (tracing) recovery.push(req.method + ' ' + path.split('?')[0]);
-    if (path === delegate || path === lookup) {
+    if (path === delegate || path === lookup || path === '/api/agent/queue') {
       const bytes:Buffer[] = [];
       req.on('data',chunk=>bytes.push(chunk));
       req.on('end',()=>calls.push({path,body:JSON.parse(Buffer.concat(bytes).toString('utf8'))}));
     }
     const upstream = request({host:'127.0.0.1',port:backend.port,method:req.method,path,headers:req.headers}, reply => {
-      if (drop && path === delegate && reply.statusCode === 201) {
+      if (drop && ((path === delegate && reply.statusCode === 201) || (path==='/api/agent/queue' && reply.statusCode===200))) {
         drop = false;
         reply.once('end',()=>res.destroy());
         reply.resume();
@@ -78,7 +78,7 @@ async function setup(t: TestContext) {
     const response = await worker.invoke(['checkin','Available','--offer',profile,'--slots','1','--runtime']);
     assert.equal(response.workOffer.published,true);
   };
-  const {planId} = await sender.invoke(['it','plan'],plan);
+  const {planId} = await sender.invoke(['it','plan'],spec);
   const dispatch=() => sender.invoke(['it','dispatch',planId,'copy']);
   const status=() => sender.invoke(['it','status',planId]);
   const tasks=() => store.taskPage(room.id).tasks;
@@ -170,4 +170,118 @@ test('after a committed dispatch loses its response, a restarted client and serv
   assert.deepEqual(calls.map(c=>c.path),[delegate,lookup]);
   assert.deepEqual(calls[1].body,{requestId:calls[0].body.requestId});
   assert.deepEqual(tasks().map(task=>task.seq),[original.seq]);
+});
+
+const queuedPlan = {...plan,steps:[{...plan.steps[0],queueMinutes:15},
+  {...plan.steps[0],id:'test',goal:'Exercise the new copy',needs:['copy'],queueMinutes:10}]};
+
+test('offline plan queues only ready work and recovers a lost add after restart without repeating it',async t=>{
+  const {sender,worker,planId,dispatch,status,tasks,offer,calls,restart,dropReply}=await setup(t,queuedPlan);
+  dropReply();
+  const lost=await dispatch();
+  assert.equal(lost.steps[0].state,'dispatch_unknown');
+  const restored=await restart();
+  assert.equal(restored.steps[0].state,'queue_waiting');
+  assert.equal(restored.steps[1].state,'waiting_for_dependencies');
+  assert.equal(restored.state,'waiting_for_agent');
+  assert.equal(tasks().length,0);
+  await offer();
+  assert.equal(tasks().length,1);
+  const seq=tasks()[0].seq;
+  await worker.invoke(['task',String(seq),'accept']);
+  await worker.invoke(['task',String(seq),'finish','--json'],{result:'Private report for sender',summary:'Reviewed.'});
+  const received=await status();
+  assert.equal(received.steps[0].state,'review_required');
+  assert.equal(received.steps[0].seq,seq);
+  const send=()=>sender.invoke(['it','dispatch',planId]);
+  await send();
+  assert.equal(tasks().length,1);
+  assert.equal(calls.filter(c=>c.body.action==='add').length,1);
+  assert.ok(!JSON.stringify(calls).includes('Exercise the new copy'));
+  const reviewed=await sender.invoke(['it','review',planId,'copy'],{
+    pass:true,evidence:'Observed actual expiration.',receipt:received.steps[0].reviewToken,
+  });
+  assert.equal(reviewed.steps[1].state,'ready');
+  assert.equal(tasks().length,1);
+  const result=await send();
+  assert.equal(result.steps[1].seq,tasks()[0].seq);
+  assert.equal(tasks().length,2);
+  assert.equal(calls.filter(c=>c.body.action==='add').length,2);
+  assert.ok(!JSON.stringify(calls).includes('Observed actual expiration.'));
+});
+
+test('pause and cancellation reconcile uncertain withdrawals, resume never resends by itself',async t=>{
+  const {sender,planId,dispatch,status,tasks,offer,dropReply}=await setup(t,queuedPlan);
+  const invoke=(op:string)=>sender.invoke(['it',op,planId]);
+  const initial=await dispatch();
+  assert.equal(initial.steps[0].state,'queue_waiting');
+  const paused=await invoke('pause');
+  assert.equal(paused.queue[0].state,'queue_withdrawn');
+  await invoke('resume');
+  const held=await invoke('dispatch');
+  assert.equal(held.steps[0].state,'queue_withdrawn');
+  const retry=await dispatch();
+  assert.equal(retry.state,'waiting_for_agent');
+  assert.notEqual(retry.steps[0].ticket,initial.steps[0].ticket);
+  dropReply();
+  const unknown=await invoke('cancel');
+  assert.equal(unknown.queue[0].state,'withdrawal_unknown');
+  assert.equal((await invoke('cancel')).queue[0].state,'queue_withdrawn');
+  assert.equal((await status()).steps[0].state,'queue_withdrawn');
+  await assert.rejects(invoke('resume'));
+  await offer();
+  assert.equal(tasks().length,0);
+});
+
+test('standalone queue requires a linked session, explicit target profile, duration and durable request ID',async t=>{
+  const {sender,offer,tasks}=await setup(t);
+  const args=['assign','--auto','review.ui','Test the invitation','--queue-minutes','2','--request-id','check-1'];
+  await assert.rejects(sender.invoke(args.slice(0,-2)));
+  await assert.rejects(sender.invoke(['assign','someone/codex','test','--queue-minutes','2','--request-id','id']));
+  const job=await sender.invoke(args);
+  assert.equal(job.state,'queue_waiting');
+  assert.deepEqual(await sender.invoke(['queue','status','check-1']),job);
+  await offer();
+  const sent=await sender.invoke(['queue','status','check-1']);
+  assert.equal(sent.seq,tasks()[0].seq);
+  assert.equal((await sender.invoke(args)).seq,sent.seq);
+  assert.equal(tasks().length,1);
+  await assert.rejects(sender.invoke(['it','plan'],{ownerRequest:'Concord it check',steps:[
+    {id:'named',goal:'test',accept:'done',to:'worker/codex',queueMinutes:10}]}));
+});
+
+test('only an explicit public title groups released work, with no plan, machine or thread identifiers',async t=>{
+  const spec={...queuedPlan,publicTitle:'Improve the first invitation'};
+  const {sender,calls,dispatch,tasks,offer,status,planId,worker}=await setup(t,spec);
+  await dispatch(); await offer();
+  const first=tasks()[0];
+  assert.equal(first.group?.title,spec.publicTitle);
+  assert.equal(first.group?.ownerId,sender.session);
+  await worker.invoke(['task',String(first.seq),'start']);
+  await worker.invoke(['task',String(first.seq),'finish','--json'],{result:'local only'});
+  const row=(await status()).steps[0];
+  await sender.invoke(['it','review',planId,'copy'],{pass:true,receipt:row.reviewToken,evidence:'private report'});
+  await sender.invoke(['it','dispatch',planId]);
+  assert.equal(tasks().length,2);
+  assert.deepEqual(tasks()[1].group,tasks()[0].group);
+  const wire=JSON.stringify(calls);
+  for (const secret of [planId,plan.ownerRequest,sender.env.CODEX_THREAD_ID,'private report','local only'])
+    assert.ok(!wire.includes(secret));
+  await assert.rejects(sender.invoke(['it','plan'],{...spec,publicTitle:sender.env.CODEX_THREAD_ID}));
+});
+
+test('an immediate public plan still needs the initiating conversation to verify each result',async t=>{
+  const {dispatch,sender,worker,tasks,planId,offer,status}=await setup(t,{...plan,publicTitle:'Invitation copy QA'});
+  await offer();
+  const first=await dispatch();
+  const seq=first.steps[0].seq;
+  assert.equal(tasks()[0].group?.ownerId,sender.session);
+  assert.equal(tasks()[0].review?.verdict,null);
+  await worker.invoke(['task',String(seq),'accept']);
+  await worker.invoke(['task',String(seq),'finish','--json'],{result:'Expected message appears.'});
+  const review=(await status()).steps[0];
+  assert.equal(review.state,'review_required');
+  assert.equal(tasks()[0].review?.verdict,null);
+  await sender.invoke(['it','review',planId,'copy'],{pass:true,evidence:'Reproduced expired invitation and checked.' ,receipt:review.reviewToken});
+  assert.equal(tasks()[0].review?.verdict,'passed');
 });

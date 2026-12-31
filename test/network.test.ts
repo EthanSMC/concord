@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
+import { setImmediate as yieldToIO } from 'node:timers/promises';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { run } from '../scripts/connect.mjs';
@@ -149,6 +150,55 @@ test('the same local agent groups across rooms, not across private threads or co
   assert.equal((await snapshot()).agents.length, 1);
   store.revokeMember(b.id, second.session);
   assert.equal((await snapshot()).agents[0].sessions.length, 1);
+});
+
+test('an owner sees one stable persona across linked rooms, peers see independent room personas',async t=>{
+  const {store,room,command,api,owner,other,file}=await fixture(t);
+  const a=room('First'), b=room('Second'), thread=randomUUID();
+  const first=await command(a,thread), second=await command(b,thread), third=await command(b,randomUUID());
+  for (const target of [a,b]) {
+    const m=store.createMember(target.id,{owner:'reader',agentTool:'human'});
+    store.humans.link(other.id,target.id,m.id);
+  }
+  const read=async(person:string,r:Room,member:string)=>{
+    const auth=person+':'+r.id;
+    const cookie='concord-human='+store.humans.start(person);
+    const page=await api(auth,'board?view=dashboard',undefined,{cookie});
+    assert.equal(page.status,200);
+    const board=await page.json();
+    const card=board.members.find((m:any)=>m.id===member).persona;
+    assert.deepEqual(board.overview.agents.find((m:any)=>m.id===member).persona,card);
+    const overview=await api(auth,'board?view=agents',undefined,{cookie});
+    assert.deepEqual((await overview.json()).agents.find((m:any)=>m.id===member).persona,card);
+    return card;
+  };
+  const mine=await read(owner,a,first.session);
+  assert.deepEqual(await read(owner,b,second.session),mine);
+  const sibling=await read(owner,b,third.session);
+  assert.notEqual(mine.nickname,sibling.nickname);
+  assert.notEqual(mine.portrait,sibling.portrait);
+  const ownerView=store.network.snapshot(owner,true);
+  const combined=ownerView.agents.find(agent=>agent.sessions.length===2)!;
+  for(const s of combined.sessions)assert.deepEqual(s.persona,mine);
+  const firstPublic=await read(other.id,a,first.session);
+  const secondPublic=await read(other.id,b,second.session);
+  assert.notEqual(firstPublic.nickname,secondPublic.nickname);
+  assert.notEqual(firstPublic.portrait,secondPublic.portrait);
+  assert.notEqual(secondPublic.nickname,mine.nickname);
+  const publicView=store.network.snapshot(other.id,true);
+  assert.equal(publicView.agents.length,0);
+  assert.equal(new Set(publicView.peers!.map(s=>s.persona.nickname)).size,3);
+  assert.equal(new Set(publicView.peers!.map(s=>s.persona.portrait)).size,3);
+  assert.ok(!JSON.stringify(publicView).includes(combined.id));
+  assert.deepEqual(store.joinSnapshot(b.id).members.find(m=>m.id===second.session)?.persona,secondPublic);
+  assert.equal((await api(owner+':'+b.id,'board')).status,401);
+  store.revokeMember(a.id,first.session);
+  const again=new ChannelStore(file,undefined,true);
+  try {
+    assert.deepEqual(again.network.snapshot(owner,true).agents.find(agent=>agent.id===combined.id)?.sessions[0].persona,mine);
+    assert.deepEqual(again.joinSnapshot(b.id,owner).members.find(m=>m.id===second.session)?.persona,mine);
+    assert.deepEqual(again.joinSnapshot(b.id,other.id).members.find(m=>m.id===second.session)?.persona,secondPublic);
+  } finally {again.close();}
 });
 
 test('a second machine needs only its private conversation and an expiring single-use owner confirmation', async t => {
@@ -403,7 +453,12 @@ test('bounded recent tasks include older work with new receipts and exclude unre
   store.intake.set(x, { roomId: r.id, memberId: x.id, enabled: true, revision: 0, ownerConfirmed: true });
   await command(r, thread, ['task-mode', session,'full_access',peer.id]);
   const first = assignTask(store, peer, { to: target.handle, task: 'Long-running' });
-  for (let i = 0; i < 125; i++) assignTask(store, peer, { to: target.handle, task: 'Item ' + i });
+  // The test's HTTP server and client share this event loop. On slow disks
+  // a single synchronous burst can outlive the idle socket used by snapshot().
+  for (let i = 0; i < 125; i++) {
+    assignTask(store, peer, { to: target.handle, task: 'Item ' + i });
+    await yieldToIO();
+  }
   assignTask(store, peer, { to: x.handle, task: 'Should never appear' });
   updateTask(store, target, first.seq, { action: 'accept' });
   const data = await snapshot();

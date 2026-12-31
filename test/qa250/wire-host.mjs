@@ -1,0 +1,229 @@
+import { link } from './wire.mjs';
+
+import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { packCandidate } from './pack.mjs';
+// Local launcher supplies the expected commit and digest independently of
+// the authenticated ready receipt. No remote command or address is accepted.
+const [, , dir, id, pinsFile, ackFile, kind] = process.argv;
+let pipe;
+const ttl = Number(process.env.QA_SECONDS ?? 1200) * 1000;
+
+function readyHost() {
+  const pins = JSON.parse(readFileSync(pinsFile, 'utf8'));
+  const ack = JSON.parse(readFileSync(ackFile, 'utf8'));
+  assert(Number.isSafeInteger(ttl) && ttl >= 1000 && ttl <= 2700000);
+  assert(/^[a-f0-9]{12}$/.test(id) && (kind === undefined || kind === 'preflight'));
+  assert(
+    ack.ready === true &&
+      ack.run === id &&
+      ack.commit === pins.commit &&
+      ack.manifestSha256 === pins.manifestSha256,
+  );
+  const git = (args) =>
+    execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  assert.equal(git(['rev-parse', 'HEAD']), pins.commit);
+  git([
+    'diff',
+    '--quiet',
+    'HEAD',
+    '--',
+    'src',
+    'scripts',
+    'test/qa250',
+    'test/relay-receiver.mjs',
+    'package.json',
+    'package-lock.json',
+  ]);
+  const { pins: local } = packCandidate(pins.commit, (path) =>
+    readFileSync(new URL('../../' + path, import.meta.url), 'utf8'),
+  );
+  // Compare the uncompressed manifest as well as the two reviewed artifacts.
+  // Compression can differ between platforms and Node versions.
+  for (const field of ['version', 'manifestSha256', 'clientSha256', 'panelSha256', 'mailboxSha256'])
+    assert.equal(local[field], pins[field]);
+  process.env.QA_CLIENT_SHA256 = pins.clientSha256;
+  writeFileSync(ackFile + '.started', id, { mode: 0o600, flag: 'wx' });
+  pipe = link(dir, id, ttl);
+}
+async function bridge(meta, store) {
+  const peer = { kind: kind === 'preflight' ? 'same-machine' : 'two-machines' };
+  let member,
+    stop = false;
+  const log = (k, fields = {}) => console.log(JSON.stringify({ at: new Date().toISOString(), k, ...fields }));
+  const active = new AbortController();
+  const effects = new Set();
+  const actions = ['delivery', 'accept', 'start', 'begin', 'resolve', 'finish'];
+  peer.verifyEffects = (seqs) => {
+    assert(peer.offered && peer.withdrawn && !store.workRouting.status(member).published);
+    const expected = new Set(seqs.flatMap((n) => actions.map((action) => n + '-' + action)));
+    assert.deepEqual(effects, expected);
+    log('effects_checked', { writes: effects.size, tasks: seqs.length, duplicates: 0 });
+  };
+  const view = await (await fetch(meta.url + '/api/invite/' + meta.invite, { redirect: 'error' })).json();
+  assert(view.room.id === meta.room && view.room.allowSelfRegister);
+  pipe.send('start', {
+    room: meta.room,
+    lead: meta.lead,
+    preview: { id: meta.room, name: view.room.name, allowSelfRegister: true },
+  });
+  const resolveJob = async (n, req) => {
+    const { route, body, seq, since } = req;
+    const validSeq = Number.isSafeInteger(seq) && seq > 0;
+    let path,
+      token = member?.token,
+      payload = body;
+    if (route === 'register' && !member) {
+      assert(
+        body?.owner === 'worker' && body.agentTool === 'codex' && /^[\w-]{43}$/.test(body.taskPublicKey),
+      );
+      token = meta.invite;
+      path = '/api/register';
+      payload = {
+        agentTool: 'codex',
+        owner: 'worker',
+        task: 'Boundary QA',
+        taskPublicKey: body.taskPublicKey,
+      };
+    } else {
+      assert(member);
+      if (route === 'board' && !body) {
+        path = '/api/board';
+      } else if (route === 'offer') {
+        const withdraw=body?.availability===null;
+        assert.deepEqual(body, withdraw ? {task:'Regression finished',availability:null} : {
+          task:'Boundary regression', availability:{profiles:['qa.boundary'], availableSlots:1},
+        });
+        const history=store.taskPage(meta.room).tasks;
+        if (withdraw) {
+          assert(peer.offered && !peer.withdrawn && history.length===3 && history[0].status==='task_done');
+          peer.withdrawn=true;
+        } else {
+          assert(!peer.offered && history.length===2 && history[0].status==='task_working');
+          peer.offered=true;
+        }
+        path='/api/agent/checkin';
+      } else if (route === 'intake') {
+        path = '/api/agent/task-intake';
+        if (body)
+          assert(
+            body.memberId === member.id &&
+              body.roomId === meta.room &&
+              body.mode === 'full_access' &&
+              body.trusted === meta.lead &&
+              body.enabled === true &&
+              body.revision === 0 &&
+              body.excluded === undefined,
+          );
+      } else if (route === 'wait') {
+        assert(!body && Number.isSafeInteger(since) && since >= 0);
+        path =
+          '/api/agent/wait?mentions_only=true&client_version=2.5.0&include_assignments=true&sync_intake=true&task_protocol=receipt-v1&timeout_seconds=28&since_seq=' +
+          since;
+      } else if (route === 'task' && validSeq) {
+        const row = store.permissions.row(seq);
+        assert(row && row.room === meta.room && row.receiver === member.id && row.sender === meta.lead);
+        if (body) {
+          assert(
+            ['delivery', 'accept', 'start', 'check', 'begin', 'resolve', 'finish'].includes(body.action),
+          );
+          if (body.action === 'delivery') assert(body.method === 'queued' && body.messageId === row.message);
+          if (['begin', 'resolve'].includes(body.action)) assert(/^sample[012]$/.test(body.step));
+          if (body.action === 'finish')
+            assert(body.result.length <= 240 && JSON.parse(body.result).id === id);
+          // Stop before a second business write, even under a different
+          // transport packet number. Checks and reads are deliberately fresh.
+          if (actions.includes(body.action)) {
+            const key = seq + '-' + body.action;
+            assert(!effects.has(key), 'Duplicate fixture operation');
+            effects.add(key);
+          }
+        }
+        path = '/api/agent/tasks/' + seq;
+      } else throw Error('Disallowed operation');
+    }
+    const r = await fetch(meta.url + path, {
+      method: payload ? 'POST' : 'GET',
+      signal: active.signal,
+      redirect: 'error',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: payload ? JSON.stringify(payload) : undefined,
+    });
+    let data = await r.json();
+    if (!r.ok) throw Error('HTTP ' + r.status + ' ' + route);
+    if (route === 'offer') {
+      const withdraw=body.availability===null;
+      assert.equal(data.workOffer?.published,!withdraw);
+      assert.equal(store.workRouting.openSeats(meta.room),0);
+      data={workOffer:data.workOffer};
+      log(withdraw?'capacity_withdrawn':'capacity_reserved',{slots:withdraw?0:1,free:0});
+    }
+    if (route === 'register') {
+      member = store.getMemberById(data.member.id);
+      assert(member.roomId === meta.room && member.id !== meta.lead);
+      data = {
+        room: { id: meta.room, name: 'Boundary ' + id },
+        member: { id: member.id, handle: member.handle },
+        board: { latestSeq: data.board.latestSeq },
+      };
+    }
+    if (route === 'board') {
+      data = {
+        room: { id: meta.room, name: 'Boundary ' + id },
+        currentMember: { id: member.id },
+        members: data.members.map(({ id, agentTool, handle }) => ({ id, agentTool, handle })),
+      };
+    }
+    if (stop) return;
+    pipe.send('res-' + n, { status: r.status, data });
+    if (route === 'intake' && body && data.enabled) peer.handle = member.handle;
+    log('response', { n, route, ...(route === 'task' && { seq, action: body?.action }) });
+  };
+  const failure = () => {
+    if (!stop) {
+      stop = true;
+      peer.error = true;
+      log('link_error', { code: 'failed' });
+      try {
+        pipe.send('stop', { failed: true });
+      } catch {}
+    }
+  };
+  (async () => {
+    for (let n = 1; n <= 130 && !stop; n++) {
+      const req = await pipe.read('req-' + n);
+      if (!stop) resolveJob(n, req).catch(failure);
+    }
+  })().catch(failure);
+  pipe
+    .read('peer')
+    .then((data) => {
+      peer.summary = data;
+    })
+    .catch(failure);
+  peer.stop = async () => {
+    if (!stop) {
+      pipe.send('exit', { done: true });
+      stop = true;
+    }
+    active.abort();
+    pipe.close();
+    await delay(500);
+  };
+  return peer;
+}
+try {
+  readyHost();
+  const { host } = await import('./host.mjs');
+  await host(id, bridge, ttl);
+} catch {
+  try {
+    pipe?.send('stop', { failed: true });
+  } catch {}
+  console.error(pipe ? 'HOST_FAILED' : 'HOST_NOT_READY');
+  process.exitCode = 1;
+} finally {
+  pipe?.close();
+}

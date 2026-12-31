@@ -885,10 +885,16 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             sendJson(res, 400, { error: 'Expected a positive task number.' });
             return;
           }
-          sendJson(res, 200, store.taskPage(auth.room.id, before ? Number(before) : undefined));
+          sendJson(res, 200, store.taskPage(auth.room.id, before ? Number(before) : undefined,
+            reqUrl.searchParams.get('view') === 'dashboard'));
           return;
         }
 
+        if (req.method === 'POST' && pathname === '/api/agent/queue') {
+          if (!writer) return sendJson(res,403,{error:'full_agent_required'});
+          const result = store.workQueue.request(writer,await readJsonBody(req,64000));
+          return sendJson(res,200,result);
+        }
         if (req.method === 'POST' && pathname === '/api/agent/dispatch-status') {
           if (!writer) return sendJson(res, 403, {error:'full_agent_required'});
           const input = await readJsonBody(req,1024) as { requestId?: unknown } | null;
@@ -1123,6 +1129,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             mentionsOnly,
             includeAssignments: reqUrl.searchParams.get('include_assignments') === 'true',
             includeReceipts: reqUrl.searchParams.get('task_protocol') === 'receipt-v1',
+            includePlanReceipts: !!writer && reqUrl.searchParams.get('include_plan_receipts') === 'true',
             includeTaskPermissions:reqUrl.searchParams.get('include_task_permissions')==='true',
             syncIntake,
             includeTextAssignments: reqUrl.searchParams.get('include_text_assignments') === 'true',
@@ -1165,10 +1172,10 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           const view = reqUrl.searchParams.get('view');
           const agent = reqUrl.searchParams.get('agent') ?? undefined;
           if (view === 'agents' || agent !== undefined) {
-            sendJson(res, 200, store.agentOverview(auth.room.id, agent));
+            sendJson(res, 200, store.agentOverview(auth.room.id,agent,undefined,auth.human?.id));
             return;
           }
-          const snap = store.joinSnapshot(auth.room.id);
+          const snap = store.joinSnapshot(auth.room.id,auth.human?.id);
 
           sendJson(res, 200, {
             role: auth.role,

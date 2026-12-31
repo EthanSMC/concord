@@ -22,11 +22,6 @@ export function withNativeHosts(html:string):string {
           state.activeInviteTab = tool;
           openInviteModal(); return;
         }`)
-    .replace("const info = [card && '@' + m.handle, card?.bio, status, reception]",()=>`const native = isNativeHost(m.agentTool);
-              const info = [card && '@' + m.handle, card?.bio, status, reception, native ? t('Directed chat only · no formal tasks or automatic wake','仅定向聊天 · 不支持正式任务或自动唤醒') : '']`)
-    .replace("const action = admin",()=>`const nativeManage = native && admin ? '<button type="button" class="btn btn-sm native-member-manage" data-connect-member="' + escapeHtml(m.id) + '">' + t('Manage access','管理授权') + '</button>' : '';
-              const action = admin`)
-    .replace("                action +\n                '</div>'", "                nativeManage + action +\n                '</div>'")
     .replace("t('Remove ' + m.handle + ' and release their claims?', '移除 ' + m.handle + ' 并释放该成员的所有认领？')",()=>`isNativeHost(m.agentTool) ? t('Revoke this chat-only host? Its current grant cannot revive.','撤销此聊天助手的授权？当前授权将不可恢复。') : t('Remove ' + m.handle + ' and release their claims?', '移除 ' + m.handle + ' 并释放该成员的所有认领？')`);
 }
 
@@ -58,6 +53,14 @@ const panel=`<section id="nativeHostPanel" hidden>
           </section>`;
 const logic=String.raw`      // Hosted-only native hosts share the ordinary runtime selector.
       function isNativeHost(tool) { return tool==='dot' || tool==='grok'; }
+      function nativeMemberFields(member,admin) {
+        if (!isNativeHost(member.agentTool)) return {};
+        return {
+          info:t('Directed chat only · no formal tasks or automatic wake','仅定向聊天 · 不支持正式任务或自动唤醒'),
+          manage:admin ? '<button type="button" class="btn btn-sm native-member-manage" data-connect-member="'+
+            escapeHtml(member.id)+'">'+t('Manage access','管理授权')+'</button>' : ''
+        };
+      }
       let nativeReadSerial=0;
       function clearNativeReview() {
         ++nativeReadSerial;

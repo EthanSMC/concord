@@ -119,6 +119,8 @@ test('full access honors verified senders only, no operation allowlist, cancella
   assert.equal(store.permissions.check(mini, a.seq, 'begin', 'upload').execute, false);
   store.permissions.check(mini, a.seq, 'resolve', 'upload', 'done');
   assert.equal(store.permissions.check(mini, a.seq, 'begin', 'upload').state, 'done');
+  assert.throws(() => store.permissions.check(mini, a.seq, 'begin', 'publish'), /resume_task_first/);
+  updateTask(store, mini, a.seq, { action: 'start' });
   assert.equal(store.permissions.check(mini, a.seq, 'begin', 'publish').execute, true);
   store.permissions.check(mini, a.seq, 'resolve', 'publish', 'done');
   updateTask(store, mini, a.seq, { action: 'start' });

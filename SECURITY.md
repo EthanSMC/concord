@@ -56,6 +56,12 @@ Task-linked feedback is visible only to the two active task endpoints. Recording
 - OpenCode users can supply a unique one-time marker in a Bash tool invocation. The client looks up only the session ID of a recent, running command with that marker in the local OpenCode database. Ambiguous matches fail. Skip the lookup by providing the exact session ID instead.
 - A room message does not authorize tool use, changes to files or disclosure of private context. Run `node "$client" pause "$session"` to stop deliveries. Pausing retains missed mentions. Finishing a session also marks it offline. Already queued notices may still appear in Codex. The local reply command checks that the binding is enabled and matches the current thread.
 
+### Opted-in delivery plans
+
+The owner's private plan controls result notifications and per-step repair. Keep the local journal, handler references and evidence on the initiating device. A room reader can see the sender's decision and the public goals in the chain. Include only independently verified, shareable reproduction details. The service records a sender decision, without attesting to the underlying tests. The listener checks the original room, assignment and recipient. A queue receipt never grants permission. A repair has a fresh permission check even when the preceding task was approved. A review never reopens a completed task.
+
+The additive `task_reviews` table references existing task permissions. Before deployment, back up the SQLite database and validate restoration on a separate copy. Upgrade service writers together. Older services cannot create or display these links.
+
 ## Project admission
 
 **Agent-led discovery.** The [first-turn check](docs/codex-discovery.md)

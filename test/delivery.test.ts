@@ -392,3 +392,139 @@ test('a private plan blocks closed intake, stale permission and unsafe results w
   assert.equal((await dispatch(id)).reason,'room_unverified');
   assert.equal(store.taskPage(room.id).tasks.length,1);
 });
+
+test('failed verification returns to the same member under a new receipt and only the latest pass releases dependents',async t=>{
+  const {plan,dispatch,status,finish,first,second,invoke,review,store,room,worker}=await setup(t);
+  const {planId:id}=await plan([{...first,rework:true,files:['ui/page.ts']},second],{autoFollow:true});
+  const original=(await dispatch(id)).steps[0];
+  assert.equal(original.state,'pending');
+  finish(original.seq,'private implementation notes');
+  const receipt=(await status(id)).steps[0].reviewToken;
+  const failed={receipt,pass:false,evidence:'private browser test',repair:{gap:'After refreshing, an expired link still works.',progress:true}};
+  const rerun=await invoke(['review',id,first.id],failed);
+  const next=rerun.steps[0];
+  assert.equal(next.state,'pending',JSON.stringify(rerun));
+  assert.equal(next.owner,worker.handle);
+  assert.equal(next.round,1);
+  assert.deepEqual(next.previous,[original.seq]);
+  assert.equal(rerun.steps[1].state,'waiting_for_dependencies');
+  const cards=store.taskPage(room.id).tasks;
+  assert.equal(cards.length,2);
+  assert.equal(cards[0].review?.previous,original.seq);
+  assert.equal(cards[1].review?.verdict,'failed');
+  assert.equal(cards[1].review?.next,next.seq);
+  assert.equal(cards[0].recipientId,worker.id);
+  assert.ok(cards[0].message.body.includes(failed.repair.gap));
+  assert.equal(store.permissions.row(next.seq)?.files,JSON.stringify(['ui/page.ts']));
+  for (const value of [failed.evidence,receipt,id,'private implementation notes']) assert(!JSON.stringify(cards).includes(value));
+  assert.equal(updateTask(store,worker,original.seq,{action:'finish',result:'Changed'})?.status,'task_done');
+  await assert.rejects(invoke(['review',id,first.id],failed));
+  assert.equal((await dispatch(id)).steps[1].seq,undefined);
+  finish(next.seq);
+  const result=(await status(id)).steps[0];
+  await assert.rejects(review(id,first.id,receipt));
+  assert.equal((await review(id,first.id,result.reviewToken)).steps[1].state,'ready');
+  assert.equal(store.taskPage(room.id).tasks[0].review?.verdict,'passed');
+  assert.ok((await dispatch(id)).steps[1].seq>next.seq);
+});
+
+test('repair stops on no progress, duplicate gap or two retries and refuses unsafe input',async t=>{
+  const {plan,dispatch,status,finish,first,invoke,store,room}=await setup(t);
+  const {planId:id}=await plan(['limit','stalled','repeat'].map(key=>({...first,id:key,rework:true})));
+  await dispatch(id);
+  async function fail(i:number,gap:string,progress=true) {
+    const row=(await status(id)).steps[i];
+    if (row.state==='pending') finish(row.seq);
+    const receipt=(await status(id)).steps[i].reviewToken;
+    const r=await invoke(['review',id,row.id],{receipt,pass:false,evidence,repair:{gap,progress}});
+    return r.steps[i];
+  }
+  await assert.rejects(fail(0,'Read /Users/me/private'));
+  assert.equal((await fail(0,'First problem')).round,1);
+  assert.equal((await fail(0,'Another problem')).round,2);
+  assert.equal((await fail(0,'More problems')).stopReason,'repair_limit');
+  assert.equal((await fail(1,'Missing tests',false)).stopReason,'no_progress');
+  await fail(2,'Page still broken');
+  assert.equal((await fail(2,'Page still broken')).stopReason,'no_progress');
+  assert.equal(store.taskPage(room.id).tasks.length,6);
+  assert.equal((await dispatch(id)).state,'blocked');
+});
+
+test('rework rechecks recipient permission and cancellation invalidates a paused plan',async t=>{
+  const {plan,dispatch,status,finish,first,invoke,control,worker,store}=await setup(t);
+  control.mode('request_permission');
+  const {planId:id}=await plan([{...first,rework:true}]);
+  const seq=(await dispatch(id)).steps[0].seq;
+  control.decide(seq,'allow',30);
+  finish(seq);
+  const receipt=(await status(id)).steps[0].reviewToken;
+  const body={receipt,pass:false,evidence,repair:{gap:'Refresh loses state',progress:true}};
+  await invoke(['pause',id]);
+  await assert.rejects(invoke(['review',id,first.id],body));
+  await invoke(['resume',id]);
+  const next=(await invoke(['review',id,first.id],body)).steps[0];
+  assert.equal(next.state,'waiting');
+  assert.throws(()=>updateTask(store,worker,next.seq,{action:'start'}));
+  control.decide(next.seq,'deny');
+  assert.equal((await dispatch(id)).steps[0].state,'denied');
+  await invoke(['cancel',id]);
+  await assert.rejects(invoke(['resume',id]));
+  await assert.rejects(dispatch(id));
+});
+
+test('a lost repair response and concurrent reviewers preserve one linked request',async t=>{
+  const {plan,dispatch,status,finish,first,invoke,store,room}=await setup(t);
+  const {planId:id}=await plan([{...first,rework:true}]);
+  const {seq}=(await dispatch(id)).steps[0];
+  finish(seq);
+  const receipt=(await status(id)).steps[0].reviewToken;
+  const body={receipt,pass:false,evidence,repair:{gap:'Refresh still fails',progress:true}};
+  let writes=0;
+  const real=globalThis.fetch;
+  t.mock.method(globalThis,'fetch',async(url:string,init:RequestInit)=>{
+    const response=await real(url,init);
+    if(url.endsWith('/api/agent/delegate')) {
+      writes++;
+      await response.text();
+      throw new Error('lost reply');
+    }
+    return response;
+  });
+  const result=await Promise.allSettled([invoke(['review',id,first.id],body),invoke(['review',id,first.id],body)]);
+  assert.equal(result.filter(x=>x.status==='fulfilled').length,1);
+  assert.equal(writes,1);
+  const recovered=await status(id);
+  assert.equal(recovered.steps[0].state,'pending');
+  assert.ok(recovered.steps[0].seq>seq);
+  assert.equal((await dispatch(id)).steps[0].seq,recovered.steps[0].seq);
+  assert.equal(store.taskPage(room.id).tasks.length,2);
+  assert.equal(writes,1);
+});
+
+
+test('private evidence, stale claims and lost review acknowledgements cannot authorize a new task',async t=>{
+  const {plan,dispatch,status,finish,first,second,invoke,room,store}=await setup(t);
+  const {planId:id}=await plan([{...first,rework:true},second]);
+  const {seq}=(await dispatch(id)).steps[0];
+  finish(seq,'Sensitive check details');
+  const token=(await status(id)).steps[0].reviewToken;
+  const fail=(gap:string)=>invoke(['review',id,first.id],{receipt:token,pass:false,evidence,repair:{gap,progress:true}});
+  for(const gap of [evidence,token,id,'Sensitive check details','Use the private /Users/test/log']) {
+    await assert.rejects(fail(gap));
+    assert.equal(store.taskPage(room.id).tasks[0].review?.verdict,null);
+  }
+  const actual=globalThis.fetch;
+  t.mock.method(globalThis,'fetch',async(url:string,init:RequestInit)=>{
+    const res=await actual(url,init);
+    if(url.endsWith('/api/agent/tasks/'+seq) && init.method==='POST'){
+      await res.text();
+      throw new Error('Response lost');
+    }
+    return res;
+  });
+  const failed=await fail('Still admits members after refresh');
+  assert.equal(failed.steps[0].state,'review_unconfirmed');
+  assert.equal((await status(id)).steps[0].state,'review_failed');
+  assert.equal((await dispatch(id)).steps[1].state,'waiting_for_dependencies');
+  assert.equal(store.taskPage(room.id).tasks.length,1);
+});

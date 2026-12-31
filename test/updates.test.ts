@@ -18,6 +18,37 @@ const panelHtml = readFileSync(new URL('../src/ui/index.html', import.meta.url),
 const oldVersion = '0.9.9';
 const latest = currentRelease.id;
 const read = (path: string) => JSON.parse(readFileSync(path, 'utf8'));
+// A paused listener unlinks its own PID file. It can disappear between a
+// separate existence check and the read, even after a successful update.
+function clearStaleTestPid(path: string) {
+  let record;
+  try { record = read(path); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  const { pid } = record;
+  if (Number.isSafeInteger(pid) && pid > 1 && pid !== process.pid) {
+    try { process.kill(pid, 0); return; }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+    }
+  }
+  rmSync(path, { force: true });
+}
+
+test('update cleanup accepts an already removed PID file but surfaces invalid JSON', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'concord-test-pid-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'worker.pid');
+  writeFileSync(file, JSON.stringify({ pid: -1 }));
+  clearStaleTestPid(file);
+  assert.equal(existsSync(file), false);
+  clearStaleTestPid(file);
+  writeFileSync(file, '{');
+  assert.throws(() => clearStaleTestPid(file), SyntaxError);
+});
+
 async function until(check: () => boolean, what: string) {
   for (let i = 0; i < 350; i++) {
     if (check()) return;
@@ -105,12 +136,7 @@ async function fixture(t: TestContext, opts: { native?: boolean; auto?: boolean 
   t.after(async () => {
     try {
       await run('pause');
-      if (existsSync(prefix + '.pid')) {
-        const { pid } = read(prefix + '.pid');
-        if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid) rmSync(prefix + '.pid');
-        else try { process.kill(pid, 0); }
-        catch (e) { if ((e as NodeJS.ErrnoException).code === 'ESRCH') rmSync(prefix + '.pid', { force: true }); }
-      }
+      clearStaleTestPid(prefix + '.pid');
       await until(() => !existsSync(prefix + '.pid'), 'listener stopped');
     } finally {
       gateway.close();

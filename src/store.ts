@@ -11,8 +11,13 @@ import { feedbackRole } from './assignments.js';
 import { Delegations } from './signing/registry.js';
 import { TaskIntake } from './task-intake.js';
 import { TaskPermissions } from './task-permissions.js';
+import { TaskReviews } from './task-reviews.js';
 import { CapabilityDirectory } from './capabilities.js';
 import { WorkRouting } from './work-routing.js';
+import { WorkQueue } from './work-queue.js';
+import { installAgentPersonas, roomPersonas } from './agent-personas.js';
+import { dashboardMessage, dashboardTitle, installTaskTitles } from './task-display.js';
+import { TaskGroups } from './task-groups.js';
 import { RoomFollow } from './follow.js';
 import { NativeHosts } from './native-host.js';
 import { ProjectAdmission } from './admission.js';
@@ -107,6 +112,9 @@ export class ChannelStore {
   private db: DatabaseSync;
   readonly capabilities = new CapabilityDirectory(this);
   readonly workRouting: WorkRouting;
+  readonly workQueue: WorkQueue;
+  readonly taskGroups: TaskGroups;
+  readonly reviews: TaskReviews;
   readonly follow: RoomFollow;
   readonly admission: ProjectAdmission;
   readonly nativeHosts: NativeHosts;
@@ -168,8 +176,13 @@ export class ChannelStore {
     this.delegations = new Delegations(this.db, this);
     this.intake = new TaskIntake(this.db, this);
     this.permissions = new TaskPermissions(this.db, this);
+    this.reviews = new TaskReviews(this.db, this);
     this.workRouting = new WorkRouting(this.db, this);
+    this.workQueue = new WorkQueue(this.db, this);
+    this.taskGroups = new TaskGroups(this.db);
     this.network = new AgentNetwork(this.db, this, this.queued);
+    installAgentPersonas(this.db);
+    installTaskTitles(this.db);
     this.follow = new RoomFollow(this.db, this);
     this.sessionDevices = new SessionDevices(this.db, this);
     this.sessionProjects = new SessionProjects(this.db, this);
@@ -697,6 +710,14 @@ export class ChannelStore {
       {authorizedTask:seq,recipient:m.id},events);
   }
 
+  reviewChanged(m:Member,seq:number,events:ChannelEvent[]) {
+    this.recordEvent(m.roomId,'room_updated',m.handle,null,'Task review updated',{reviewedTask:seq},events);
+  }
+
+  queueChanged(room:string, events:ChannelEvent[]) {
+    this.recordEvent(room,'room_updated','system',null,'Task queue updated',{queueChanged:true},events);
+  }
+
   revokeMember(roomId: string, memberId: string, pending?: ChannelEvent[]): boolean {
     const member = this.getMemberById(memberId);
     if (!member || member.roomId !== roomId || member.revokedAt) {
@@ -769,6 +790,7 @@ export class ChannelStore {
       { branch, task, status, ...(status === 'offline' && input.finished && { finished: true }) }
     );
 
+    if (offer && !input.finished) this.workQueue.wake(member.roomId);
     const updated = this.getMemberById(member.id)!;
     const { token: _token, ...pub } = updated;
     return pub;
@@ -1309,9 +1331,10 @@ export class ChannelStore {
       relatedScopes?: string[];
       assignment?: { recipient: string; repoUrl: string | null; byAdmin?: true; protocol?: 'receipt-v1' | 'signing-v1'; deliveryKey?: string };
     },
-    pending?: ChannelEvent[]
+    pending?: ChannelEvent[],
+    touchSender = true
   ): Message & { notifiedAgents: number } {
-    if (input.fromMemberId) {
+    if (input.fromMemberId && touchSender) {
       this.touchMember(input.fromMemberId);
     }
     const id = randomId('msg', 6);
@@ -1402,7 +1425,7 @@ export class ChannelStore {
   // Page the assignments themselves. A result may be thousands of chat
   // messages newer than its parent. Only typed progress from its assignee
   // belongs to the card. Never expose the private execution record here.
-  taskPage(roomId: string, before = Number.MAX_SAFE_INTEGER) {
+  taskPage(roomId: string, before = Number.MAX_SAFE_INTEGER, dashboard = false) {
     // Event numbers are the task IDs used to match goals and receipts.
     // The message sequence is a separate cursor for the chat history.
     const rows = this.db.prepare(
@@ -1415,17 +1438,28 @@ export class ChannelStore {
       "SELECT * FROM messages WHERE room_id = ? AND reply_to = ? AND from_member_id = ? " +
       "AND kind IN ('task_accepted', 'task_declined', 'task_working', 'task_blocked', 'task_done') ORDER BY seq"
     );
+    const ticket = this.db.prepare('SELECT ticket,created FROM work_queue WHERE room=? AND seq=?');
     const tasks = rows.map(row => {
       const { message, assignment } = JSON.parse(String(row.payload_json)) as {
         message: Message; assignment: { recipient: string };
       };
       const updates = progress.all(roomId, message.id, assignment.recipient).map(r => this.mapMessage(r));
       const rule=this.permissions.row(Number(row.seq));
-      return { seq: Number(row.seq), recipientId: assignment.recipient, message, updates, status: updates.at(-1)?.kind ?? 'pending',
+      const review=this.reviews.get(Number(row.seq));
+      const queuedEntry = ticket.get(roomId,Number(row.seq));
+      const group = this.taskGroups.forTask(roomId,Number(row.seq));
+      return { seq: Number(row.seq), recipientId: assignment.recipient,
+        message:dashboard ? dashboardMessage(message) : message,
+        updates:dashboard ? updates.map(dashboardMessage) : updates, status: updates.at(-1)?.kind ?? 'pending',
+        ...(dashboard && {shortTitle:dashboardTitle(this.db,roomId,Number(row.seq),message.body)}),
+        ...(group && {group}), ...(rule?.parent && {parentSeq:rule.parent}),
+        ...(queuedEntry && {ticket:queuedEntry.ticket,enqueuedAt:queuedEntry.created}),
+        ...(review && {review}),
         ...(rule && {permission:this.permissions.state(rule),unresolved:this.permissions.unresolved(rule.seq)}),
         queued: !updates.length && this.queued.has(message.id) };
     });
-    return { tasks, before: more ? tasks.at(-1)!.seq : null };
+    return { tasks, before: more ? tasks.at(-1)!.seq : null,
+      ...(before === Number.MAX_SAFE_INTEGER && {waiting:this.workQueue.waiting(roomId,dashboard)}) };
   }
 
   // Read by immutable message sequence. Other rooms and concurrent new posts
@@ -1628,6 +1662,7 @@ export class ChannelStore {
       includeAssignments?: boolean;
       includeTextAssignments?: boolean;
       includeReceipts?: boolean;
+      includePlanReceipts?: boolean;
       includeTaskPermissions?: boolean;
       syncIntake?: boolean;
       includeOwnResponses?: boolean;
@@ -1636,18 +1671,38 @@ export class ChannelStore {
       signal?: AbortSignal;
     }
   ): Promise<{ events: ChannelEvent[]; latestSeq: number; timedOut: boolean;
+    planReceipts?: { taskSeq: number; eventSeq: number; status: string }[];
     listenerNotice?: { version: string; seq: number; body: string } }> {
     this.touchMember(member.id);
-    if (options.mentionsOnly && options.includeAssignments && options.includeReceipts) this.workRouting.heartbeat(member);
     const sinceSeq = options.sinceSeq ?? this.getLatestEventSeq(member.roomId);
+    if (options.mentionsOnly && options.includeAssignments && options.includeReceipts) this.workRouting.heartbeat(member);
     const timeoutMs = Math.min(Math.max((options.timeoutSeconds ?? 25) * 1000, 500), 55_000);
     const onlyForMe = Boolean(options.onlyForMe);
     const mentionsOnly = Boolean(options.mentionsOnly);
     let notice = this.listenerNotice(member);
+    // A reply is never a command. Match immutable identities on both ends of
+    // the original assignment, then report just the change to its sender.
+    const receiptQuery = mentionsOnly && options.includePlanReceipts && member.agentTool !== 'human'
+      ? this.db.prepare(`SELECT p.seq FROM task_permissions p JOIN events e ON e.seq=p.seq
+          JOIN members m ON m.id=p.sender AND m.room_id=p.room AND m.revoked_at IS NULL
+          WHERE p.room=? AND p.sender=? AND p.receiver=? AND p.message=? AND e.room_id=p.room
+            AND json_extract(e.payload_json,'$.assignment.protocol')='receipt-v1'
+            AND json_extract(e.payload_json,'$.assignment.recipient')=p.receiver`) : null;
+    const changes = new Map<number, { taskSeq: number; eventSeq: number; status: string }>();
+    const planChange = (ev: ChannelEvent) => {
+      if (!receiptQuery || ev.type !== 'message' || ev.roomId !== member.roomId) return false;
+      const msg = ev.payload.message as Message;
+      if (!msg?.replyTo || !msg.fromMemberId || !['task_done','task_declined','task_blocked'].includes(msg.kind)) return false;
+      const task = receiptQuery.get(member.roomId, member.id, msg.fromMemberId, msg.replyTo);
+      if (!task) return false;
+      changes.set(ev.seq, { taskSeq: Number(task.seq), eventSeq: ev.seq, status: msg.kind });
+      return true;
+    };
     // Handle notices outside the message array on a mentions-only wait. Older
     // listeners can advance their cursors without replying to a system update.
     const batch = (events: ChannelEvent[], latestSeq: number, pending = notice) => ({
-      events: mentionsOnly && pending ? events.filter(e => e.seq !== pending.seq) : events,
+      events: events.filter(e => !(mentionsOnly && e.seq === pending?.seq) && !changes.has(e.seq)),
+      ...(receiptQuery && { planReceipts: [...changes.values()] }),
       latestSeq, timedOut: false,
       ...(pending && events.some(e => e.seq === pending.seq) && { listenerNotice: pending }),
     });
@@ -1659,6 +1714,7 @@ export class ChannelStore {
       if (ev.seq <= sinceSeq) return false;
       if (notice?.seq === ev.seq) return true;
       if (mentionsOnly) {
+        if (planChange(ev)) return true;
         if (options.syncIntake && ev.type === 'room_updated' && ev.payload.memberId === member.id &&
             typeof ev.payload.acceptsTasks === 'boolean') return true;
         if (options.includeTaskPermissions && ev.type==='room_updated' && ev.payload.recipient===member.id &&
@@ -1739,7 +1795,7 @@ export class ChannelStore {
           return;
         }
         if (matches(ev)) {
-          if (ev.type === 'message' && member.agentTool !== 'human' &&
+          if (!changes.has(ev.seq) && ev.type === 'message' && member.agentTool !== 'human' &&
               (ev.payload.message as Message).fromMemberId !== member.id) {
             const reached = this.notified.get(ev) ?? new Set<string>();
             reached.add(member.id);
@@ -1774,8 +1830,8 @@ export class ChannelStore {
 
   // One synchronous snapshot pairs the history delivered at join with the
   // event cursor from which listeners start. Older mentions are context only.
-  joinSnapshot(roomId: string) {
-    return this.getBoardSnapshot(roomId, { messageLimit: 60, decisionLimit: 30, eventLimit: 40 })!;
+  joinSnapshot(roomId: string, viewer?:string) {
+    return this.getBoardSnapshot(roomId,{messageLimit:60,decisionLimit:30,eventLimit:40},viewer)!;
   }
 
   submitProposal(member: Member, input: unknown, publish?: IssuePublisher) {
@@ -1803,9 +1859,19 @@ export class ChannelStore {
     return this.proposals.report(member,seq,role,input,publish,()=>feedbackRole(this,member,seq)===role);
   }
 
-  agentOverview(roomId: string, agent?: string, snapshot?: BoardSnapshot) {
+  private displayMembers(roomId: string, viewer?: string) {
+    const members = this.listPublicMembers(roomId);
+    const cards = roomPersonas(this.db, roomId, viewer);
+    for (const member of members) {
+      const card = cards.get(member.id);
+      if (card) member.persona = card;
+    }
+    return members;
+  }
+
+  agentOverview(roomId: string, agent?: string, snapshot?: BoardSnapshot, viewer?:string) {
     if (snapshot && snapshot.room.id !== roomId) throw new InputError('Room mismatch.');
-    return agentWork(this.db, roomId, snapshot?.members ?? this.listPublicMembers(roomId),
+    return agentWork(this.db, roomId, snapshot?.members ?? this.displayMembers(roomId,viewer),
       snapshot?.activeClaims ?? this.listActiveClaims(roomId), this.queued, agent);
   }
 
@@ -1820,7 +1886,8 @@ export class ChannelStore {
 
   getBoardSnapshot(
     roomId: string,
-    options?: { messageLimit?: number; beforeMessageSeq?: number; decisionLimit?: number; eventLimit?: number }
+    options?: { messageLimit?: number; beforeMessageSeq?: number; decisionLimit?: number; eventLimit?: number },
+    viewer?: string
   ): BoardSnapshot | null {
     const room = this.getRoom(roomId);
     if (!room) return null;
@@ -1835,7 +1902,7 @@ export class ChannelStore {
         createdAt: room.createdAt,
       },
       latestSeq: this.getLatestEventSeq(roomId),
-      members: this.listPublicMembers(roomId),
+      members: this.displayMembers(roomId,viewer),
       profiles: this.humans.publicProfiles(roomId),
       activeClaims: this.listActiveClaims(roomId),
       decisions: this.listDecisions(roomId, options?.decisionLimit ?? 15),

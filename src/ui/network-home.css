@@ -630,6 +630,11 @@
 :is(#concord-net-home,#roomWorkspace,#humanRoomPanel) .cn-mark.rose {color:var(--pink);background:var(--blush);}
 :is(#concord-net-home,#roomWorkspace,#humanRoomPanel) .cn-mark.teal {color:light-dark(#007b84,#70dde2);background:light-dark(#def4f7,#23393b);}
 :is(#concord-net-home,#roomWorkspace,#humanRoomPanel) .cn-mark svg { width:64%!important; height:64%!important; stroke-width:2.1!important; }
+:is(#concord-net-home,#roomWorkspace,#humanRoomPanel) .cn-mark.cn-portrait { background:none; }
+:is(#concord-net-home,#roomWorkspace,#humanRoomPanel) .cn-portrait .fc-face,
+:is(#concord-net-home,#roomWorkspace,#humanRoomPanel) .cn-portrait .fc-face svg {
+  width:100%!important; height:100%!important; color:var(--face); overflow:visible;
+}
 :is(#concord-net-home,#roomWorkspace,#humanRoomPanel) .cn-mark.xl { width:46px;height:46px; border-radius:15px; }
 :is(#concord-net-home,#roomWorkspace,#humanRoomPanel) .cn-mark i {position:absolute; bottom:-1px;right:-2px;width:11px;height:11px;border:2px solid var(--paper);border-radius:50%;background:var(--edge);}
 :is(#concord-net-home,#roomWorkspace,#humanRoomPanel) .cn-mark i.on { background:light-dark(#119773,#57d5a9); }
@@ -829,8 +834,10 @@
   #concord-net-home .cn-columns .cn-station .cn-s-person b {font-size:11.5px;}
 }
 @container (max-width:324px) {
-  #concord-net-home .cn-columns .cn-station .cn-mark {display:none;}
-  #concord-net-home .cn-columns .cn-station .cn-mine {font-size:9px;}
+  #concord-net-home .cn-columns .cn-station .cn-s-person {display:grid;grid-template-columns:24px minmax(0,1fr);gap:3px 6px;}
+  #concord-net-home .cn-columns .cn-station .cn-mark {width:24px;height:24px;}
+  #concord-net-home .cn-columns .cn-station .cn-s-person > span:nth-child(2) {grid-row:2;grid-column:1/-1;}
+  #concord-net-home .cn-columns .cn-station .cn-mine {font-size:9px;justify-self:end;}
   #concord-net-home .cn-j-name b {overflow-wrap:anywhere;white-space:normal;}
 }
 
