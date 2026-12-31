@@ -47,7 +47,9 @@ To follow an existing Task, include its numeric `existing` ID, original recipien
 
 ### Queue ready work and show related tasks
 
-This development build adds two optional fields. The Agent in the original conversation owns the plan. Ask it privately, for example, “Concord it, check Windows reconnect. Let the device test wait up to 30 minutes if nobody is free. Show it under Windows reconnect. Verify the result before asking for the follow-up. Do not release.”
+The Agent in the original conversation owns the plan. Ask it privately, for example, “Concord it, check Windows reconnect. Let the device test wait up to 30 minutes if nobody is free. Show it under Windows reconnect. Verify the result before asking for the follow-up. Do not release.”
+
+An executor's formal block pauses that task and frees an automatic work slot once its steps are reconciled. Waiting for permission or an unknown outcome keeps the slot reserved. A chat message or elapsed time never releases it. To continue, verify authority and accept or start the original task again. If the service returns `task_capacity_busy`, leave it paused. Without an active capacity offer, resume only when no other task holds a slot. A block does not complete a task, repeat an operation or unlock dependent work.
 
 ```json
 {

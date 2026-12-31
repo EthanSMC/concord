@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
-import { AdmissionError } from './admission-proof.js';
+import { AdmissionError, requireAccess } from './admission-proof.js';
 import { capabilityQuery } from './capabilities.js';
 import { InputError } from './hosted.js';
 import type { ChannelStore } from './store.js';
@@ -25,6 +25,19 @@ type Offer = z.infer<typeof availability>;
 type Lease = { memberId: string; roomId: string; revision: number; until: number; after: number; offer: Offer };
 type Goal = { task: string; files: string[]; repo: string | null; parent: number | null };
 const leaseMs = 90_000;
+// Use the same indexed, recipient-authored progress as assignmentProgress.
+// A missing receipt, an ordinary chat message or an old block followed by
+// a new start cannot release a seat. No backfill or edits to old grants.
+const paused = `COALESCE((
+  SELECT m.kind FROM messages m
+  WHERE m.room_id=t.room AND m.reply_to=t.message AND m.from_member_id=t.receiver
+    AND m.kind IN ('task_accepted','task_declined','task_working','task_blocked','task_done')
+  ORDER BY m.seq DESC LIMIT 1
+)='task_blocked',0)`;
+const occupied = `t.state IN ('allowed','waiting') AND (t.expires IS NULL OR t.expires>?)
+  AND (t.state='waiting' OR NOT ${paused} OR EXISTS (
+    SELECT 1 FROM task_steps s WHERE s.seq=t.seq AND s.state IN ('issued','unknown')
+  ))`;
 export const routeDigest = (criteria: Requirements) =>
   createHash('sha256').update(JSON.stringify(criteria)).digest('hex');
 
@@ -105,13 +118,30 @@ export class WorkRouting {
     }
   }
 
+  paused(seq: number) {
+    return !!this.db.prepare(`SELECT 1 FROM task_permissions t WHERE t.seq=? AND ${paused}`).get(seq);
+  }
+
+  // A resume and its receipt are serialized with any other dispatch by
+  // intake.atomic. A missing or withdrawn offer allows only a solo resume.
+  requireResumeSeat(room: string, receiver: string, seq: number) {
+    const now = Date.now();
+    const lease = this.leases.get(receiver);
+    const capacity = lease && lease.roomId === room &&
+      this.current(lease, this.store.testOfferCutoffs(room, lease.after), now)
+      ? lease.offer.availableSlots : 1;
+    const held = this.db.prepare(`SELECT COUNT(*) n FROM task_permissions t
+      WHERE t.room=? AND t.receiver=? AND t.seq<>? AND ${occupied}`).get(room, receiver, seq, now)!;
+    requireAccess(Number(held.n) < capacity, 'task_capacity_busy', 409);
+  }
+
   // A cheap upper bound for a whole queue pass. A full room should not
   // compare every waiting request with every occupied lease. Actual routing
   // still checks the complete policy, load and live offer for every job.
   openSeats(room:string) {
     const now = Date.now();
-    const held = new Map(this.db.prepare(`SELECT receiver, COUNT(*) AS n FROM task_permissions
-      WHERE room=? AND state IN ('allowed','waiting') AND (expires IS NULL OR expires>?) GROUP BY receiver`)
+    const held = new Map(this.db.prepare(`SELECT t.receiver, COUNT(*) AS n FROM task_permissions t
+      WHERE t.room=? AND ${occupied} GROUP BY t.receiver`)
       .all(room,now).map(r=>[String(r.receiver),Number(r.n)]));
     let seats=0;
     for (const lease of this.leases.values()) {
@@ -135,9 +165,9 @@ export class WorkRouting {
     }
     if (!active.length) return [];
     const cutoffs = this.store.testOfferCutoffs(sender.roomId, since);
-    const load = this.db.prepare(`SELECT COALESCE(MAX(seq),0) last,
-      COUNT(*) FILTER (WHERE state IN ('allowed','waiting') AND (expires IS NULL OR expires>?)) held
-      FROM task_permissions WHERE room=? AND receiver=?`);
+    const load = this.db.prepare(`SELECT COALESCE(MAX(t.seq),0) last,
+      COUNT(*) FILTER (WHERE ${occupied}) held
+      FROM task_permissions t WHERE t.room=? AND t.receiver=?`);
     const matches = [];
     for (const lease of active) {
       const { memberId: id, offer } = lease;

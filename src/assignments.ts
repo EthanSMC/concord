@@ -338,6 +338,7 @@ function report(store: ChannelStore, member: Member, seq: number, input: Receipt
   let body: string;
   if (action === 'accept' || action === 'start') {
     if (status === 'task_working' || (action === 'accept' && status === 'task_accepted')) return receipt();
+    if (row && status === 'task_blocked') store.workRouting.requireResumeSeat(row.room, row.receiver, seq);
     kind = action === 'accept' ? 'task_accepted' : 'task_working';
     body = input.result === undefined ? summary ?? taskProgressLabels[kind] : publicText(input.result);
   } else if (action === 'finish') {

@@ -99,6 +99,16 @@ function makeApi(base, signal) {
         const retry = Number(res.headers.get('Retry-After'));
         return { state: 'rate_limited', retryAfterSeconds: Number.isSafeInteger(retry) && retry > 0 ? retry : 60 };
       }
+      if (res.status === 409 && /^\/api\/agent\/tasks\/\d+$/.test(path)) {
+        const reason = await res.json().catch(() => ({}));
+        const conflict = {
+          task_capacity_busy: 'All work slots are occupied. Keep the original task paused.',
+          resume_task_first: 'Accept or start the original paused task before continuing.',
+        };
+        if (typeof reason?.error === 'string' && Object.hasOwn(conflict, reason.error)) {
+          throw Object.assign(new Error('Concord HTTP 409. '+reason.error+'. '+conflict[reason.error]),{status:409});
+        }
+      }
       if (res.status === 409 && path === '/api/agent/delegate') {
         const reason = await res.json().catch(() => ({}));
         if (reason.error === 'not_accepting_tasks') return { sent: false, state: 'not_accepting_tasks', issueGuidance,
@@ -1025,6 +1035,7 @@ function taskGuide(file) {
     'Only allowed tasks may start. Full Access for a verified sender covers all operations within existing host permissions, without another Concord permission request. Other security boundaries still apply.',
     'Use '+run+' task-check REF before work. Before EVERY effect, use '+run+' task-begin REF STEP with a stable nonsecret step ID. Only execute:true permits one attempt. Record the actual outcome via '+run+' task-resolve REF STEP done|not_applied|unknown.',
     'If a step is unknown, verify externally before resolving it. Never repeat automatically. Stop on revocation or when these checks cannot be enforced. Resume stopped work only after explicit approval for that task.',
+    'A block can free your work slot. To continue an authorized paused task, accept or start the same reference and check again. On task_capacity_busy leave it paused. Do not create another task or repeat an earlier step.',
     'Report only verified progress in the sender’s language. Plain stdin for decline, block or finish is a PUBLIC sentence.',
     'For separate detail append --json to a receipt and send {"result":"sanitized detail","summary":"one public sentence"} on stdin. ' +
       'Only include summary when safe for everyone in the room (up to 160 characters). Omit it to show status alone. ' +

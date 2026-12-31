@@ -158,6 +158,7 @@ export class TaskPermissions {
     const room = sender.roomId;
     const policy = this.store.intake.policy(room, receiver);
     const chain = this.chain(room, sender.id, parent);
+    if (parent !== null) requireAccess(!this.store.workRouting.paused(parent), 'resume_task_first', 409);
     requireAccess(!chain.includes(receiver), 'invalid_origin');
     if (policy.mode === 'full_access')
       requireAccess(
@@ -334,6 +335,9 @@ export class TaskPermissions {
         )
         .run(p.mode, expires, grant ? r.seq : null, r.seq);
       this.store.permissionChanged(member, r.seq, events);
+      // A waiting grant reserves its seat even after a block. Approval
+      // permits an explicit resume but must not silently start the work.
+      if (state === 'waiting' && this.store.workRouting.paused(r.seq)) this.store.workQueue.drain(r.room, events);
       return { seq: r.seq, state: 'allowed', expiresAt: expires };
     });
   }
@@ -355,7 +359,7 @@ export class TaskPermissions {
     });
   }
   check(m: Member, seq: number, action: 'check' | 'begin' | 'resolve', step?: unknown, outcome?: unknown) {
-    return this.store.intake.atomic(() => {
+    return this.store.intake.atomic(events => {
       const r = this.row(seq);
       requireAccess(
         r && r.room === m.roomId && r.receiver === m.id && this.store.getMemberByToken(m.token)?.id === r.receiver,
@@ -366,12 +370,16 @@ export class TaskPermissions {
         this.state(r) === 'allowed' && this.live(r.room, r.receiver)?.status !== 'offline',
         'task_not_authorized'
       );
-      if (action === 'check') return { seq, permission: this.details(r), allowed: true };
+      if (action === 'check') {
+        const paused = this.store.workRouting.paused(seq);
+        return { seq, permission: this.details(r), allowed: !paused, ...(paused && { resumeRequired: true }) };
+      }
       const key = stepName.safeParse(step);
       requireAccess(key.success && r.started, 'start_task_first', 409);
       const prior = this.db.prepare('SELECT state FROM task_steps WHERE seq=? AND step=?').get(seq, key.data);
       if (action === 'begin') {
         if (prior) return { seq, execute: false, state: prior.state === 'issued' ? 'unknown' : prior.state };
+        requireAccess(!this.store.workRouting.paused(seq), 'resume_task_first', 409);
         requireAccess(!this.unresolved(seq), 'reconcile_required', 409);
         this.db.prepare("INSERT INTO task_steps VALUES(?,?,'issued')").run(seq, key.data);
         return { seq, execute: true, state: 'issued' };
@@ -383,6 +391,9 @@ export class TaskPermissions {
       );
       requireAccess(['issued', 'unknown', outcome].includes(String(prior.state)), 'step_already_final', 409);
       this.db.prepare('UPDATE task_steps SET state=? WHERE seq=? AND step=?').run(outcome, seq, key.data);
+      if (prior.state !== outcome && outcome !== 'unknown' && this.store.workRouting.paused(seq) && !this.unresolved(seq)) {
+        this.store.workQueue.drain(r.room, events);
+      }
       return { seq, state: outcome, execute: false };
     });
   }

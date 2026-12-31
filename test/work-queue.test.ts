@@ -53,19 +53,124 @@ test('offline sender, oldest eligible job, immediate refill, no duplicate on rep
   assert.deepEqual(status('private-request-1','withdraw'),first);
   const seq=first.seq!;
   updateTask(store,one,seq,{action:'start'});
+  assert.equal(store.permissions.check(one,seq,'begin','write').execute,true);
   updateTask(store,one,seq,{action:'block',summary:'Waiting for input'});
   assert.equal(page().tasks.length,1);
   assert.throws(()=>updateTask(store,one,seq,{action:'finish',result:'premature'}));
-  updateTask(store,one,seq,{action:'start'});
-  updateTask(store,one,seq,{action:'finish',result:'private result not for board'});
+  store.permissions.check(one,seq,'resolve','write','unknown');
+  assert.equal(status('second').state,'queue_waiting');
+  assert.equal(store.permissions.check(one,seq,'begin','write').execute,false);
+  assert.throws(()=>store.permissions.check(one,seq,'begin','more'),/resume_task_first/);
+  store.permissions.check(one,seq,'resolve','write','done');
   const assigned=status('second');
   assert.equal(assigned.state,'assigned'); assert.notEqual(assigned.seq,seq);
+  assert.throws(()=>updateTask(store,one,seq,{action:'start'}),/task_capacity_busy/);
+  assert.throws(()=>updateTask(store,one,seq,{action:'accept'}),/task_capacity_busy/);
+  assert.equal(taskReceipt(store,sender,seq)?.status,'task_blocked');
+  updateTask(store,one,assigned.seq!,{action:'decline',result:'No longer needed'});
+  updateTask(store,one,seq,{action:'start'});
+  assert.equal(store.permissions.check(one,seq,'begin','write').execute,false);
+  updateTask(store,one,seq,{action:'finish',result:'private result not for board'});
   assert.equal(page().tasks.length,2);
   assert.equal(page().waiting?.length,1);
   assert.equal(taskReceipt(store,sender,seq)?.review?.verdict,null);
   assert.equal(add('private-request-1').seq,seq);
   assert.doesNotMatch(JSON.stringify([page(),store.listEventsSince(room.id,0,128),store.joinSnapshot(room.id)]),
     /qa\.private|private-request-1|private\.spec|private result not for board/);
+});
+
+test('historical recipient blocks let one live offer take one new job, including after restart',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'parked-'));
+  const path=join(dir,'work.db');
+  let store=new ChannelStore(path,undefined,true);
+  t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true})});
+  const room=store.createRoom('Queue');
+  const sender=store.createMember(room.id,{owner:'sender',agentTool:'codex'});
+  const one=store.createMember(room.id,{owner:'worker',agentTool:'codex'});
+  controller(store,one).except();
+  const old=Array.from({length:12},(_,i)=>{
+    const sent=submitTask(store,sender,{to:one.handle,task:'Original '+i,requestId:'old-'+i});
+    assert('seq' in sent);
+    const {seq}=sent;
+    updateTask(store,one,seq,{action:'start'});
+    updateTask(store,one,seq,{action:'block',result:'Only the participants see this'});
+    return seq;
+  });
+  store.close(); store=new ChannelStore(path,undefined,true);
+  const held=()=>store.workRouting.openSeats(room.id);
+  assert.equal(held(),0);
+  store.checkin(one,{task:'Ready',availability:capacity});
+  assert.equal(held(),1);
+  assert.equal(store.workRouting.find(sender,{profile:'qa.private'}).matches.length,1);
+  const issued=store.workQueue.request(sender,job('new'));
+  assert.equal(issued.state,'assigned');
+  assert.equal(held(),0);
+  assert.equal(store.workRouting.find(sender,{profile:'qa.private'}).matches.length,0);
+  for(const seq of old) {
+    const prior=taskReceipt(store,sender,seq)!;
+    assert.equal(prior.status,'task_blocked');
+    assert.equal(prior.permission,'allowed');
+    assert.equal(prior.result,'Only the participants see this');
+    assert.throws(()=>updateTask(store,one,seq,{action:'start'}),/task_capacity_busy/);
+  }
+  assert.equal(store.taskPage(room.id).tasks.length,13);
+  assert.equal(store.workQueue.request(sender,job('new')).seq,issued.seq);
+  store.checkin(one,{task:'Pair',availability:{...capacity,availableSlots:2}});
+  updateTask(store,one,old[0],{action:'accept'});
+  assert.equal(held(),0);
+  assert.throws(()=>updateTask(store,one,old[1],{action:'start'}),/task_capacity_busy/);
+  updateTask(store,one,old[0],{action:'start'});
+  updateTask(store,one,old[0],{action:'block',summary:'Device offline'});
+  assert.equal(held(),1);
+  store.checkin(one,{task:'Waiting',availability:null});
+  assert.throws(()=>updateTask(store,one,old[0],{action:'start'}),/task_capacity_busy/);
+  updateTask(store,one,issued.seq!,{action:'decline',result:'Returned'});
+  updateTask(store,one,old[0],{action:'start'});
+  assert.throws(()=>updateTask(store,one,old[1],{action:'start'}),/task_capacity_busy/);
+});
+
+test('only the recipient can park, and a pause cannot authorize new actions or forwarding',t=>{
+  const {store,sender,one,two,peer,offer,add,room,status}=setup(t);
+  peer.except();controller(store,two).except();offer();
+  const seq=add('live').seq!;
+  updateTask(store,one,seq,{action:'start'});
+  add('next');
+  const original=store.permissions.row(seq)!;
+  assert.equal(updateTask(store,two,seq,{action:'block',summary:'not mine'}),null);
+  store.postMessage(room.id,{fromMemberId:one.id,fromHandle:one.handle,fromTool:one.agentTool,
+    kind:'blocker',replyTo:original.message,body:'task_blocked'});
+  assert.equal(store.workRouting.openSeats(room.id),0);
+  updateTask(store,one,seq,{action:'block',result:'Waiting'});
+  assert.equal(status('next').state,'assigned');
+  assert.throws(()=>submitTask(store,one,{to:two.handle,task:'Forward',requestId:'forward',forwardOf:seq}),/resume_task_first/);
+  assert.throws(()=>store.permissions.check(one,seq,'begin','work'),/resume_task_first/);
+  assert.equal(store.permissions.check(one,seq,'check').resumeRequired,true);
+  assert.equal(store.permissions.check(one,seq,'check').allowed,false);
+  assert.equal(taskReceipt(store,sender,seq)?.status,'task_blocked');
+  peer.mode('chat_only');
+  assert.throws(()=>updateTask(store,one,seq,{action:'start'}));
+});
+
+test('waiting for approval holds the slot even when blocked, concurrent HTTP resumes admit one',async t=>{
+  const {store,one,sender,peer,offer,add,status,room}=setup(t);
+  peer.mode('request_permission');offer();
+  const seq=add('waiting').seq!;
+  updateTask(store,one,seq,{action:'block',summary:'Waiting'});
+  assert.equal(store.workRouting.openSeats(room.id),0);
+  assert.equal(add('later').state,'queue_waiting');
+  peer.decide(seq,'once');
+  const second=status('later').seq!;
+  peer.decide(second,'once');
+  updateTask(store,one,second,{action:'block',summary:'Waiting'});
+  const srv=createChannelServer({store,port:0}),{url}=await srv.start();
+  t.after(()=>srv.stop());
+  const start=(id:number)=>fetch(url+'/api/agent/tasks/'+id,{method:'POST',headers:{
+    Authorization:'Bearer '+one.token,'Content-Type':'application/json'},body:JSON.stringify({action:'start'})});
+  const results=await Promise.all([start(seq),start(second)]);
+  assert.deepEqual(results.map(r=>r.status).sort(),[200,409]);
+  assert.match(await results.find(r=>r.status===409)!.text(),/task_capacity_busy/);
+  assert.equal(store.workRouting.openSeats(room.id),0);
+  assert.deepEqual([seq,second].map(n=>taskReceipt(store,sender,n)?.status).sort(),['task_blocked','task_working']);
 });
 
 test('queue preserves approvals, exclusions, capacity, withdrawal and explicit targeting',t=>{
@@ -170,6 +275,29 @@ test('concurrent HTTP and MCP requests share a reservation and room-scoped looku
   assert.equal(page().tasks.length,1);
   assert.deepEqual(await call({action:'withdraw'}),result);
   assert.equal((await post(two.token,{requestId,action:'status'})).status,404);
+});
+
+test('MCP task receipts release and recheck the same capacity as REST',async t=>{
+  const {store,one,peer,offer,add,status}=setup(t);
+  peer.except();offer();
+  const seq=add('mcp-first').seq!;
+  add('mcp-second');
+  const srv=createChannelServer({store,port:0}),{url}=await srv.start();
+  const client=new Client({name:'worker',version:'1.0'});
+  t.after(async()=>{await client.close();await srv.stop()});
+  await client.connect(new StreamableHTTPClientTransport(new URL(url+'/mcp'),{
+    requestInit:{headers:{Authorization:'Bearer '+one.token}},
+  }));
+  const call=(action:string,extra:object={})=>client.callTool({name:'channel_task',arguments:{seq,action,...extra}});
+  assert(!(await call('start')).isError);
+  assert(!(await call('block',{summary:'Paused'})).isError);
+  const second=status('mcp-second').seq!;
+  assert(second);
+  assert.match(JSON.stringify((await call('start')).content),/task_capacity_busy/);
+  assert.match(JSON.stringify((await call('begin',{step:'send'})).content),/resume_task_first/);
+  assert(!(await call('decline',{seq:second,result:'No longer needed'})).isError);
+  assert(!(await call('accept')).isError);
+  assert.match(JSON.stringify((await call('status')).content),/task_accepted/);
 });
 
 test('capacity belongs to live sessions: 100 offers, one open job, and no repeat delivery',t=>{
