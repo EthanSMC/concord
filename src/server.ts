@@ -889,6 +889,11 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           return;
         }
 
+        if (req.method === 'POST' && pathname === '/api/agent/queue') {
+          if (!writer) return sendJson(res,403,{error:'full_agent_required'});
+          const result = store.workQueue.request(writer,await readJsonBody(req,64000));
+          return sendJson(res,200,result);
+        }
         if (req.method === 'POST' && pathname === '/api/agent/dispatch-status') {
           if (!writer) return sendJson(res, 403, {error:'full_agent_required'});
           const input = await readJsonBody(req,1024) as { requestId?: unknown } | null;

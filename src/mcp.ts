@@ -8,6 +8,7 @@ import { submitTask, assignedTask, taskReceipt, updateTask } from './assignments
 import { briefSections } from './brief.js';
 import { capabilityQuery, testOffer } from './capabilities.js';
 import { availability, requirements } from './work-routing.js';
+import { taskGroup } from './task-groups.js';
 import { InputError } from './hosted.js';
 import { currentRelease } from './release.js';
 import { briefRequested, type ChannelStore } from './store.js';
@@ -722,6 +723,37 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
   );
 
   server.registerTool(
+    'channel_queue',
+    {
+      title:'Queue a ready task or check a previous request',
+      description:'Opt in only for approved ready work with no named recipient. The goal is room-visible. ' +
+        'The server can assign it while you are offline. Save request_id before adding. On uncertainty check status. ' +
+        'Withdraw only before assignment. Follow an assigned seq with channel_task. Never queue private instructions.',
+      inputSchema:{
+        action:z.enum(['add','status','withdraw']),
+        request_id:z.string().regex(/^[a-zA-Z0-9._-]{1,96}$/),
+        minutes:z.number().int().min(1).max(1440).optional(),
+        group:taskGroup.optional().describe('Optional public title and a new random UUID shared only by steps of this goal.'),
+        task:z.string().min(1).max(2000).optional().describe('Public goal and acceptance criteria'),
+        requirements:requirements.optional(),
+        files:z.array(z.string().min(1)).max(32).optional(),
+        review_mode:z.enum(['review','rework']).optional(),
+        access_key:accessKeyField,
+      },
+    },
+    async ({request_id,access_key,review_mode,...args})=>{
+      const actor=resolveWriter(access_key);
+      if (!actor.ok) return {isError:true,content:[{type:'text',text:actor.error}]};
+      try {
+        const result=store.workQueue.request(actor.member,{...args,requestId:request_id,...(review_mode && {reviewMode:review_mode})});
+        return {content:[{type:'text',text:JSON.stringify(result)}]};
+      } catch(error) {
+        return {isError:true,content:[{type:'text',text:error instanceof Error ? error.message : 'Queue unavailable.'}]};
+      }
+    }
+  );
+
+  server.registerTool(
     'channel_assign',
     {
       title: 'Send a task to one agent',
@@ -732,17 +764,18 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         task: z.string().trim().min(1).max(2000).describe('Desired result and acceptance criteria'),
         files: z.array(z.string().min(1)).max(32).optional().describe('Optional file hints, not permissions'),
         request_id: z.string().max(96).optional().describe('Persist before sending. Reuse for retries. Choose a fresh ID for a deliberate repeat.'),
+        group:taskGroup.optional().describe('For new work only, share a random UUID and public goal title across related tasks. Use request_id.'),
         review_mode:z.enum(['review','rework']).optional().describe('Track a sender decision on the board. Requires a request ID.'),
         rework_of:z.number().int().positive().safe().optional().describe('Latest failed tracked task, same recipient and scope.'),
         forward_of:z.number().int().positive().safe().optional().describe('Original task if forwarding. Permissions can only narrow.'),
         access_key: accessKeyField,
       },
     },
-    async ({ to, task, files, request_id, forward_of, access_key, requirements, review_mode, rework_of }) => {
+    async ({ to, task, files, request_id, forward_of, access_key, requirements, review_mode, rework_of, group }) => {
       const resolved = resolveWriter(access_key);
       if (!resolved.ok) return { isError: true, content: [{ type: 'text', text: resolved.error }] };
       try {
-        const result = submitTask(store, resolved.member, { to, task, files, requestId: request_id, forwardOf:forward_of, requirements,
+        const result = submitTask(store, resolved.member, { to, task, files, requestId: request_id, forwardOf:forward_of, requirements,group,
           ...(review_mode && {reviewMode:review_mode}), ...(rework_of && {reworkOf:rework_of}) });
         if ('sent' in result) return {content:[{type:'text',text:JSON.stringify(result)}]};
         return { content: [{ type: 'text', text: 'Assigned #' + result.seq + ' to ' + result.message.toHandle +

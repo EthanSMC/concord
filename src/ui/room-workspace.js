@@ -874,5 +874,6 @@ function createRoomWorkspace(network) {
     ui.detail.scrollIntoView({ block: 'nearest' });
     ui.detail.focus({preventScroll:true});
   }
-  return { render, enter, clear, renderLog, goTo, inspectMember };
+  return { render, enter, clear, renderLog, goTo, inspectMember,
+    nameOf:id=>marks.get(id)?.name || active?.people.get(id)?.name };
 }

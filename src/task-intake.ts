@@ -440,6 +440,14 @@ export class TaskIntake {
     let result: T;
     try {
       result = fn(events);
+      // Terminal reports and owner decisions may free a work slot. Reserve
+      // its next job before a competing writer can take the same slot.
+      const freed = new Set<string>();
+      for (const event of events) {
+        const kind = (event.payload.message as {kind?:string}|undefined)?.kind;
+        if (kind==='task_done' || kind==='task_declined' || kind==='task_blocked') freed.add(event.roomId);
+      }
+      for (const room of freed) this.store.workQueue.drain(room,events);
       this.db.exec('COMMIT');
     } catch (err) {
       this.db.exec('ROLLBACK');

@@ -1058,49 +1058,315 @@
         font-size: 13px;
         overflow-wrap: anywhere;
       }
-      /* The lanes follow execution receipts. Cards never change status on click. */
-      #tasksView { display: flex; flex: 1; min-height: 0; flex-direction: column; container-type: inline-size }
-      .task-tools { padding: 16px 20px; gap: 10px; flex-wrap: wrap }
-      #taskFilter { width: auto; max-width: min(44%, 260px); font-size: 13px; padding: 7px 10px }
-      #taskStatus { padding: 0 20px 12px }
-      .task-lanes { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; padding: 0 20px 20px }
-      .task-lanes.tracked { grid-template-columns: repeat(5, minmax(0, 1fr)) }
-      @container (max-width: 1010px) { .task-lanes.tracked { grid-template-columns: repeat(3, minmax(0, 1fr)); align-content: start } }
-      @container (max-width: 720px) { .task-lanes.tracked { grid-template-columns: repeat(2, minmax(0, 1fr)) } }
-      @container (max-width: 515px) { .task-lanes.tracked { grid-template-columns: 1fr } }
-      .task-lane { min-width: 0; border-radius: 13px; padding: 0 9px 12px; background: var(--panel); --lane: var(--dim) }
-      [data-stage="task_working"] { --lane: var(--accent) }
-      [data-stage="task_blocked"] { --lane: var(--rose) }
-      [data-stage="task_done"] { --lane: var(--emerald) }
-      [data-stage="awaiting_review"] { --lane: var(--amber) }
-      [data-stage="awaiting_review"] .task-mark { border-style: solid; box-shadow: inset 0 0 0 2px var(--panel); background:var(--lane) }
-      .task-seq { font: 12px var(--mono); font-variant-numeric: tabular-nums }
-      .task-state { font-size: 12px; font-weight: 620; color: var(--lane, var(--text)) }
+      /* One room, one task board. The layout fits the remaining width even
+         when a room rail and the permissions drawer are both visible. */
+      #tasksView { display:flex; flex:1; min-height:0; flex-direction:column; container:flow / inline-size }
+      #taskTools,.goal-select,#clearTaskFocus,#taskCrew h2,#taskChart h2,.fc-lead,
+      .fc-legend,.task-lane h2,.fc-route,.fc-meta,.fc-desk-top,.fc-log,[data-live-fold],.fc-group-link {
+        display:flex; align-items:center; min-width:0;
+      }
+      #taskTools { flex:1; gap:10px; container:task-tools / inline-size }
+      #taskTools::before { content:''; width:1px; height:19px; background:var(--border-strong); flex:none }
+      .goal-select { position:relative; gap:8px; cursor:pointer; border-radius:9px; padding:5px 8px; font-size:15px;
+        letter-spacing:-.02em; min-height:34px; line-height:1.3; color:var(--text) }
+      .goal-select span,.fc-person b,.fc-person small,.fc-lead b,.fc-route span,.fc-route b,.fc-tag,.fc-log>span,.fc-desk-top b,
+      .fc-group-link b,.fc-group-link small { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0 }
+      .goal-select svg { color:var(--dim); width:15px; height:15px }
+      .goal-select svg:first-child { color:var(--accent); width:17px; height:17px }
+      .goal-select:not(.single):hover { background:var(--panel) }
+      .goal-select:focus-within { outline:2px solid var(--accent) }
+      .goal-select.single { cursor:default }
+      .goal-select.single svg:last-of-type { display:none }
+      #goalFilter { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer }
+      #taskFilter { flex:none; width:auto; max-width:min(35%,220px); font-size:12px; font-weight:540; padding:6px 9px;
+        min-height:32px; border-radius:9px; background-color:var(--bg); color:var(--muted); border-color:var(--border) }
+      #app #flowTheme { color:var(--muted); width:32px; height:32px; padding:0; min-height:32px; flex:none }
+      #clearTaskFocus { padding:5px 9px; border-radius:8px; gap:4px; flex:none; font-size:12px; color:var(--accent); background:var(--wash) }
+      #clearTaskFocus svg { width:12px; height:12px; stroke-width:2.4 }
+      #taskGoals { display:flex; min-width:0; gap:7px; margin-left:4px; overflow:auto; scrollbar-width:none;
+        padding:3px; flex:1 1 0 }
+      #taskGoals button { display:flex; gap:6px; align-items:center; padding:4px 10px 4px 6px; border-radius:20px;
+        min-width:0; flex:none; max-width:180px; background:var(--panel); color:var(--muted); font-size:12px; font-weight:540 }
+      #taskGoals .fc-face { width:21px; height:21px }
+      #taskGoals b { font:inherit; color:var(--text); min-width:0; text-overflow:ellipsis; overflow:hidden; white-space:nowrap }
+      #taskGoals button:hover { background:var(--wash) }
+      #taskGoals small { font:11px var(--mono); color:var(--muted) }
+      @container task-tools (min-width:550px) {
+        #taskGoals:not([hidden])+.spacer { display:none }
+      }
+      @container task-tools (min-width:550px) and (max-width:764px) {
+        #taskGoals { margin-left:0; gap:4px }
+        #taskGoals button { padding:4px 6px; font-size:11px; gap:3px; flex-shrink:1; min-width:92px }
+        #taskGoals small { display:none }
+        #taskFilter { max-width:110px }
+      }
+      @container task-tools (max-width:549px) { #taskGoals { display:none } }
+      #taskStatus { padding:14px 20px 0 }
+      #flowBody { --gap:clamp(10px,1.05cqw,18px); --inset:clamp(12px,1.4cqw,24px); display:grid;
+        grid-template-columns:clamp(178px,17cqw,235px) minmax(0,1fr); gap:var(--gap); padding:var(--inset);
+        flex:1; min-height:0; background:var(--bg); overflow:auto; overscroll-behavior:contain }
+      .task-side,.task-main,#taskCrew,.task-lane { display:flex; flex-direction:column; min-width:0; min-height:0 }
+      .task-side { gap:var(--gap) }
+      #taskCrew,#taskChart { border-radius:16px; border:1px solid var(--border); background:var(--bg) }
+      #taskCrew { flex:1; overflow:hidden }
+      #taskCrew h2,#taskChart h2,.task-lane h2 { gap:7px; flex:none; font-size:13px; font-weight:660; line-height:1.4; letter-spacing:-.01em }
+      #taskCrew h2,#taskChart h2 { justify-content:space-between; padding:15px 14px 10px }
+      #taskCrew h2 small,#taskChart small,.task-lane h2 small { color:var(--muted); font:550 11px/1.4 var(--mono); letter-spacing:0 }
+      #taskChart small { font-family:inherit; font-weight:450 }
+      .fc-lead { padding:12px; gap:8px; background:var(--wash); color:var(--accent); flex:none; text-align:left; width:100% }
+      button.fc-lead:hover,button.fc-lead[aria-pressed=true] { box-shadow:inset 0 0 0 1.5px var(--accent) }
+      .fc-lead>span:last-child { min-width:0; display:grid }
+      .fc-lead b { font-size:13px; font-weight:660 }
+      .fc-lead small { font-size:11px }
+      .fc-roster { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:7px 2px; align-content:start;
+        padding:4px 7px 12px; overflow:auto; scrollbar-width:thin; min-height:0; overscroll-behavior:contain }
+      .fc-person { min-width:0; display:flex; flex-direction:column; align-items:center; gap:2px; border-radius:12px;
+        padding:6px 2px 5px; text-align:center; line-height:1.35; color:var(--text) }
+      .fc-person b,.fc-person small { max-width:100%; font-size:11.5px; font-weight:580 }
+      .fc-person small { color:var(--dim); font:10.5px/1.35 var(--mono) }
+      .fc-person:hover,.fc-person[aria-pressed=true] { background:color-mix(in srgb,var(--face) 10%,var(--bg)) }
+      .fc-person[aria-pressed=true] { box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--face) 70%,var(--bg)) }
+      .fc-face,.fc-vacant { display:inline-grid; width:32px; height:32px; place-items:center; flex:none; color:var(--face); position:relative }
+      .fc-face svg { width:100%; height:100%; overflow:visible; stroke:none; transition:transform .24s cubic-bezier(.3,.85,.28,1.5);
+        filter:drop-shadow(0 2px 2px color-mix(in srgb,var(--face) 24%,transparent)) }
+      .fc-face::after { content:''; position:absolute; inset:16% 11% 12%; border-radius:49%; pointer-events:none;
+        background:radial-gradient(ellipse at 32% 5%,#fff3,transparent 49%); mix-blend-mode:screen }
+      .fc-vacant { color:var(--dim); border-radius:50%; border:1.5px dashed var(--border-strong) }
+      .fc-vacant svg { width:13px; height:13px }
+      button:hover .fc-face svg { transform:translateY(-2px) rotate(-7deg) scale(1.08) }
+      button:active .fc-face svg { transform:scale(.92) }
+      .fc-ring { flex:none; display:grid; place-items:center; width:40px; height:40px; position:relative; margin-bottom:3px }
+      .fc-ring.busy::before,.fc-ring.issue::before { content:''; position:absolute; inset:0; border-radius:50%;
+        border:1.75px solid var(--face) }
+      .fc-ring.issue::before { border-color:var(--rose); border-style:dashed }
+      .fc-presence { position:absolute; width:9px; height:9px; right:1px; bottom:1px; border-radius:50%; box-shadow:0 0 0 2px var(--bg); background:var(--border-strong) }
+      .fc-presence.on { background:var(--emerald) }
+      .fc-ring.busy~small { color:var(--accent) }
+      .fc-ring.issue~small { color:var(--rose) }
+      .fc-ring.mine::after { content:''; width:6px; height:6px; border-radius:2px; transform:rotate(45deg);
+        position:absolute; left:1px; top:1px; background:var(--accent); box-shadow:0 0 0 2px var(--bg) }
+      #taskChart { flex:none; padding:0 13px 12px }
+      #taskChart h2 { padding-inline:0 }
+      .fc-chart { height:62px; display:flex; align-items:stretch; justify-content:space-between; gap:2px;
+        background:repeating-linear-gradient(to top, var(--border) 0 1px, transparent 1px 50%); border-top:1px solid var(--border) }
+      .fc-chart>span { flex:1; display:flex; align-items:stretch; flex-direction:column; justify-content:flex-end; min-width:0; position:relative }
+      .fc-chart>span:after { content:''; position:absolute; width:100%; bottom:0; height:3px; border-radius:2px; background:var(--border); z-index:0 }
+      .fc-chart i { position:relative; z-index:1; border-radius:2px; background:var(--accent) }
+      .fc-chart i:first-child { background:var(--emerald) }
+      .fc-chart>span:hover { background:var(--wash) }
+      .fc-legend { font-size:10.5px; color:var(--muted); justify-content:space-between; margin-top:10px; gap:5px; flex-wrap:wrap }
+      .fc-legend span:before { content:''; display:inline-block; background:var(--accent); margin-right:4px;
+        width:6px; height:6px; border-radius:2px; vertical-align:1px }
+      .fc-legend span:last-child:before { background:var(--emerald) }
+      #taskChips { display:none }
+      .task-lanes { display:grid; grid-template-columns:repeat(var(--lanes,4),minmax(0,1fr)); gap:var(--gap);
+        flex:1; min-width:0; min-height:200px }
+      .task-lanes.fc-no-cards { display:grid; grid-template-columns:1fr; place-content:center; background:var(--panel);
+        text-align:center; justify-items:center; border-radius:15px; padding:16px }
+      .fc-empty svg { color:var(--accent); width:34px; height:34px; margin-bottom:12px }
+      .fc-empty strong { display:block; font-size:16px }
+      .fc-empty p { margin-top:5px; color:var(--muted); font-size:13px }
+      [data-stage] { --lane:var(--dim) }
+      [data-stage="task_working"] { --lane:var(--accent) }
+      [data-stage="task_blocked"] { --lane:var(--rose) }
+      [data-stage="task_done"] { --lane:var(--emerald) }
+      [data-stage="awaiting_review"] { --lane:var(--amber) }
+      .task-lane { background:var(--panel); border:1px solid color-mix(in srgb,var(--border) 63%,transparent);
+        border-radius:15px; min-height:0; overflow:hidden }
+      .task-lane[data-stage=task_blocked] { background:color-mix(in srgb,var(--rose) 4%,var(--bg));
+        border-color:color-mix(in srgb,var(--rose) 17%,var(--bg)) }
+      .task-lane h2 { padding:14px 12px 11px; font-size:13px }
+      .task-lane h2 small { margin-left:auto; border-radius:8px; background:var(--bg); padding:1px 6px; font-weight:600 }
+      .task-lane[data-stage=task_blocked] h2 { color:var(--rose) }
+      .fc-status { flex:none; display:grid; place-items:center; width:13px; height:13px; border-radius:50%; color:var(--bg);
+        background:var(--lane); font:750 10px/1 var(--mono); font-style:normal }
+      [data-stage=pending] .fc-status { background:transparent; border:1.5px dashed var(--dim) }
+      [data-stage=task_working] .fc-status { border:2px solid var(--accent); border-right-color:color-mix(in srgb,var(--accent) 16%,transparent);
+        background:transparent; transform:rotate(25deg) }
+      [data-stage=awaiting_review] .fc-status { background:none; border:1.5px solid var(--amber); position:relative }
+      [data-stage=awaiting_review] .fc-status:before { content:''; width:4px; height:4px; border:solid var(--amber); border-width:0 0 1.5px 1.5px;
+        position:absolute; left:4.5px; top:1px }
+      .fc-status svg { width:9px; height:9px; stroke-width:3 }
+      .fc-cards { padding:3px 8px 14px; overflow:auto; flex:1; min-height:0; scrollbar-width:thin;
+        scrollbar-color:var(--border-strong) transparent; overscroll-behavior:contain; overflow-anchor:none }
+      .task-card { display:grid; width:100%; gap:6px; text-align:left; cursor:pointer; padding:11px 12px 8px;
+        border:1px solid var(--border); background:var(--bg); color:var(--text); border-radius:11px; margin-bottom:8px;
+        overflow-wrap:anywhere; box-shadow:0 2px 3px #18122a04,0 1px 1px #18122a05;
+        transition:box-shadow .19s,border-color .19s,transform .19s; font-size:13px; line-height:1.4 }
+      .task-card:hover { border-color:color-mix(in srgb,var(--lane) 55%,var(--bg));
+        box-shadow:0 4px 15px #1b1e3312; transform:translateY(-1px) }
+      .task-card strong,.fc-note { display:-webkit-box; -webkit-box-orient:vertical; overflow:hidden; text-overflow:ellipsis;
+        line-height:1.45; min-width:0 }
+      .task-card strong { font-size:14px; font-weight:625; letter-spacing:-.012em; -webkit-line-clamp:2; text-wrap:pretty }
+      .fc-note { color:var(--muted); font-size:12px; -webkit-line-clamp:2 }
+      [data-stage=task_blocked] .fc-note,[data-stage=awaiting_review] .fc-note,[data-stage=task_done] .fc-note { color:var(--lane) }
+      .fc-note svg { width:13px; height:13px; stroke-width:2.2; vertical-align:-2px; margin-right:3px }
+      .task-card.stale .fc-note { color:var(--dim) }
+      .fc-meta { justify-content:space-between; font-size:10.5px; gap:6px; color:var(--dim) }
+      .task-seq { flex:none; font:11px var(--mono); font-variant-numeric:tabular-nums; color:var(--dim) }
+      .fc-tag { min-width:0; color:var(--muted); font-size:10.5px; max-width:76% }
+      .fc-route { gap:5px; color:var(--dim); font-size:11px; padding-top:3px; border-top:1px solid color-mix(in srgb,var(--border) 68%,transparent) }
+      .fc-route>span:first-child { flex:0 2 auto; min-width:16px }
+      .fc-route b { flex:0 1 auto; font-weight:560; color:var(--text) }
+      .fc-route>i { color:var(--dim); font-style:normal }
+      .fc-route .fc-face,.fc-route .fc-vacant { margin-left:auto; height:25px; width:25px }
+      .fc-route .fc-vacant { width:19px; height:19px; margin-block:3px; margin-right:2px }
+      .fc-steps { display:flex; align-items:center; gap:3px; height:3px; margin:1px 0 0; min-width:0 }
+      .fc-steps i { height:3px; flex:1; background:var(--panel-2); border-radius:2px }
+      .fc-steps i.confirmed { background:var(--step-ink) }
+      .fc-steps+.fc-route { border:0; padding-top:0 }
+      .task-empty { color:var(--dim); text-align:center; font-size:12px; padding:24px 4px; border:1px dashed var(--border-strong); border-radius:11px }
+      #taskFlights { pointer-events:none; position:fixed; inset:0; z-index:3; overflow:hidden }
+      #taskFlights .task-card { position:absolute; border-color:var(--lane); background:color-mix(in srgb,var(--bg) 93%,var(--lane));
+        box-shadow:var(--shadow),0 7px 24px color-mix(in srgb,var(--lane) 20%,transparent) }
+      .task-state { font-size:12px; font-weight:620; color:var(--lane,var(--text)) }
       .task-attempt { border-top: 1px solid var(--border); padding-top: 10px }
       .task-attempt summary { cursor:pointer; font-weight:560; font-size:13px; overflow-wrap:anywhere }
       .task-attempt summary .task-state { display:inline-block; margin-left:8px }
       .task-attempt .task-log { margin-top:12px }
       .task-attempt p { white-space:pre-wrap }
       .task-attempt .task-gap { background:var(--panel); padding:9px 11px; border-radius:8px; margin-top:10px; font-size:13px }
-      .task-lane h2 { padding: 14px 4px; font-size: 13px; gap: 7px }
-      .task-mark { width: 14px; height: 14px; flex: none; border: 2px dashed var(--lane); border-radius: 50% }
-      [data-stage="task_working"] .task-mark { border-style: solid; background: linear-gradient(90deg,var(--lane) 50%,transparent 50%) }
-      [data-stage="task_blocked"] .task-mark { border-style: solid; border-radius: 4px; color: var(--lane); display: grid; place-items: center }
-      [data-stage="task_blocked"] .task-mark::after { content: ''; width: 6px; border-bottom: 2px solid }
-      [data-stage="task_done"] .task-mark { border-style: solid; background: var(--lane); color: var(--bg); display: grid; place-items: center }
-      .task-mark svg { width: 10px; height: 10px; stroke-width: 3 }
-      .task-card { width: 100%; text-align: left; display: grid; gap: 9px; margin-bottom: 9px; padding: 13px;
-        background: var(--bg); border: 1px solid var(--border); border-radius: 10px; overflow-wrap: anywhere; box-shadow: 0 1px 2px #12192c06 }
-      .task-card:hover { border-color: var(--lane) }
-      .task-card strong { font-size: 14px; font-weight: 620; line-height: 1.45; display: -webkit-box;
-        -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden }
-      .task-card small, .task-progress { font-size: 12px; color: var(--muted) }
-      .task-card small { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px }
-      .task-owner { font-size: 13px; gap: 6px; font-weight: 550 }
-      .task-owner .avatar { width: 23px; height: 23px; flex: none; border-radius: 7px }
-      .task-owner svg { width: 15px; height: 15px }
-      .task-progress { border-top: 1px solid var(--border); padding-top: 9px; color: var(--lane) }
-      .task-empty { font-size: 13px; color: var(--dim); text-align: center; padding: 20px 4px; border: 1px dashed var(--border-strong); border-radius: 9px }
+      .fc-group-link { width:100%; padding:11px 13px; border-radius:11px; text-align:left; color:var(--accent);
+        background:var(--wash); gap:9px; font-size:13px }
+      .fc-group-link span:nth-child(2) { display:grid; min-width:0 }
+      .fc-group-link small { color:var(--muted); font-size:11px }
+      .fc-group-link span:last-child { margin-left:auto; white-space:nowrap; font-size:12px }
+      .fc-group-link:hover { box-shadow:inset 0 0 0 1px var(--accent) }
+      #taskLive { margin-top:10px; max-width:100%; flex:none; min-width:0 }
+      [data-live-fold] { padding:3px 4px; gap:7px; font-size:13px; font-weight:655; color:var(--text) }
+      [data-live-fold] small { font-size:11px; color:var(--dim); font-weight:450 }
+      [data-live-fold] svg { height:16px; width:16px; color:var(--accent) }
+      [data-live-fold] svg:last-child { color:var(--dim); width:14px; transition:transform .2s }
+      [data-live-fold][aria-expanded=false] svg:last-child { transform:rotate(-90deg) }
+      #taskScreens { padding:6px 1px 2px; display:grid; grid-auto-flow:column; overflow-x:auto; scrollbar-width:thin;
+        grid-auto-columns:calc((100% - 3 * var(--gap)) / 4); gap:var(--gap); scroll-snap-type:x proximity;
+        overscroll-behavior:contain; scrollbar-color:var(--border-strong) transparent }
+      .fc-desk { border:1px solid color-mix(in srgb,var(--face) 19%,var(--bg));
+        background:linear-gradient(150deg,color-mix(in srgb,var(--face) 8%,var(--bg)),var(--bg) 105%);
+        border-radius:13px; padding:9px 11px 10px; display:flex; min-width:0; flex-direction:column;
+        gap:4px; text-align:left; min-height:94px; scroll-snap-align:start }
+      .fc-desk:hover { border-color:var(--face) }
+      .fc-desk-top { gap:6px; width:100%; margin-bottom:2px }
+      .fc-desk-top .fc-face { width:25px; height:25px; margin-left:-2px }
+      .fc-desk-top b { font-size:12.5px; font-weight:630 }
+      .fc-desk-top small { margin-left:auto; font:10.5px var(--mono); white-space:nowrap; color:var(--dim) }
+      .fc-log { width:100%; gap:7px; font-size:11.5px; line-height:1.55; color:var(--muted) }
+      .fc-log time { font:10px var(--mono); font-variant-numeric:tabular-nums; color:var(--dim) }
+      .fc-log:last-of-type { color:var(--text); font-weight:490 }
+      #taskLive:has([aria-expanded=false]) { margin-top:5px }
+      @media(max-height:780px) {
+        .fc-roster { gap:4px 2px; padding-block:1px 8px }
+        .fc-person { padding-block:5px 3px }
+        .fc-ring { margin-bottom:1px; width:36px; height:36px }
+        #taskChart h2,#taskCrew h2 { padding-block:12px 8px }
+        .fc-chart { height:54px }
+      }
+      @container flow (max-width:1100px) {
+        #flowBody { --gap:9px; --inset:12px; grid-template-columns:174px minmax(0,1fr) }
+        .task-card { padding:9px 9px 6px; gap:5px }
+        .task-card strong { font-size:13px }
+        .fc-note { font-size:11.5px }
+        .fc-route { gap:4px }
+        .fc-cards { padding-inline:6px }
+        .task-lane h2 { padding-inline:9px }
+        #taskScreens { grid-auto-columns:calc((100% - 2 * var(--gap)) / 3) }
+      }
+      @container flow (max-width:965px) {
+        #flowBody { grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr) }
+        #taskChart,#taskCrew h2 { display:none }
+        #taskCrew { flex-direction:row; background:transparent; border:0; border-radius:0 }
+        .fc-roster { display:flex; gap:5px; padding:3px 2px; overflow-x:auto; scrollbar-width:none }
+        .fc-person { width:69px; padding:5px; flex:none }
+        .fc-ring { margin:0; width:32px; height:32px }
+        .fc-ring .fc-face { width:27px; height:27px }
+        .fc-lead { flex:none; flex-direction:column; justify-content:center; gap:3px; text-align:center; max-width:95px;
+          font-size:12px; padding:3px 9px; margin-right:4px; border-radius:13px }
+        .fc-lead>span { max-width:100% }
+        .fc-lead b { font-size:11px }
+        .fc-lead small { font-size:10px }
+        .task-lanes { gap:7px }
+      }
+      @container flow (min-width:566px) and (max-width:790px) {
+        #flowBody { --inset:9px; --gap:6px; padding-top:5px }
+        .fc-roster { gap:3px }
+        .fc-person { width:61px }
+        .fc-person b { font-size:11px }
+        .fc-person small { font-size:10px }
+        .task-lanes { gap:5px }
+        .task-lane { border-radius:11px }
+        .task-lane h2 { font-size:12px; padding:11px 6px 8px; gap:4px }
+        .task-lane h2 small { font-size:10px; padding:1px 4px }
+        .fc-status { height:12px; width:12px }
+        .fc-cards { padding:2px 4px 8px; scrollbar-width:none }
+        .task-card { padding:7px 7px 5px; gap:4px; margin-bottom:6px; border-radius:8px }
+        .task-card strong { font-size:12px; line-height:1.42 }
+        .fc-meta,.fc-tag { font-size:9px; gap:3px }
+        .fc-tag { max-width:68% }
+        .task-seq { font-size:10px }
+        .fc-note { font-size:10.5px }
+        .fc-route { font-size:10px; gap:3px; line-height:1.3 }
+        .fc-route .fc-face { height:20px; width:20px }
+        .fc-route .fc-vacant { height:16px; width:16px }
+        .fc-steps,.fc-steps i { height:2px }
+        #taskScreens { grid-auto-columns:calc((100% - 2 * var(--gap)) / 3) }
+        .fc-desk { padding:7px 9px; min-height:87px }
+        .fc-log { font-size:11px; gap:5px }
+        .fc-desk-top b { font-size:12px }
+        .fc-desk-top small { font-size:10px }
+        #taskLive { margin-top:7px }
+        html[lang="en"] .fc-status { display:none }
+      }
+      @container flow (max-width:565px) {
+        #taskChips { display:flex; align-items:center; gap:3px; margin-block:0 8px; overflow:auto; scrollbar-width:none; flex:none }
+        #taskChips button { flex:1; min-height:34px; display:flex; justify-content:center; align-items:center; gap:6px;
+          padding:6px 5px; border-radius:9px; color:var(--muted); font-size:12px; white-space:nowrap; font-weight:560 }
+        #taskChips [aria-pressed=true] { background:color-mix(in srgb,var(--lane) 10%,var(--bg)); color:var(--lane) }
+        #taskChips small { font:11px var(--mono) }
+        .task-lanes { grid-template-columns:1fr; min-height:163px }
+        .task-lane:not(.chosen) { display:none }
+        .task-lane h2 { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
+        .fc-cards { flex:1; display:grid; align-items:start; align-content:start; grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px; padding:8px }
+        .task-card { margin-bottom:0; padding:10px 13px 8px }
+        .task-card strong { font-size:14px }
+        .fc-note { font-size:12.5px }
+        .task-empty { grid-column:1/-1 }
+        #taskScreens { grid-auto-columns:calc((100% - var(--gap)) / 2) }
+      }
+      @container flow (max-width:480px) {
+        #flowBody { --inset:9px; padding-top:6px; --gap:6px }
+        .fc-roster { gap:1px }
+        .fc-person { width:63px }
+        #taskChips button { flex-direction:column-reverse; gap:1px; font-size:11px; padding-inline:4px }
+        #taskChips small { font:650 13px/1.35 var(--mono) }
+        .fc-cards { grid-template-columns:1fr; gap:7px }
+        .task-card { gap:4px; padding:10px 12px 7px }
+        .fc-route { font-size:12px; gap:7px }
+        #taskScreens { grid-auto-columns:82% }
+        #taskLive { margin-top:7px }
+      }
+      @media(max-width:720px) {
+        #app #viewHeading:has(#taskTools:not([hidden])) { gap:4px; padding-block:7px }
+        #app #viewHeading:has(#taskTools:not([hidden])) .tool[data-pane=chatView] { font-size:12px; gap:4px; padding:0 5px; flex:none }
+        #taskTools { gap:4px }
+        #taskFilter { max-width:min(36%,130px); font-size:12px; padding:6px }
+        .goal-select { font-size:13px; gap:3px; padding-inline:4px }
+        .goal-select svg:first-child,#app #flowTheme { display:none }
+        #clearTaskFocus { font-size:0; padding:7px; gap:0 }
+      }
+      @media(max-width:450px) {
+        #app #viewHeading:has(#taskTools:not([hidden])) .tool[data-pane=chatView] { width:32px; align-self:center; justify-content:center }
+        #app #viewHeading:has(#taskTools:not([hidden])) [data-pane=chatView] span:first-of-type {
+          position:absolute; height:1px; width:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap }
+        #taskFilter { max-width:106px; width:106px; padding-inline:6px; font-size:11.5px }
+      }
+      @media(max-height:590px) {
+        #taskChart { display:none }
+        .fc-person { gap:0 }
+        .fc-person small { display:none }
+        #taskScreens { max-height:75px; padding-top:2px }
+        .fc-desk { min-height:60px; padding-block:5px }
+        .fc-log:not(:last-child) { display:none }
+      }
       #taskDetailModal .modal { max-width: 530px }
       #taskInfo { display: grid; gap: 14px; overflow-wrap: anywhere }
       #taskInfo h3 { font-size: 17px; white-space: pre-wrap }
@@ -1113,15 +1379,6 @@
       #taskInfo code { white-space: pre-wrap }
       .task-jump { color: var(--accent); font-size: 12px; margin-top: 8px; font-weight: 550 }
       .task-jump:hover { text-decoration: underline }
-      @container (max-width: 855px) {
-        .task-lanes { grid-template-columns: repeat(2,minmax(0,1fr)); align-content: start }
-      }
-      @container (max-width: 515px) {
-        .task-lanes { grid-template-columns: 1fr; padding: 0 12px 16px }
-        .task-tools { padding: 12px; gap: 6px }
-        .task-empty { padding: 6px }
-        .task-lane h2 { padding: 11px 4px }
-      }
       /* Dialogs and optional setup */
       .modal-backdrop {
         position: fixed;
@@ -2110,6 +2367,21 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
               <span id="unreadCount" aria-live="polite" hidden></span>
             </button>
             <span id="viewLabel"></span>
+            <div id="taskTools" hidden>
+              <label class="goal-select">
+                <svg aria-hidden="true"><use href="#i-network"></use></svg>
+                <span id="goalName"></span>
+                <svg aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+                <select id="goalFilter" data-title="Focus on a goal|按目标聚焦"></select>
+              </label>
+              <button type="button" id="clearTaskFocus" hidden></button>
+              <div id="taskGoals" hidden></div>
+              <div class="spacer"></div>
+              <select id="taskFilter" class="select" data-title="Focus on an Agent|按 Agent 聚焦"></select>
+              <button id="flowTheme" class="tool" type="button" data-title="Switch theme|切换明暗模式">
+                <svg aria-hidden="true"><use href="#i-sun-moon"></use></svg>
+              </button>
+            </div>
           </div>
           <div id="conflictBanner" class="conflict-banner" style="display: none"></div>
           <section id="agentsView" class="scroll" data-view hidden aria-labelledby="workHeading">
@@ -2163,12 +2435,20 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             <div id="roomLogBar"></div>
             <div class="scroll" id="recordFeed"></div>
           </section>
-          <section id="tasksView" data-view hidden>
-            <div class="row task-tools">
-              <select class="select" id="taskFilter" data-title="Filter by assignee|按负责人筛选"></select>
-            </div>
+          <section id="tasksView" data-view hidden aria-labelledby="goalName">
             <div id="taskStatus" class="hint" role="status" hidden></div>
-            <div id="taskLanes" class="task-lanes scroll"></div>
+            <div id="flowBody">
+              <aside class="task-side">
+                <div id="taskCrew"></div>
+                <div id="taskChart"></div>
+              </aside>
+              <div class="task-main">
+                <div id="taskChips"></div>
+                <div id="taskLanes" class="task-lanes"></div>
+                <div id="taskLive" hidden></div>
+              </div>
+            </div>
+            <div id="taskFlights" aria-hidden="true" inert></div>
           </section>
           <section id="decisionsView" class="scroll" data-view hidden>
             <div class="conversation">
@@ -3153,7 +3433,9 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         // page. Re-read after gaps in the event history as well as task events.
         if ((activePane === 'tasksView' || taskOpenInChat()) && prior && (data.recentEvents[0]?.seq > prior.latestSeq ||
           data.recentEvents.some(ev => ev.seq > prior.latestSeq &&
-            (ev.payload?.reviewedTask || ['assignment', 'task_accepted', 'task_declined', 'task_working', 'task_blocked', 'task_done'].includes(ev.payload?.message?.kind))))) {
+            (ev.payload?.reviewedTask || ev.payload?.queueChanged || ev.payload?.authorizedTask ||
+             ev.type==='member_revoked' || (ev.type==='room_updated' && ev.actorHandle==='admin') ||
+             ['assignment', 'task_accepted', 'task_declined', 'task_working', 'task_blocked', 'task_done'].includes(ev.payload?.message?.kind))))) {
           void loadTasks(taskOpenInChat() ? taskFocus : undefined);
         }
         receiveMessages(data);
@@ -3311,11 +3593,24 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       }
       function updateViewHeading() {
         $('viewHeading').hidden = activePane === 'chatView';
+        $('viewLabel').hidden = activePane === 'tasksView';
+        $('taskTools').hidden = activePane !== 'tasksView';
         $('viewLabel').textContent = document.querySelector('[data-pane="' + activePane + '"] span')?.textContent || '';
       }
+      let restorePeople = null;
       function switchView(pane) {
         if (pane === 'recordsView' && !roomWorkspace) return;
-        if (activePane !== pane) { taskRequest++; if (narrow.matches) showPeople(false); }
+        if (activePane !== pane) {
+          taskRequest++;
+          stopTaskMotion();
+          if (pane==='tasksView') {
+            restorePeople={room:currentRoom,open:!$('people').hidden};
+            showPeople(false);
+          } else if (activePane==='tasksView' && restorePeople?.room===currentRoom) {
+            showPeople(!narrow.matches && restorePeople.open);
+            restorePeople=null;
+          } else if (narrow.matches) showPeople(false);
+        }
         activePane = pane;
         updateViewHeading();
         if (pane !== 'chatView') $('backToWork').hidden = true;
@@ -3939,10 +4234,22 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         task_blocked: ['Blocked', '已阻塞'], awaiting_review: ['Awaiting review', '待验收'], task_done: ['Closed', '已结束'],
       };
       let taskCards = [], taskRequest = 0, taskFocus = '';
+      let waitingTasks = [], selectedGoal = '', selectedAgent = '', selectedLane = '', taskPaint = '';
+      let foldActivity = false, flowRefresh;
       function resetTasks() {
+        stopTaskMotion();
         taskRequest++;
         taskCards = [];
-        taskFocus = '';
+        waitingTasks = [];
+        taskFocus = selectedGoal = selectedAgent = selectedLane = taskPaint = '';
+        foldActivity = false;
+        for (const id of ['taskCrew','taskChart','taskChips','taskLive','goalFilter','taskGoals']) $(id).replaceChildren();
+        $('taskGoals').hidden=true;
+        $('goalName').parentElement.removeAttribute('title');
+        restorePeople=null;
+        for (const id of ['goalFilter','taskFilter']) delete $(id)._options;
+        $('taskLive').hidden = $('clearTaskFocus').hidden = true;
+        $('goalName').textContent = t('All tasks','全部任务');
         $('taskLanes').replaceChildren();
         $('taskFilter').replaceChildren();
         $('taskInfo').replaceChildren();
@@ -3963,10 +4270,12 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         }
         try {
           const cards = [];
+          let waiting = [];
           let before;
           do {
             const page = await api('/api/tasks' + (before ? '?before=' + before : ''));
             if (!current()) return;
+            if (!before && !target) waiting = (page.waiting || []).filter(q=>q.roomId === state.board.room.id);
             const batch = page.tasks.filter(c => c.message.roomId === state.board.room.id);
             cards.push(...batch);
             if (target) {
@@ -3979,9 +4288,11 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             before = page.before;
           } while (before);
           if (target) return showToast(t('Task unavailable.', '该任务已不可用。'));
+          const animate = !!taskPaint && status.hidden && !$('livePill').classList.contains('offline');
           taskCards = cards;
+          waitingTasks = waiting;
           status.hidden = true;
-          renderTasks();
+          renderTasks(animate);
         } catch {
           if (!current()) return;
           if (target) return showToast(t('Could not load task details.', '无法加载任务详情。'));
@@ -4055,49 +4366,366 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         return receiptLabel(card.status);
       }
       function reviewRound(n) { return t('Rework '+n,'第 '+n+' 轮返工'); }
-      function renderTasks() {
-        const b = state.board;
-        if (!b || activePane !== 'tasksView') return;
-        const filter = $('taskFilter'), selected = filter.value;
-        const handles = new Set([...b.members.filter(a => a.agentTool !== 'human').map(a => a.handle),
-          ...taskCards.map(c => c.message.toHandle)]);
-        const options = [new Option(t('All assignees', '全部负责人'), '')];
-        for (const h of handles) options.push(new Option('@' + h, h));
-        filter.replaceChildren(...options);
-        filter.value = options.some(o => o.value === selected) ? selected : '';
-        const who = filter.value;
-        const lanes = $('taskLanes');
-        const focus = document.activeElement?.dataset.taskId;
-        const chains = taskChains(taskCards);
-        const tracked = chains.some(chain=>chain[0].review);
-        lanes.classList.toggle('tracked',tracked);
-        lanes.innerHTML = Object.entries(stages).map(([status, label]) => {
-          if (status === 'awaiting_review' && !tracked) return '';
-          const cards = chains.filter(chain => taskLane(chain.at(-1)) === status && (!who || chain.at(-1).message.toHandle === who));
-          const items = cards.map(chain => {
-            const card = chain.at(-1), m = chain[0].message, last = card.updates.at(-1) || card.message;
-            const time = new Date(card.review?.reviewedAt || last.createdAt);
-            const phase = [card.review?.round ? reviewRound(card.review.round) : '',reviewLabel(card)].filter(Boolean).join(' · ');
-            return '<button class="task-card" data-task-id="' + escapeHtml(m.id) + '"><small><span class="task-seq">' +
-              chain.map(c=>'#'+escapeHtml(c.seq)).join(' → ') +
-              '</span><time title="' + escapeHtml(time.toLocaleString()) + '">' +
-              time.toLocaleString(chinese ? 'zh-CN' : 'en', {month:'short', day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}) +
-              '</time></small><strong>' + escapeHtml(m.body) + '</strong>' +
-              (phase ? '<span class="task-state">' + escapeHtml(phase) + '</span>' : '') + '<span class="row task-owner">' +
-              avatar(m.toHandle, 'agent') + '<span>@' + escapeHtml(m.toHandle) + '</span></span><small>' +
-              t('From ', '来自 ') + escapeHtml(m.fromHandle) + '</small><span class="task-progress">' +
-              escapeHtml(taskHint(card)) + '</span></button>';
-          }).join('');
-          return '<section class="task-lane" data-stage="' + status + '"><h2 class="row"><span class="task-mark" aria-hidden="true">' +
-            (status === 'task_done' ? icon('check') : '') + '</span>' + t(...label) + '<span class="count">' + cards.length +
-            '</span></h2>' + (items || '<p class="task-empty">' + t('No tasks', '暂无任务') + '</p>') + '</section>';
-        }).join('');
-        const findCard = id => Array.from(lanes.querySelectorAll('[data-task-id]')).find(el => el.dataset.taskId === id);
-        if (focus) findCard(focus)?.focus({preventScroll:true});
-        if ($('taskDetailModal').classList.contains('open')) {
-          $('taskDetailModal')._returnFocus = findCard(taskFocus) || filter;
-          showTask(taskFocus);
+      // The board is a projection of room receipts. The private "Concord it"
+      // journal, queue request keys and machine sessions never enter this view.
+      const flowLanes = {
+        pending: ['To do','待开始'], task_working: ['Working','进行中'],
+        awaiting_review: ['To verify','待验收'], task_blocked: ['Attention','需关注'], task_done: ['Done','已完成'],
+      };
+      const flowTone = ['#7457e9','#1ca97c','#ec9032','#4384ed','#e45f92','#9e54db','#dbab29','#2ba4b4','#e05a51','#87af3f','#4264c9','#c24f96'];
+      function makeCrew(board) {
+        const owned = new Set((board.myTaskModes||[]).map(m=>m.memberId));
+        const roster = new Map(), names = new Map(), used=new Set();
+        const agents = board.members.filter(m=>m.agentTool!=='human').sort((a,b)=>a.handle.localeCompare(b.handle));
+        for (const m of agents) {
+          const linked = typeof roomWorkspace !== 'undefined' && roomWorkspace?.nameOf?.(m.id);
+          const [short] = m.handle.split('/');
+          const name = (linked && linked!==m.handle ? linked : '') ||
+            (short==='agent' || short===m.agentTool ? ({codex:'Codex',dsh:'DSH',agy:'Agy',claude:'Claude'}[m.agentTool] || m.agentTool) : short);
+          names.set(name,(names.get(name)||0)+1);
+          let n=0;
+          for (const ch of m.id) n=(n*33+ch.charCodeAt(0))>>>0;
+          let color=n%flowTone.length;
+          // Keep adjacent small marks recognizable even when hashes collide.
+          while (used.has(color) && used.size<flowTone.length) color=(color+5)%flowTone.length;
+          used.add(color);
+          roster.set(m.id,{id:m.id, name, handle:m.handle, tool:m.agentTool, mine:owned.has(m.id),
+            online:m.status!=='offline' && !!m.listeningForMentions, tone:flowTone[color], face:(n>>>7)%8});
         }
+        for (const a of roster.values()) if (names.get(a.name)>1) a.name=a.handle;
+        return new Map([...roster].sort(([,a],[,b])=>Number(b.mine)-Number(a.mine)));
+      }
+      // Draw small session marks in the room's visual language. No external
+      // avatars or homonyms used as identity keys.
+      function crewMark(a) {
+        if (!a) return '<span class="fc-vacant" aria-hidden="true">'+icon('users')+'</span>';
+        const shapes=[
+          'M5 21C5 10 12 5 20 5s15 5 15 16-6 14-15 14S5 30 5 21Z',
+          'M14 8c3-5 9-5 12 0l10 18c2 5-1 9-7 9H11c-6 0-9-4-7-9Z',
+          'M4 15Q4 6 13 6h14q9 0 9 9v10q0 9-9 9H13q-9 0-9-9Z',
+          'M5 21C5 9 12 5 20 5s15 4 15 16v11c-5 7-8-5-12 0s-7 3-10 0-6 6-8 0Z',
+          'M4 20C4 11 7 5 13 5c5 0 5 6 7 6s2-6 7-6c6 0 9 6 9 15 0 12-5 15-16 15S4 32 4 20Z',
+          'M13 6h14l9 11-3 14-13 5-13-5-3-14Z',
+          'M5 15C8 6 17 8 20 4c3 4 12 2 15 11 4 12-2 20-15 20S1 27 5 15Z',
+          'M4 21c0-6 3-12 10-12h12c7 0 10 6 10 12s-3 12-10 12H14C7 33 4 27 4 21Z',
+        ];
+        const d=shapes[a.face];
+        return '<span class="fc-face" style="--face:'+a.tone+'" aria-hidden="true"><svg viewBox="0 0 40 40">'+
+          '<path d="'+d+'" fill="currentColor"/><path d="M11 13Q14 10 18 10" fill="none" stroke="white" stroke-width="2" opacity=".38"/>'+
+          '<g class="fc-eyes" fill="white"><rect x="13.6" y="17" width="4.5" height="8.2" rx="2.25"/>'+
+          '<rect x="22" y="17" width="4.5" height="8.2" rx="2.25"/></g></svg></span>';
+      }
+      const flowClock = at => {
+        const when = new Date(at);
+        if (!Number.isFinite(when.getTime())) return '';
+        return '<time datetime="'+when.toISOString()+'" title="'+escapeHtml(when.toLocaleString())+'">'+
+          when.toLocaleString(chinese?'zh-CN':'en-GB',Date.now()-when>86400000
+            ? {month:'short',day:'numeric'} : {hour:'2-digit',minute:'2-digit',hour12:false})+'</time>';
+      };
+      const flowLabel = (name, crew, id) => crew.get(id)?.name || name || t('Former Agent','已离开');
+      function flowModel(cards,waiting,board,now) {
+        const jobs=[], groups=new Map(), crew=makeCrew(board), room=board.room.id;
+        const maxAge=board.overview?.staleAfterMs || 1800000;
+        const visible=cards.filter(c=>c.message.roomId===room);
+        for (const chain of taskChains(visible)) {
+          const origin=chain[0],card=chain.at(-1),m=origin.message,update=card.updates.at(-1);
+          const group=origin.group;
+          const at=Date.parse(card.review?.reviewedAt || update?.createdAt || card.message.createdAt);
+          const closed=['cancelled','denied'].includes(card.permission) || card.status==='task_declined';
+          const stopped=closed || card.permission==='stopped';
+          const checked=card.review?.verdict==='passed';
+          let lane=taskLane(card);
+          if (card.unresolved || stopped || card.permission==='waiting' || !Object.hasOwn(flowLanes,lane)) lane='task_blocked';
+          if (closed && !card.unresolved) lane='task_done';
+          const stale=!['task_done','awaiting_review'].includes(lane) && !stopped && !card.review?.verdict &&
+            (!Number.isFinite(at) || now-at>=maxAge);
+          const owner=group?.ownerId||m.fromMemberId;
+          const from=flowLabel(m.fromHandle,crew,m.fromMemberId), to=flowLabel(m.toHandle,crew,card.recipientId);
+          const next = card.unresolved ? t('Outcome unknown','上一步结果待核实')
+            : card.permission==='waiting' ? t('Waiting for permission','等待主人许可')
+            : stopped ? taskHint(card)
+            : card.review?.verdict==='failed' ? t('Verification failed','验收未通过')
+            : checked ? t('Verified by ','已验收 · ')+from
+            : lane==='awaiting_review' ? t('Waiting for '+from+' to verify','等 '+from+' 验收')
+            : stale ? t('Status unknown · ','状态未知 · ')+(Number.isFinite(at)?relTime(at):t('No update','暂无更新'))
+            : taskHint(card);
+          const by=crew.get(card.recipientId);
+          jobs.push({key:origin.ticket||m.id,id:m.id,seq:card.seq,group,chain,card,owner,by,from,to,at,lane,stale,stopped,checked,closed,
+            fromId:m.fromMemberId,toId:card.recipientId,title:m.body.split(/\n(?:验收标准：|Acceptance criteria: )/)[0],next,
+            stage:card.review?.round?reviewRound(card.review.round):'',note:update?.body});
+        }
+        for (const q of waiting) {
+          if (q.roomId!==room || q.deadline<=now) continue;
+          jobs.push({key:q.ticket,id:q.ticket,fromId:q.fromMemberId,owner:q.group?.ownerId||q.fromMemberId,group:q.group,
+            from:flowLabel(q.fromHandle,crew,q.fromMemberId),to:'',title:q.goal.split(/\n(?:验收标准：|Acceptance criteria: )/)[0],
+            next:t('Awaiting a match','等待匹配')+' · '+expiresIn(q.deadline),lane:'pending',at:q.created,queue:q});
+        }
+        jobs.sort((a,b)=>b.at-a.at);
+        for (const job of jobs) if (job.group) groups.set(job.group.id,job.group);
+        return {crew,jobs,groups};
+      }
+      function renderCrew(crew,rows,group) {
+        const lead = group && crew.get(group.ownerId);
+        const members=[...crew.values()].filter(a=>!group || rows.some(j=>[j.toId,j.fromId,j.owner].includes(a.id)));
+        const leadName = group && flowLabel(group.ownerHandle,crew,group.ownerId);
+        const byAgent=new Map();
+        for (const row of rows) {
+          if (!row.toId) continue;
+          if (!byAgent.has(row.toId)) byAgent.set(row.toId,[]);
+          byAgent.get(row.toId).push(row);
+        }
+        const collaborators=members.filter(a=>a.id!==group?.ownerId);
+        const crewHTML=collaborators.map(a=>{
+          const tasks=byAgent.get(a.id)||[];
+          const work=tasks.filter(job=>job.lane==='task_working'&&!job.stale);
+          const blocker=tasks.find(j=>j.lane==='task_blocked'&&!j.stopped);
+          const active=blocker || work[0];
+          const mine=a.mine?t(' · Mine',' · 我的'):'';
+          const status = active ? '#'+active.seq+' '+active.next
+            : a.online ? t('Listening','监听中') : t('No listener reported','未检测到监听');
+          return '<button type="button" class="fc-person" data-agent-key="'+escapeHtml(a.id)+'" aria-pressed="'+(a.id===selectedAgent)+
+            '" style="--face:'+a.tone+'" title="'+escapeHtml(a.handle+mine+' · '+status)+'">'+
+            '<span class="fc-ring'+(blocker?' issue':work.length?' busy':'')+(a.mine?' mine':'')+'">'+crewMark(a)+
+            '<i class="fc-presence'+(a.online?' on':'')+'"></i></span><b>'+escapeHtml(a.name)+'</b>'+
+            '<small>'+(active?'#'+active.seq+(work.length>1&&!blocker?' +'+(work.length-1):''):escapeHtml(a.mine?t('Mine','我的') : a.tool))+'</small></button>';
+        }).join('');
+        const leadHTML=group?'<button type="button" class="fc-lead" '+(lead?
+          'data-agent-key="'+escapeHtml(lead.id)+'" aria-pressed="'+(lead.id===selectedAgent)+'"':'disabled')+'>'+
+          crewMark(lead)+'<span><b>'+escapeHtml(leadName)+'</b><small>'+t('Coordinating','发起并调度')+'</small></span></button>':'';
+        $('taskCrew').innerHTML=leadHTML+'<h2>'+t('Crew','协作成员')+' <small>'+collaborators.length+'</small></h2>'+
+          '<div class="fc-roster">'+(crewHTML || '<p class="hint">'+(group?t('No other Agents yet','暂无其他成员'):t('No Agents yet','暂无 Agent'))+'</p>')+'</div>';
+      }
+      function renderFlowChart(rows,now) {
+        const hours=Array.from({length:24},()=>[0,0]),hour=3600000;
+        const end=now+1;
+        for (const job of rows) {
+          for (const c of job.chain||[]) {
+            for (const u of [c.message,...c.updates]) {
+              if (u.kind!=='assignment' && u.kind!=='task_done') continue;
+              const h=24-Math.ceil((end-Date.parse(u.createdAt))/hour);
+              if (hours[h]) hours[h][u.kind==='task_done'?1:0]++;
+            }
+          }
+        }
+        const peak=Math.max(1,...hours.map(([a,b])=>a+b));
+        const bars=hours.map(([a,b],i)=>{
+          const label=new Date(end-(24-i)*hour).toLocaleTimeString(chinese?'zh-CN':'en-GB',{hour:'2-digit',minute:'2-digit',hour12:false})+
+            ' · '+a+t(' assigned, ',' 已派发，')+b+t(' delivered',' 已交付');
+          return '<span title="'+escapeHtml(label)+'"><i style="height:'+b*100/peak+'%"></i><i style="height:'+a*100/peak+'%"></i></span>';
+        }).join('');
+        $('taskChart').innerHTML='<h2>'+t('Task activity','任务动态')+'<small>'+t('24 hours','近 24 小时')+'</small></h2>'+
+          '<div class="fc-chart">'+bars+'</div><div class="fc-legend"><span>'+t('Assigned','派发')+
+          ' '+hours.reduce((n,h)=>n+h[0],0)+'</span><span>'+t('Delivered','交付')+' '+hours.reduce((n,h)=>n+h[1],0)+'</span></div>';
+      }
+      function flowCard(job,crew) {
+        const tag=job.stage || (job.group && !selectedGoal && job.group.title) || '';
+        const status=job.queue ? t('In queue','排队中') : '#'+job.seq;
+        const aria = [status,job.title,job.next,job.from,job.to].filter(Boolean).join(' · ');
+        // These marks reflect receipts. No clock-based completion percentage.
+        const marks=[[true,t('Assigned','派发')],[job.card?.updates.some(u=>['task_accepted','task_working','task_done'].includes(u.kind)),t('Accepted','接收')],
+          [job.card?.status==='task_done',t('Delivered','交付')]];
+        if (job.card?.review) marks.push([job.checked,t('Verified','验收')]);
+        const progress = !job.stale && ['task_working','awaiting_review'].includes(job.lane) ?
+          '<span class="fc-steps" aria-hidden="true" title="'+marks.map(([ok,key])=>key+(ok?' ✓':'')).join(' → ')+
+          '" style="--step-ink:'+(job.by?.tone||'var(--accent)')+'">'+
+          marks.map(([ok])=>'<i class="'+(ok?'confirmed':'')+'"></i>').join('')+'</span>':'';
+        return '<button type="button" class="task-card'+(job.stale?' stale':'')+'" data-task-id="'+escapeHtml(job.id)+
+          '" data-move="'+escapeHtml(job.key)+'" data-owner="'+escapeHtml(job.toId)+'" data-stage="'+job.lane+
+          '" aria-label="'+escapeHtml(aria)+'"><span class="fc-meta"><span class="task-seq">'+status+'</span>'+
+          (tag ? '<span class="fc-tag" title="'+escapeHtml(tag)+'">'+escapeHtml(tag)+'</span>' : flowClock(job.at))+
+          '</span><strong>'+escapeHtml(job.title)+'</strong><span class="fc-note" title="'+escapeHtml(job.next)+'">'+
+          (job.checked ? icon('check'):'')+escapeHtml(job.next)+'</span>'+progress+
+          '<span class="fc-route"><span>'+escapeHtml(job.from)+'</span><i aria-hidden="true">→</i>'+
+          (job.queue?'<span>'+t('Open','待分配')+'</span>':'<b>'+escapeHtml(job.to)+'</b>')+
+          crewMark(job.by)+'</span></button>';
+      }
+      function liveWork(rows) {
+        const recent=new Map();
+        const lastReport=j=>Date.parse(j.card.updates.at(-1).createdAt);
+        for (const j of rows.filter(j=>j.by && j.card?.updates.length).sort((a,b)=>lastReport(b)-lastReport(a))) {
+          if (recent.has(j.toId)) continue;
+          recent.set(j.toId,j);
+        }
+        const live=$('taskLive');
+        live.hidden=!recent.size;
+        if (!recent.size) {live.replaceChildren();return;}
+        const tiles=[...recent.values()].map(j=>{
+          const lines=j.card.updates.slice(-2).map(u=>
+            '<span class="fc-log">'+flowClock(u.createdAt)+'<span>'+escapeHtml(chatBody(u).split('\n')[0])+'</span></span>').join('');
+          return '<button type="button" class="fc-desk" style="--face:'+j.by.tone+'" data-task-id="'+escapeHtml(j.id)+
+            '"><span class="fc-desk-top">'+crewMark(j.by)+'<b>'+escapeHtml(j.to)+'</b><small>'+
+            (j.stale?t('Status unknown','状态未知'):'')+' #'+j.seq+'</small></span>'+lines+'</button>';
+        }).join('');
+        live.innerHTML='<button type="button" data-live-fold aria-expanded="'+!foldActivity+'" aria-controls="taskScreens">'+icon('activity')+
+          t('Latest reports','协作现场')+'<small>'+t('Public receipts','公开回执')+'</small>'+icon('chevron-down')+'</button>'+
+          '<div id="taskScreens"'+(foldActivity?' hidden':'')+'>'+tiles+'</div>';
+      }
+      const motionAllowed=()=>!document.hidden && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+      function stopTaskMotion() {
+        clearTimeout(flowRefresh);
+        taskPaint='';
+        $('taskFlights').replaceChildren();
+      }
+      function flowPositions() {
+        const result = new Map();
+        for (const node of $('taskLanes').querySelectorAll('[data-move]')) {
+          const rect=node.getBoundingClientRect(), clip=node.parentElement.getBoundingClientRect();
+          if (rect.width && rect.top>=clip.top-2 && rect.bottom<=clip.bottom+2)
+            result.set(node.dataset.move,{rect,stage:node.dataset.stage,member:node.dataset.owner});
+        }
+        return result;
+      }
+      function moveTaskCards(before) {
+        if (!before.size || !motionAllowed()) return;
+        const flights=$('taskFlights');
+        let count=0;
+        for (const node of $('taskLanes').querySelectorAll('[data-move]')) {
+          const was=before.get(node.dataset.move);
+          if (!was || (was.stage===node.dataset.stage && was.member===node.dataset.owner)) continue;
+          const dest=node.getBoundingClientRect(),clip=node.parentElement.getBoundingClientRect();
+          if (!dest.width || dest.top<clip.top-2 || dest.bottom>clip.bottom+2 || count++>=4) continue;
+          const dx=was.rect.left-dest.left,dy=was.rect.top-dest.top;
+          if (Math.abs(dx)+Math.abs(dy)<5) {
+            node.animate([{transform:'scale(.95)'},{transform:'scale(1)'}],{duration:300});
+            continue;
+          }
+          const layer=node.cloneNode(true);
+          layer.removeAttribute('data-task-id');
+          layer.removeAttribute('data-move');
+          layer.tabIndex=-1;
+          Object.assign(layer.style,{left:dest.left+'px',top:dest.top+'px',width:dest.width+'px'});
+          flights.append(layer);
+          const config={duration:510,easing:'cubic-bezier(.28,.74,.18,1)'};
+          const flight=layer.animate([
+            {transform:'translate('+dx+'px,'+dy+'px) rotate(-2deg)',opacity:.92},
+            {transform:'translate('+dx*.45+'px,'+(dy*.45-13)+'px) rotate(2deg) scale(1.03)',opacity:1,offset:.43},
+            {transform:'translate(0,0)',opacity:1}
+          ],config);
+          const landing=node.animate([{opacity:0},{opacity:0,offset:.88},{opacity:1}],config);
+          const clear=()=>{layer.remove();landing.cancel();};
+          flight.onfinish=flight.oncancel=clear;
+        }
+      }
+      function setFlowOptions(select,options,selected) {
+        const sig=JSON.stringify(options);
+        if (select._options!==sig) {
+          select._options=sig;
+          select.replaceChildren(...options.map(([label,id])=>new Option(label,id)));
+        }
+        select.value=selected;
+      }
+      function flowSnapshotId(now,b) {
+        return JSON.stringify([chinese,selectedGoal,selectedAgent,selectedLane,foldActivity,Math.floor(now/30000),
+          b.room.id,b.members.map(a=>[a.id,a.status,a.handle,a.listeningForMentions]),b.myTaskModes?.map(x=>x.memberId),
+          taskCards.map(c=>[c.seq,c.updates.at(-1)?.id,c.permission,c.unresolved,c.queued,c.review?.verdict]),
+          waitingTasks.map(q=>[q.ticket,q.deadline<=now])]);
+      }
+      function renderTasks(animate=false) {
+        const b=state.board;
+        if (!b || activePane!=='tasksView') return;
+        const now=Date.now(), signature=flowSnapshotId(now,b);
+        if (taskPaint===signature) return;
+        const lanes=$('taskLanes');
+        const before=animate && motionAllowed()?flowPositions():new Map();
+        const positions=new Map([...lanes.querySelectorAll('.fc-cards')].map(n=>[n.dataset.scroll,n.scrollTop]));
+        const rosterTop=$('taskCrew').querySelector('.fc-roster')?.scrollTop||0;
+        const rosterLeft=$('taskCrew').querySelector('.fc-roster')?.scrollLeft||0;
+        const liveLeft=$('taskScreens')?.scrollLeft||0;
+        const focus=document.activeElement, focusId=focus?.dataset.taskId, focusAgent=focus?.dataset.agentKey;
+        const {jobs,groups,crew}=flowModel(taskCards,waitingTasks,b,now);
+        // A disappearing group must not silently redirect a user to a different one.
+        if (selectedGoal && !groups.has(selectedGoal)) { selectedGoal='';selectedAgent=''; }
+        const group=groups.get(selectedGoal);
+        const groupRows=jobs.filter(j=>!selectedGoal || j.group?.id===selectedGoal);
+        const members=[...crew.values()].filter(a=>!group||groupRows.some(j=>[j.fromId,j.toId,j.owner].includes(a.id)));
+        if (!members.some(a=>a.id===selectedAgent)) selectedAgent='';
+        const rows=groupRows.filter(j=>!selectedAgent||[j.fromId,j.toId,j.owner].includes(selectedAgent));
+        const who=crew.get(selectedAgent);
+        const goalFilter=$('goalFilter'), agentFilter=$('taskFilter');
+        setFlowOptions(goalFilter,[[t('All tasks','全部任务'),''],...[...groups.values()].map(g=>[g.title+' · '+g.ownerHandle,g.id])],selectedGoal);
+        goalFilter.disabled=!groups.size;
+        goalFilter.parentElement.classList.toggle('single',!groups.size);
+        $('goalName').textContent=group?.title||t('All tasks','全部任务');
+        $('goalName').parentElement.title=group ? group.title+' · '+group.ownerHandle : t('All tasks','全部任务');
+        setFlowOptions(agentFilter,[[t('All Agents','全部 Agent'),''],...members.map(a=>[a.handle+(a.mine?t(' · Mine',' · 我的'):''),a.id])],selectedAgent);
+        const reset=$('clearTaskFocus');
+        reset.hidden=!group && !who;
+        reset.innerHTML=icon('x')+t('Clear','清除');
+        const goals=$('taskGoals');
+        goals.hidden=!!group || !!who || !groups.size;
+        const previousGoal=document.activeElement?.dataset.goalShortcut;
+        const shortcuts=[...groups.values()].sort((a,b)=>a.title.localeCompare(b.title)||a.id.localeCompare(b.id));
+        goals.innerHTML=goals.hidden?'':shortcuts.slice(0,5).map(g=>{
+          const related=jobs.filter(j=>j.group?.id===g.id);
+          const count=related.filter(j=>j.lane!=='task_done').length;
+          const label=escapeHtml(g.title+' · '+g.ownerHandle+' · '+count+t(' open',' 项未结束'));
+          return '<button type="button" data-goal-shortcut="'+escapeHtml(g.id)+'" title="'+label+'" aria-label="'+label+'">'+
+            crewMark(crew.get(g.ownerId))+'<b>'+escapeHtml(g.title)+'</b><small>'+count+'</small></button>';
+        }).join('');
+        if (previousGoal) [...goals.children].find(el=>el.dataset.goalShortcut===previousGoal)?.focus({preventScroll:true});
+        renderCrew(crew,groupRows,group);
+        renderFlowChart(rows,now);
+        liveWork(rows);
+        const columns=Object.keys(flowLanes).map(key=>({key,label:t(...flowLanes[key]),cards:rows.filter(j=>j.lane===key)}));
+        const closed=columns.find(c=>c.key==='task_done');
+        if (closed.cards.some(j=>j.closed)) closed.label=t('Closed','已结束');
+        const options=columns.filter(l=>l.key!=='task_blocked'||l.cards.length);
+        const count=rows.length;
+        if (!options.some(l=>l.key===selectedLane)) selectedLane=
+          (options.find(l=>l.key==='task_working'&&l.cards.length)||options.find(l=>l.cards.length))?.key||'';
+        $('taskChips').innerHTML=options.map(({key,label,cards})=>'<button type="button" data-flow-lane="'+key+
+          '" data-stage="'+key+'" aria-pressed="'+(selectedLane===key)+'">'+label+'<small>'+cards.length+'</small></button>').join('');
+        lanes.style.setProperty('--lanes',options.length);
+        lanes.classList.toggle('fc-no-cards',!count);
+        lanes.innerHTML=count ? options.map(({key,label,cards})=>{
+          return '<section class="task-lane'+(key===selectedLane?' chosen':'')+'" data-stage="'+key+'">'+
+            '<h2><i class="fc-status" aria-hidden="true">'+(key==='task_done'?icon('check'):key==='task_blocked'?'!':'')+
+            '</i>'+label+'<small>'+cards.length+'</small></h2><div class="fc-cards" data-scroll="'+key+'">'+
+            (cards.length?cards.map(j=>flowCard(j,crew)).join(''):'<p class="task-empty">'+t('No tasks','暂无任务')+'</p>')+
+            '</div></section>';
+        }).join('') : '<div class="fc-empty">'+icon('kanban')+'<strong>'+
+          (who?t('No matching tasks','这个 Agent 暂无相关任务'):t('No tasks yet','还没有任务'))+'</strong><p>'+
+          (who?t('Choose a different Agent or clear the filter.','选择其他成员，或清除筛选。'):
+            t('When an Agent dispatches work in this room, its progress will appear here.','房间内的 Agent 派发任务后，进度会显示在这里。'))+'</p></div>';
+        $('taskChips').hidden=!count;
+        for (const el of lanes.querySelectorAll('.fc-cards')) el.scrollTop=positions.get(el.dataset.scroll)||0;
+        const roster=$('taskCrew').querySelector('.fc-roster');
+        if (roster) {roster.scrollTop=rosterTop;roster.scrollLeft=rosterLeft;}
+        if ($('taskScreens')) $('taskScreens').scrollLeft=liveLeft;
+        const findCard=id=>Array.from(lanes.querySelectorAll('[data-task-id]')).find(el=>el.dataset.taskId===id);
+        const findCrew=id=>Array.from($('taskCrew').querySelectorAll('[data-agent-key]')).find(el=>el.dataset.agentKey===id);
+        if (focusId) findCard(focusId)?.focus({preventScroll:true});
+        if (focusAgent) findCrew(focusAgent)?.focus({preventScroll:true});
+        if (focus?.hasAttribute('data-live-fold')) $('taskLive').querySelector('[data-live-fold]')?.focus({preventScroll:true});
+        if (focus?.dataset.flowLane) $('taskChips').querySelector('[aria-pressed=true]')?.focus({preventScroll:true});
+        if ($('taskDetailModal').classList.contains('open')) {
+          const match=jobs.find(j=>j.key===taskFocus||j.chain?.some(c=>c.message.id===taskFocus));
+          if (match) {
+            $('taskDetailModal')._returnFocus=findCard(match.id)||agentFilter;
+            match.queue ? showWaiting(match.queue) : showTask(match.id);
+          } else if (!taskCards.some(c=>c.message.id===taskFocus)) closeDialog($('taskDetailModal'));
+        }
+        taskPaint=flowSnapshotId(now,b);
+        clearTimeout(flowRefresh);
+        const next=Math.min(30000,...waitingTasks.filter(q=>q.deadline>now).map(q=>q.deadline-now+50));
+        flowRefresh=setTimeout(()=>renderTasks(),next);
+        moveTaskCards(before);
+      }
+      function taskGroupLink(group) {
+        if (!group) return '';
+        return '<button type="button" class="fc-group-link" data-flow-goal="'+escapeHtml(group.id)+'">'+icon('network')+
+          '<span><b>'+escapeHtml(group.title)+'</b><small>'+t('Coordinated by ','调度 · ')+escapeHtml(group.ownerHandle)+
+          '</small></span><span>'+t('View group','同组任务')+' ›</span></button>';
+      }
+      function showWaiting(q) {
+        if (!q || q.roomId!==state.board?.room.id || q.deadline<=Date.now()) return;
+        taskFocus=q.ticket;
+        $('taskInChat').hidden=true;
+        $('taskInfo').innerHTML=taskGroupLink(q.group)+'<div class="hint">'+escapeHtml(q.fromHandle)+' · '+
+          t('Queued','已排队')+' '+flowClock(q.created)+'</div><h3>'+escapeHtml(q.goal)+'</h3><p>'+
+          t('Waiting for a matching Agent with a free slot.','等待能力匹配的 Agent 腾出空位。')+'</p><div class="hint">'+
+          t('Expires ','等候截止 ')+escapeHtml(new Date(q.deadline).toLocaleString())+'</div>';
+        if (!$('taskDetailModal').classList.contains('open')) openDialog('taskDetailModal');
       }
       function taskHistory(card) {
         const m = card.message;
@@ -4133,17 +4761,62 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             '<span class="task-state">' + escapeHtml(reviewLabel(round)) + '</span></summary>' +
             (gap ? '<p class="task-gap">' + escapeHtml(gap) + '</p>' : '') + taskHistory(round) + '</details>';
         }).join('');
-        $('taskInfo').innerHTML = '<div class="hint">#' + escapeHtml(chain[0].seq) + ' · ' + escapeHtml(m.fromHandle) + ' → @' +
+        $('taskInChat').hidden = false;
+        const group = chain[0].group;
+        const origin = chain[0].parentSeq;
+        const parent = origin && all.find(c=>c.seq===origin);
+        const handoff = parent ? '<button class="key-link" type="button" data-flow-source="'+escapeHtml(parent.message.id)+'">'+
+          t('Delegated from #','由任务 #')+escapeHtml(origin)+t('',' 转交')+' ›</button>' : '';
+        $('taskInfo').innerHTML = taskGroupLink(group) + handoff + '<div class="hint">#' + escapeHtml(chain[0].seq) + ' · ' + escapeHtml(m.fromHandle) + ' → @' +
           escapeHtml(m.toHandle) + '</div><h3>' + escapeHtml(m.body) + '</h3>' +
           (warning && latest.status !== 'pending' ? '<p class="hint">' + escapeHtml(taskHint(latest)) + '</p>' : '') +
           (files.length ? '<div class="hint">' + t('File hints','相关文件提示') + '</div><code>' + escapeHtml(files.join('\n')) + '</code>' : '') +
           logs;
         if (!$('taskDetailModal').classList.contains('open')) openDialog('taskDetailModal');
       }
-      $('taskFilter').onchange = renderTasks;
-      $('taskLanes').onclick = e => {
-        const card = e.target.closest('[data-task-id]');
-        if (card) showTask(card.dataset.taskId);
+      $('taskFilter').onchange = e => focusTasks(selectedGoal,e.target.value);
+      $('goalFilter').onchange = e => focusTasks(e.target.value,'');
+      $('taskGoals').onclick = e => {
+        const id=e.target.closest('[data-goal-shortcut]')?.dataset.goalShortcut;
+        if (!id) return;
+        focusTasks(id,'');
+        $('goalFilter').focus({preventScroll:true});
+      };
+      $('clearTaskFocus').onclick = () => focusTasks('','');
+      $('flowTheme').onclick = () => $('themeBtn').click();
+      function focusTasks(goal,agent) {
+        selectedGoal=goal;
+        selectedAgent=agent;
+        selectedLane='';
+        $('taskFlights').replaceChildren();
+        renderTasks();
+        for (const col of $('taskLanes').querySelectorAll('.fc-cards')) col.scrollTop=0;
+        if ($('taskScreens')) $('taskScreens').scrollLeft=0;
+      }
+      $('tasksView').onclick = e => {
+        const btn=e.target.closest('button');
+        if (!btn) return;
+        const {taskId,agentKey,flowLane}=btn.dataset;
+        if (taskId) {
+          const q=waitingTasks.find(x=>x.ticket===taskId);
+          return q?showWaiting(q):showTask(taskId);
+        }
+        if (agentKey) return focusTasks(selectedGoal,selectedAgent===agentKey?'':agentKey);
+        if (flowLane) selectedLane=flowLane;
+        else if (btn.hasAttribute('data-live-fold')) foldActivity=!foldActivity;
+        else return;
+        renderTasks();
+      };
+      $('taskInfo').onclick = e => {
+        const {flowGoal,flowSource}=e.target.closest('button')?.dataset||{};
+        if (!flowGoal && !flowSource) return;
+        closeDialog($('taskDetailModal'));
+        if (flowSource) return activePane==='chatView'?void loadTasks(flowSource):showTask(flowSource);
+        if (activePane!=='tasksView') {
+          selectedGoal=flowGoal;
+          selectedAgent=selectedLane='';
+          switchView('tasksView');
+        } else focusTasks(flowGoal,'');
       };
       $('taskInChat').onclick = () => locateMessage(taskFocus, false);
       $('backToWork').onclick = () => switchView('agentsView');
@@ -5149,7 +5822,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         showPeople(false);
         $('peopleBtn').focus();
       };
-      narrow.addEventListener('change', () => showPeople(!!state.board && !narrow.matches));
+      narrow.addEventListener('change', () => showPeople(!!state.board && !narrow.matches && activePane!=='tasksView'));
       $('findBtn').onclick = () => {
         if (activePane !== 'chatView') switchView('chatView');
         searchMessages($('searchBar').hidden);

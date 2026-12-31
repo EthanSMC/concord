@@ -14,6 +14,8 @@ import { TaskPermissions } from './task-permissions.js';
 import { TaskReviews } from './task-reviews.js';
 import { CapabilityDirectory } from './capabilities.js';
 import { WorkRouting } from './work-routing.js';
+import { WorkQueue } from './work-queue.js';
+import { TaskGroups } from './task-groups.js';
 import { RoomFollow } from './follow.js';
 import { NativeHosts } from './native-host.js';
 import { ProjectAdmission } from './admission.js';
@@ -108,6 +110,8 @@ export class ChannelStore {
   private db: DatabaseSync;
   readonly capabilities = new CapabilityDirectory(this);
   readonly workRouting: WorkRouting;
+  readonly workQueue: WorkQueue;
+  readonly taskGroups: TaskGroups;
   readonly reviews: TaskReviews;
   readonly follow: RoomFollow;
   readonly admission: ProjectAdmission;
@@ -172,6 +176,8 @@ export class ChannelStore {
     this.permissions = new TaskPermissions(this.db, this);
     this.reviews = new TaskReviews(this.db, this);
     this.workRouting = new WorkRouting(this.db, this);
+    this.workQueue = new WorkQueue(this.db, this);
+    this.taskGroups = new TaskGroups(this.db);
     this.network = new AgentNetwork(this.db, this, this.queued);
     this.follow = new RoomFollow(this.db, this);
     this.sessionDevices = new SessionDevices(this.db, this);
@@ -704,6 +710,10 @@ export class ChannelStore {
     this.recordEvent(m.roomId,'room_updated',m.handle,null,'Task review updated',{reviewedTask:seq},events);
   }
 
+  queueChanged(room:string, events:ChannelEvent[]) {
+    this.recordEvent(room,'room_updated','system',null,'Task queue updated',{queueChanged:true},events);
+  }
+
   revokeMember(roomId: string, memberId: string, pending?: ChannelEvent[]): boolean {
     const member = this.getMemberById(memberId);
     if (!member || member.roomId !== roomId || member.revokedAt) {
@@ -776,6 +786,7 @@ export class ChannelStore {
       { branch, task, status, ...(status === 'offline' && input.finished && { finished: true }) }
     );
 
+    if (offer && !input.finished) this.workQueue.wake(member.roomId);
     const updated = this.getMemberById(member.id)!;
     const { token: _token, ...pub } = updated;
     return pub;
@@ -1316,9 +1327,10 @@ export class ChannelStore {
       relatedScopes?: string[];
       assignment?: { recipient: string; repoUrl: string | null; byAdmin?: true; protocol?: 'receipt-v1' | 'signing-v1'; deliveryKey?: string };
     },
-    pending?: ChannelEvent[]
+    pending?: ChannelEvent[],
+    touchSender = true
   ): Message & { notifiedAgents: number } {
-    if (input.fromMemberId) {
+    if (input.fromMemberId && touchSender) {
       this.touchMember(input.fromMemberId);
     }
     const id = randomId('msg', 6);
@@ -1422,6 +1434,7 @@ export class ChannelStore {
       "SELECT * FROM messages WHERE room_id = ? AND reply_to = ? AND from_member_id = ? " +
       "AND kind IN ('task_accepted', 'task_declined', 'task_working', 'task_blocked', 'task_done') ORDER BY seq"
     );
+    const ticket = this.db.prepare('SELECT ticket,created FROM work_queue WHERE room=? AND seq=?');
     const tasks = rows.map(row => {
       const { message, assignment } = JSON.parse(String(row.payload_json)) as {
         message: Message; assignment: { recipient: string };
@@ -1429,12 +1442,17 @@ export class ChannelStore {
       const updates = progress.all(roomId, message.id, assignment.recipient).map(r => this.mapMessage(r));
       const rule=this.permissions.row(Number(row.seq));
       const review=this.reviews.get(Number(row.seq));
+      const queuedEntry = ticket.get(roomId,Number(row.seq));
+      const group = this.taskGroups.forTask(roomId,Number(row.seq));
       return { seq: Number(row.seq), recipientId: assignment.recipient, message, updates, status: updates.at(-1)?.kind ?? 'pending',
+        ...(group && {group}), ...(rule?.parent && {parentSeq:rule.parent}),
+        ...(queuedEntry && {ticket:queuedEntry.ticket,enqueuedAt:queuedEntry.created}),
         ...(review && {review}),
         ...(rule && {permission:this.permissions.state(rule),unresolved:this.permissions.unresolved(rule.seq)}),
         queued: !updates.length && this.queued.has(message.id) };
     });
-    return { tasks, before: more ? tasks.at(-1)!.seq : null };
+    return { tasks, before: more ? tasks.at(-1)!.seq : null,
+      ...(before === Number.MAX_SAFE_INTEGER && {waiting:this.workQueue.waiting(roomId)}) };
   }
 
   // Read by immutable message sequence. Other rooms and concurrent new posts
@@ -1649,8 +1667,8 @@ export class ChannelStore {
     planReceipts?: { taskSeq: number; eventSeq: number; status: string }[];
     listenerNotice?: { version: string; seq: number; body: string } }> {
     this.touchMember(member.id);
-    if (options.mentionsOnly && options.includeAssignments && options.includeReceipts) this.workRouting.heartbeat(member);
     const sinceSeq = options.sinceSeq ?? this.getLatestEventSeq(member.roomId);
+    if (options.mentionsOnly && options.includeAssignments && options.includeReceipts) this.workRouting.heartbeat(member);
     const timeoutMs = Math.min(Math.max((options.timeoutSeconds ?? 25) * 1000, 500), 55_000);
     const onlyForMe = Boolean(options.onlyForMe);
     const mentionsOnly = Boolean(options.mentionsOnly);

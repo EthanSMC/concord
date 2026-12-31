@@ -4,11 +4,12 @@ import { requireAccess } from './admission-proof.js';
 import { githubRepoUrl } from './repository.js';
 import type { ChannelStore } from './store.js';
 import { taskProgressLabels } from './task-permissions.js';
+import { groupInput, type TaskGroup } from './task-groups.js';
 import { requirements, routeDigest, type Requirements } from './work-routing.js';
 import type { ChannelEvent, Member, Message } from './types.js';
 
 // These are optional references for a peer, never paths to open or claim.
-function taskFiles(files: unknown) {
+export function taskFiles(files: unknown) {
   if (!Array.isArray(files) || files.length > 32 ||
       files.some(path => typeof path !== 'string' || !path || path.length > 256 ||
         /[\x00-\x1f\x7f\\:*?"<>|[\]{}]/.test(path) || path.startsWith('-') ||
@@ -19,7 +20,7 @@ function taskFiles(files: unknown) {
   return [...new Set<string>(files)];
 }
 
-function publicText(text: unknown) {
+export function publicText(text: unknown) {
   if (typeof text !== 'string' || !text.trim() || text.length > 2000 ||
       /(?:\/Users\/|\/home\/|[a-z]:\\Users\\|\.concord[/\\])|authorization\s*:\s*bearer\s|\b(?:password|api[_ -]?key|secret)\s*[:=]\s*\S+/i.test(text) ||
       /(?:cadm|cjoin|cc|chuman|clogin|cbrowser|cnet)_[\w-]{12,}|#local=|PRIVATE KEY|(?:gh[pousr]_|github_pat_|sk-)[\w-]{10,}|[\0-\x08\x0b-\x1f\x7f]/i.test(text)) {
@@ -37,7 +38,7 @@ function roomSummary(value: unknown) {
   catch (error) { if (!(error instanceof InputError)) throw error; }
 }
 
-function deliveryId(sender: Member, requestId: unknown) {
+export function deliveryId(sender: Member, requestId: unknown) {
   if (typeof requestId !== 'string' || !/^[a-zA-Z0-9._-]{1,96}$/.test(requestId)) {
     throw new InputError('Invalid task request ID.');
   }
@@ -58,13 +59,14 @@ export function dispatchStatus(store: ChannelStore, sender: Member, requestId: u
 }
 
 type AssignmentInput = {
-  reviewMode?: unknown; reworkOf?: unknown;
+  reviewMode?: unknown; reworkOf?: unknown; group?: unknown;
   to?: unknown; task?: unknown; files?: unknown; recipientId?: unknown; repoUrl?: unknown; requestId?: unknown; forwardOf?: unknown;
 };
 
 // REST and MCP clients without a request identifier still get safe replay
 // semantics. An intentional repeat of identical work needs a new request ID.
 export function submitTask(store:ChannelStore, sender:Member, input:AssignmentInput & { requirements?:unknown }) {
+  if (input.group!==undefined && input.requestId===undefined) throw new InputError('Grouped work requires a stable request ID.');
   if ((input.reviewMode !== undefined && input.reviewMode !== 'review' && input.reviewMode !== 'rework') ||
       (input.reworkOf !== undefined && (input.reviewMode !== 'rework' || input.requirements !== undefined)) ||
       ((input.reviewMode !== undefined || input.reworkOf !== undefined) && input.requestId === undefined)) {
@@ -93,7 +95,7 @@ function routeTask(store: ChannelStore, sender: Member, input: AssignmentInput &
       actor.agentTool === 'human' || store.admission.directOnly(actor.id)) {
     throw new InputError('An active room agent is required.');
   }
-  if (Object.keys(input).some(key => !['to','task','files','repoUrl','requestId','forwardOf','requirements','reviewMode'].includes(key))) {
+  if (Object.keys(input).some(key => !['to','task','files','repoUrl','requestId','forwardOf','requirements','reviewMode','group'].includes(key))) {
     throw new InputError('Unexpected task fields.');
   }
   const task = publicText(input.task);
@@ -105,13 +107,16 @@ function routeTask(store: ChannelStore, sender: Member, input: AssignmentInput &
     throw new InputError('Unknown parent task.');
   }
   const criteria = routeDigest(query);
+  const group = groupInput(input.group,parent!==null);
   const requestId = input.requestId === undefined ? 'auto-' + createHash('sha256').update(
     JSON.stringify(['route-v1',actor.roomId,actor.id,criteria,task,files,parent])
   ).digest('hex') : input.requestId;
   const deliveryKey = deliveryId(actor, requestId);
+  store.workQueue.checkImmediate(deliveryKey);
   const existing = store.findAssignment(actor.roomId, deliveryKey);
   if (existing) {
     store.reviews.checkReplay(existing.seq,input.reviewMode,input.reworkOf);
+    store.taskGroups.checkReplay(existing.seq,actor,group,parent!==null);
     const job = store.permissions.row(existing.seq);
     const route = store.workRouting.prior(existing.seq);
     if (!route || route.criteria !== criteria || !job || job.sender !== actor.id || job.goal !== task ||
@@ -124,7 +129,7 @@ function routeTask(store: ChannelStore, sender: Member, input: AssignmentInput &
   const selected = store.workRouting.choose(actor,query,{task,files,parent,repo});
   if (!selected) return {sent:false, state:'unassigned', reason:'no_available_match', requestId} as const;
   const result = enqueue(store,actor,{to:selected.handle,recipientId:selected.id,task,files,
-    requestId,repoUrl:repo,forwardOf:parent ?? undefined,reviewMode:input.reviewMode},events);
+    requestId,repoUrl:repo,forwardOf:parent ?? undefined,reviewMode:input.reviewMode,group},events);
   store.workRouting.remember(result.seq,query,selected.reason);
   return {...result,selection:{reason:selected.reason,profile:query.profile}};
 }
@@ -133,7 +138,19 @@ export function assignTask(store: ChannelStore, sender: Member, input: Assignmen
   return store.intake.atomic(events => enqueue(store, sender, input, events));
 }
 
-function enqueue(store: ChannelStore, sender: Member, input: AssignmentInput, events: ChannelEvent[]) {
+// Only the queue can supply a pre-reserved delivery key. This argument is
+// separate from the untrusted assignment body, including for direct clients.
+export function dispatchFromQueue(store: ChannelStore, sender: Member, key: string,
+  goal: {task:string; files:string[]; repo:string|null; reviewMode?:string; group?:TaskGroup}, query:Requirements, events:ChannelEvent[]) {
+  const selected = store.workRouting.choose(sender,query,{...goal,parent:null});
+  if (!selected) return null;
+  const result = enqueue(store,sender,{to:selected.handle,recipientId:selected.id,task:goal.task,
+    files:goal.files,repoUrl:goal.repo,reviewMode:goal.reviewMode,group:goal.group},events,key);
+  store.workRouting.remember(result.seq,query,selected.reason);
+  return result.seq;
+}
+
+function enqueue(store: ChannelStore, sender: Member, input: AssignmentInput, events: ChannelEvent[], reservedKey?:string) {
   const current = store.getMemberByToken(sender.token);
   if (sender.revokedAt || !current || current.id !== sender.id || current.roomId !== sender.roomId ||
       current.agentTool === 'human') throw new InputError('An active room agent is required.');
@@ -148,17 +165,21 @@ function enqueue(store: ChannelStore, sender: Member, input: AssignmentInput, ev
   if (input.repoUrl !== undefined && input.repoUrl !== repoUrl) throw new InputError('The room repository has changed.');
   const task = publicText(input.task);
   const files = input.files === undefined ? [] : taskFiles(input.files);
-  if (Object.keys(input).some(k=>!['to','task','files','recipientId','repoUrl','requestId','forwardOf','fromHandle','fromMemberId','byAdmin','reviewMode','reworkOf'].includes(k))) {
+  if (Object.keys(input).some(k=>!['to','task','files','recipientId','repoUrl','requestId','forwardOf','fromHandle','fromMemberId','byAdmin','reviewMode','reworkOf','group'].includes(k))) {
     throw new InputError('Unexpected task fields.');
   }
   const parent = input.forwardOf === undefined ? null : input.forwardOf;
   if (parent !== null && (typeof parent !== 'number'||!Number.isSafeInteger(parent)||parent<1)) throw new InputError('Unknown parent task.');
-  let deliveryKey: string | undefined;
+  const inherited = parent!==null || input.reworkOf!==undefined;
+  const group = groupInput(input.group,inherited);
+  let deliveryKey = reservedKey;
   if (input.requestId !== undefined) {
     deliveryKey = deliveryId(sender, input.requestId);
+    store.workQueue.checkImmediate(deliveryKey);
     const previous = store.findAssignment(sender.roomId, deliveryKey);
     if (previous) {
       store.reviews.checkReplay(previous.seq,input.reviewMode,input.reworkOf);
+      store.taskGroups.checkReplay(previous.seq,current,group,inherited);
       if (store.workRouting.prior(previous.seq)) throw new InputError('This request ID already belongs to a different task.');
       const privateTask=store.permissions.row(previous.seq);
       if (privateTask ? (privateTask.receiver!==receiver.id || privateTask.goal!==task ||
@@ -176,10 +197,11 @@ function enqueue(store: ChannelStore, sender: Member, input: AssignmentInput, ev
     kind: 'assignment', fromMemberId: sender.id, fromHandle: current.handle, fromTool: current.agentTool,
     toHandle: receiver.handle, body: task, relatedScopes: [],
     assignment: { recipient: receiver.id, repoUrl, protocol: 'receipt-v1', deliveryKey },
-  }, events);
+  }, events, !reservedKey);
   const seq=store.getLatestEventSeq(sender.roomId);
   store.permissions.add(seq,message.id,current,receiver.id,repoUrl,task,files,parent,permission);
   store.reviews.track(seq,input.reviewMode,input.reworkOf);
+  store.taskGroups.link(seq,current,group,repoUrl,parent ?? (typeof input.reworkOf==='number' ? input.reworkOf : null));
   return { seq, message, reused: false, receipt:taskReceipt(store,current,seq) };
 }
 
