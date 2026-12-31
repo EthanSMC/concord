@@ -148,7 +148,9 @@ test('network, room progress, messages, live tasks and REST share the same publi
 });
 
 test('actual hosted member-row renderer keeps the chat-only host controls after adding portraits',()=>{
-  const page=withNativeHosts(html);
+  // The renderer is identical on LF and CRLF checkouts. Normalize its
+  // source before locating a fragment that spans two lines.
+  const page=withNativeHosts(html).replace(/\r\n/g,'\n');
   const render=new Function('m','admin','state',[
     renderer,'const b=state.board, labels={}, connectedListener=()=>false, availability=()=>"", roomWorkspace={}, relTime=()=>"",workLabel=()=>"";',
     fragment(page,'function isNativeHost(tool)','let nativeReadSerial='),
