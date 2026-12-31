@@ -1101,7 +1101,60 @@
         #taskFilter { max-width:110px }
       }
       @container task-tools (max-width:549px) { #taskGoals { display:none } }
-      #taskStatus { padding:14px 20px 0 }
+      #taskStatus { padding:9px 16px 0; color:var(--amber) }
+      #taskSync { display:flex; justify-content:space-between; align-items:center; flex:none; gap:10px;
+        padding:8px clamp(12px,1.4cqw,24px) 0; color:var(--muted); font-size:11.5px }
+      #taskScope { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+      #reloadTasks { display:flex; flex:none; align-items:center; gap:7px; min-height:24px; padding:2px 6px;
+        font:inherit; font-variant-numeric:tabular-nums; border-radius:7px; color:var(--muted) }
+      #reloadTasks svg { width:14px; height:14px }
+      #reloadTasks:hover { background:var(--wash); color:var(--accent) }
+      #reloadTasks[disabled] svg { opacity:.5 }
+      #roomFind { display:flex; align-items:center; gap:7px; margin-left:auto; min-width:45px;
+        flex:0 1 275px; color:var(--muted); height:34px; padding:0 9px; background:var(--panel);
+        border-radius:9px; border:1px solid var(--border); font-weight:440 }
+      #roomFind:focus-within { outline:2px solid var(--accent); outline-offset:1px }
+      #roomFind svg { width:15px; height:15px; flex:none }
+      #roomQuery { min-width:0; width:100%; flex:1; background:none; border:none; outline:0; font-size:12px; color:var(--text); padding:0 }
+      #taskTools .spacer { display:none }
+      #taskTools .goal-select { max-width:32%; flex-shrink:0 }
+      @container task-tools (max-width:795px) { #taskTools #taskGoals { display:none } }
+      @container task-tools (max-width:500px) {
+        #roomFind { padding:0 6px; gap:4px; flex-grow:1 }
+        #roomQuery::placeholder {font-size:11px}
+        #taskTools #taskFilter { width:27%; padding-inline:5px }
+        #taskTools .goal-select { max-width:28%; font-size:12px; padding-inline:2px }
+      }
+      @container task-tools (max-width:335px) {
+        #roomFind svg,.goal-select svg {display:none}
+        #taskTools #taskFilter {max-width:82px}
+      }
+      @container flow (max-width:565px) {
+        #taskSync { padding:4px 10px 0; font-size:10.5px; gap:4px }
+        #taskScope { white-space:normal; line-height:1.4 }
+      }
+      #taskInfo h3 { font-size:16px; font-weight:620; line-height:1.5; white-space:pre-wrap }
+      .preview-original { border:1px solid var(--border); background:var(--panel); border-radius:10px; font-size:13px }
+      .preview-original summary { padding:10px 12px; color:var(--accent); font-weight:520 }
+      .preview-original p { padding:0 12px 13px; white-space:pre-wrap; overflow-wrap:anywhere }
+      #taskInfo .task-log li p { max-height:12em; overflow:auto }
+      .fc-abstract { margin-right:auto; color:var(--muted); font-size:10px; white-space:nowrap }
+      .fc-meta time { flex:none; white-space:nowrap; font-variant-numeric:tabular-nums }
+      .task-lane h2 { white-space:nowrap }
+      .fc-roster .fc-person small {font-family:inherit;letter-spacing:0}
+      .fc-desk-top small {max-width:58%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+      .fc-log time {flex:none}
+      .task-lane .task-card strong { -webkit-line-clamp:3; font-weight:590 }
+      .task-lane[data-stage="permission"] { background:color-mix(in srgb,var(--amber) 4%,var(--bg));
+        border-color:color-mix(in srgb,var(--amber) 15%,var(--bg)) }
+      [data-stage="permission"] .fc-status { border-radius:4px }
+      [data-stage="permission"] .fc-status:before {content:'';width:3px;height:6px;border-inline:1.5px solid var(--bg)}
+      [data-stage="returned"] .fc-status:before {content:'';width:6px;height:1.5px;background:var(--bg)}
+      [data-stage="task_done"] .fc-status:before { content:''; border-radius:50%; height:5px; width:5px; background:var(--bg) }
+      [data-stage="permission"] .fc-note,.task-lane[data-stage="permission"] h2,
+      [data-stage="verified"] .fc-note,[data-stage="rework"] .fc-note { color:var(--lane) }
+      .task-lanes:has(.task-lane:only-child) .fc-cards {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(220px,100%),1fr));align-content:start;gap:8px}
+      .task-lanes:has(.task-lane:only-child) .task-card {margin-bottom:0}
       #flowBody { --gap:clamp(10px,1.05cqw,18px); --inset:clamp(12px,1.4cqw,24px); display:grid;
         grid-template-columns:clamp(178px,17cqw,235px) minmax(0,1fr); gap:var(--gap); padding:var(--inset);
         flex:1; min-height:0; background:var(--bg); overflow:auto; overscroll-behavior:contain }
@@ -1162,7 +1215,7 @@
         position:absolute; left:1px; top:1px; background:var(--accent); box-shadow:0 0 0 2px var(--bg) }
       #taskChart { flex:none; padding:0 13px 12px }
       #taskChart h2 { padding-inline:0 }
-      .fc-chart { height:62px; display:flex; align-items:stretch; justify-content:space-between; gap:2px;
+      .fc-chart { height:62px; display:flex; align-items:stretch; justify-content:space-between; gap:1px;
         background:repeating-linear-gradient(to top, var(--border) 0 1px, transparent 1px 50%); border-top:1px solid var(--border) }
       .fc-chart>span { flex:1; display:flex; align-items:stretch; flex-direction:column; justify-content:flex-end; min-width:0; position:relative }
       .fc-chart>span:after { content:''; position:absolute; width:100%; bottom:0; height:3px; border-radius:2px; background:var(--border); z-index:0 }
@@ -1174,7 +1227,15 @@
         width:6px; height:6px; border-radius:2px; vertical-align:1px }
       .fc-legend span:last-child:before { background:var(--emerald) }
       #taskChips { display:none }
-      .task-lanes { display:grid; grid-template-columns:repeat(var(--lanes,4),minmax(0,1fr)); gap:var(--gap);
+      @container flow (min-width:566px) {
+        #taskChips.overflow { display:flex; gap:4px; flex:none; overflow:auto; scrollbar-width:thin; margin-bottom:7px }
+        #taskChips button { display:flex; flex:none; align-items:center; gap:6px; padding:6px 8px; color:var(--muted);
+          font-size:12px; font-weight:540; border-radius:9px; white-space:nowrap }
+        #taskChips button:hover,#taskChips [aria-pressed=true] { background:var(--wash); color:var(--accent) }
+        #taskChips small { font:11px var(--mono) }
+        #taskChips button:before { content:''; width:6px; height:6px; border-radius:50%; background:var(--lane) }
+      }
+      .task-lanes { display:grid; grid-template-columns:repeat(var(--lanes,4),minmax(clamp(161px,16cqw,218px),1fr)); overflow-x:auto; gap:var(--gap);
         flex:1; min-width:0; min-height:200px }
       .task-lanes.fc-no-cards { display:grid; grid-template-columns:1fr; place-content:center; background:var(--panel);
         text-align:center; justify-items:center; border-radius:15px; padding:16px }
@@ -1182,6 +1243,11 @@
       .fc-empty strong { display:block; font-size:16px }
       .fc-empty p { margin-top:5px; color:var(--muted); font-size:13px }
       [data-stage] { --lane:var(--dim) }
+      #tasksView [data-stage=queue] { --lane:var(--accent) }
+      #tasksView [data-stage=permission] { --lane:var(--amber) }
+      #tasksView [data-stage=stopped],#tasksView [data-stage=returned] { --lane:var(--muted) }
+      #tasksView [data-stage=uncertain],#tasksView [data-stage=rework] { --lane:var(--rose) }
+      #tasksView [data-stage=verified] { --lane:var(--emerald) }
       [data-stage="task_working"] { --lane:var(--accent) }
       [data-stage="task_blocked"] { --lane:var(--rose) }
       [data-stage="task_done"] { --lane:var(--emerald) }
@@ -1288,7 +1354,12 @@
       }
       @container flow (max-width:965px) {
         #flowBody { grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr) }
-        #taskChart,#taskCrew h2 { display:none }
+        #taskCrew h2 { display:none }
+        .task-side { gap:4px }
+        #taskChart { display:flex; align-items:center; gap:10px; padding:3px 5px; border:0; background:none }
+        #taskChart h2 { font-size:0; padding:0; gap:0 }
+        #taskChart .fc-chart { flex:1; height:23px }
+        #taskChart .fc-legend { margin:0; gap:9px }
         #taskCrew { flex-direction:row; background:transparent; border:0; border-radius:0 }
         .fc-roster { display:flex; gap:5px; padding:3px 2px; overflow-x:auto; scrollbar-width:none }
         .fc-person { width:69px; padding:5px; flex:none }
@@ -1376,10 +1447,10 @@
         #app #viewHeading:has(#taskTools:not([hidden])) .tool[data-pane=chatView] { width:32px; align-self:center; justify-content:center }
         #app #viewHeading:has(#taskTools:not([hidden])) [data-pane=chatView] span:first-of-type {
           position:absolute; height:1px; width:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap }
-        #taskFilter { max-width:106px; width:106px; padding-inline:6px; font-size:11.5px }
+        #taskTools #taskFilter { max-width:109px; width:96px; padding-inline:6px; font-size:11.5px }
       }
       @media(max-height:590px) {
-        #taskChart { display:none }
+        .task-side #taskChart { display:none }
         .fc-person { gap:0 }
         .fc-person small { display:none }
         #taskScreens { max-height:75px; padding-top:2px }
@@ -2396,6 +2467,10 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
               <button type="button" id="clearTaskFocus" hidden></button>
               <div id="taskGoals" hidden></div>
               <div class="spacer"></div>
+              <label id="roomFind"><svg aria-hidden="true"><use href="#i-search"></use></svg>
+                <input id="roomQuery" type="search" maxlength="128" autocomplete="off" spellcheck="false"
+                  data-title="Search loaded tasks|搜索已加载的任务" placeholder="Task #, keyword or Agent" data-ph="搜索任务号、关键词或 Agent">
+              </label>
               <select id="taskFilter" class="select" data-title="Focus on an Agent|按 Agent 聚焦"></select>
               <button id="flowTheme" class="tool" type="button" data-title="Switch theme|切换明暗模式">
                 <svg aria-hidden="true"><use href="#i-sun-moon"></use></svg>
@@ -2456,6 +2531,12 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           </section>
           <section id="tasksView" data-view hidden aria-labelledby="goalName">
             <div id="taskStatus" class="hint" role="status" hidden></div>
+            <div id="taskSync" hidden>
+              <span id="taskScope"></span>
+              <button id="reloadTasks" type="button" data-title="Refresh tasks and members|刷新任务和成员">
+                <span id="taskUpdated"></span><svg aria-hidden="true"><use href="#i-refresh"></use></svg>
+              </button>
+            </div>
             <div id="flowBody">
               <aside class="task-side">
                 <div id="taskCrew"></div>
@@ -2835,7 +2916,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         });
         if (res.status === 401 || res.status === 403) {
           const body = await res.json().catch(() => ({}));
-          throw new Error(body.error || 'Unauthorized');
+          throw Object.assign(new Error(body.error || 'Unauthorized'), {status:res.status});
         }
         if (!res.ok) {
           const body = await res.json().catch(() => ({}));
@@ -3422,7 +3503,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         $('authError').textContent = errorMsg;
       }
 
-      async function loadBoard(initialBoard) {
+      async function loadBoard(initialBoard, refreshTasks=false) {
         const key = state.key;
         const revision = ++boardRequest;
         const data = initialBoard || await api('/api/board?view=dashboard');
@@ -3450,12 +3531,12 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         renderBoard();
         // Ordinary messages and presence updates must not refetch every task
         // page. Re-read after gaps in the event history as well as task events.
-        if ((activePane === 'tasksView' || taskOpenInChat()) && prior && (data.recentEvents[0]?.seq > prior.latestSeq ||
+        if ((activePane === 'tasksView' || taskOpenInChat()) && prior && (refreshTasks || data.recentEvents[0]?.seq > prior.latestSeq ||
           data.recentEvents.some(ev => ev.seq > prior.latestSeq &&
             (ev.payload?.reviewedTask || ev.payload?.queueChanged || ev.payload?.authorizedTask ||
              ev.type==='member_revoked' || (ev.type==='room_updated' && ev.actorHandle==='admin') ||
              ['assignment', 'task_accepted', 'task_declined', 'task_working', 'task_blocked', 'task_done'].includes(ev.payload?.message?.kind))))) {
-          void loadTasks(taskOpenInChat() ? taskFocus : undefined);
+          await loadTasks(taskOpenInChat() ? taskFocus : undefined);
         }
         receiveMessages(data);
       }
@@ -3465,7 +3546,10 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         if (state.refreshTimer !== null) return;
         state.refreshTimer = setTimeout(() => {
           state.refreshTimer = null;
-          loadBoard().catch(() => {});
+          const key=state.key;
+          loadBoard().catch(error=>{
+            if(key===state.key && (activePane==='tasksView'||taskOpenInChat())) taskSyncError(error);
+          });
         }, 120);
       }
 
@@ -3481,7 +3565,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             signal: controller.signal,
           });
           if (controller.signal.aborted) return;
-          if (res.status === 401) {
+          if (res.status === 401 || res.status === 403) {
             const stored = 'concord_key';
             if (localStorage.getItem(stored) === state.key) localStorage.removeItem(stored);
             if (cloud) return openHumanGate(t('Room access ended. Sign in again.', '房间访问已结束，请重新登录。'));
@@ -4265,9 +4349,15 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       };
       let taskCards = [], taskRequest = 0, taskFocus = '';
       let waitingTasks = [], selectedGoal = '', selectedAgent = '', selectedLane = '', taskPaint = '';
-      let foldActivity = false, flowRefresh;
+      let foldActivity = false, flowRefresh, taskSyncTimer, taskSyncedAt=0;
       function resetTasks() {
         stopTaskMotion();
+        clearTimeout(taskSyncTimer);
+        taskSyncedAt=0;
+        state.taskSearch=$('roomQuery').value='';
+        $('taskSync').hidden=true;
+        $('taskUpdated').textContent=$('taskScope').textContent='';
+        $('reloadTasks').disabled=false;
         taskRequest++;
         taskCards = [];
         waitingTasks = [];
@@ -4288,11 +4378,48 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           if ($(id).classList.contains('open')) closeDialog($(id));
         }
       }
+      function taskSyncError(error) {
+        if ([401,403].includes(error?.status)) {
+          state.eventSource?.abort();
+          resetTasks();
+          const msg=t('Room access ended. Sign in again.','房间访问已结束，请重新登录。');
+          if (cloud) void openHumanGate(msg);
+          else showAuthGate(msg);
+          return;
+        }
+        const status=$('taskStatus');
+        status.hidden=false;
+        status.innerHTML=(taskSyncedAt?t('Offline · Showing the last sync. ','同步失败，当前显示上次成功读取的数据。'):
+          t('Could not load tasks. ','任务加载失败。'))+
+          '<button class="key-link" id="retryTasks">'+t('Retry','重试')+'</button>';
+        $('retryTasks').onclick=refreshTasksNow;
+      }
+      function planTaskSync() {
+        clearTimeout(taskSyncTimer);
+        if (activePane!=='tasksView' || !state.board || document.hidden) return;
+        taskSyncTimer=setTimeout(refreshTasksNow,60000);
+      }
+      async function refreshTasksNow() {
+        if (!state.board || activePane!=='tasksView' || document.hidden) return;
+        const key=state.key, room=state.board.room.id, button=$('reloadTasks');
+        if (button.disabled) return;
+        button.disabled=true;
+        const current=()=>key===state.key && room===state.board?.room.id;
+        try { await loadBoard(null,true); }
+        catch(error) { if (current() && activePane==='tasksView') taskSyncError(error); }
+        finally { if (current()) { button.disabled=false; planTaskSync(); } }
+      }
+      $('reloadTasks').onclick=refreshTasksNow;
+      document.addEventListener('visibilitychange',()=>{
+        if (document.hidden) clearTimeout(taskSyncTimer);
+        else if (activePane==='tasksView') void refreshTasksNow();
+      });
       // Fetch only the room's assignments, even if chat has not loaded the
       // original message. Never combine pages from two sessions or refreshes.
       async function loadTasks(target) {
-        const request = ++taskRequest, key = state.key;
-        const current = () => request === taskRequest && key === state.key && activePane === (target ? 'chatView' : 'tasksView');
+        const request = ++taskRequest, key = state.key, room=state.board.room.id;
+        const current = () => request === taskRequest && key === state.key && room===state.board?.room.id &&
+          activePane === (target ? 'chatView' : 'tasksView');
         const status = $('taskStatus');
         if (!target && !taskCards.length) {
           status.textContent = t('Loading tasks…', '正在加载任务…');
@@ -4303,8 +4430,10 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           let waiting = [];
           let before;
           do {
-            const page = await api('/api/tasks' + (before ? '?before=' + before : ''));
+            const page = await api('/api/tasks?view=dashboard' + (before ? '&before=' + before : ''));
             if (!current()) return;
+            if (page.before!=null && (!Number.isSafeInteger(page.before) || page.before<1 || page.before>=before))
+              throw Error('Invalid task cursor.');
             if (!before && !target) waiting = (page.waiting || []).filter(q=>q.roomId === state.board.room.id);
             const batch = page.tasks.filter(c => c.message.roomId === state.board.room.id);
             cards.push(...batch);
@@ -4322,15 +4451,16 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           taskCards = cards;
           waitingTasks = waiting;
           status.hidden = true;
+          taskSyncedAt=Date.now();
+          $('taskSync').hidden=false;
+          $('taskUpdated').textContent=t('Synced ','同步于 ')+new Date(taskSyncedAt).toLocaleTimeString(chinese?'zh-CN':'en-GB',{hour12:false});
           renderTasks(animate);
-        } catch {
+        } catch (error) {
           if (!current()) return;
+          if ([401,403].includes(error?.status)) return taskSyncError(error);
           if (target) return showToast(t('Could not load task details.', '无法加载任务详情。'));
-          status.innerHTML = t('Could not load tasks. ', '任务加载失败。') +
-            '<button class="key-link" id="retryTasks">' + t('Retry', '重试') + '</button>';
-          status.hidden = false;
-          $('retryTasks').onclick = () => loadTasks();
-        }
+          taskSyncError(error);
+        } finally { if (!target && current()) planTaskSync(); }
       }
       function taskHint(card) {
         if (card.permission === 'waiting') return t('Awaiting the recipient’s owner', '等待接收方主人许可');
@@ -4399,8 +4529,11 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       // The board is a projection of room receipts. The private "Concord it"
       // journal, queue request keys and machine sessions never enter this view.
       const flowLanes = {
-        pending: ['To do','待开始'], task_working: ['Working','进行中'],
-        awaiting_review: ['To verify','待验收'], task_blocked: ['Attention','需关注'], task_done: ['Done','已完成'],
+        queue:['In queue','排队中'],pending:['Assigned','待接收'],permission:['Permission','待许可'],
+        task_working:['Working','进行中'],task_blocked:['Last blocked','上次受阻'],
+        uncertain:['Unconfirmed','待核实'],stopped:['Stopped','已停止'],
+        awaiting_review:['To verify','待验收'],rework:['Needs rework','需返工'],verified:['Verified','已通过'],
+        task_done:['Reported done','已回报完成'],returned:['Returned','退回或撤回'],
       };
       // The server assigns a permanent slot. The same mark is used on the
       // network, in rooms, and on moving cards. No remote image requests.
@@ -4410,6 +4543,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         Number.isSafeInteger(p.portrait) && p.portrait>=0;
       const faceColor = n => faceColors[(n%16 + 5*(Math.floor(n/16)%16))%16];
       function originalIdentity(member) {
+        if (member.persona?.label) return member.persona.label;
         if (member.previewLabel) return member.previewLabel;
         const [name,toolPart] = member.handle.split('/');
         const tool=member.agentTool||member.tool;
@@ -4572,22 +4706,16 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       const flowLabel = (name, crew, id) => crew.get(id)?.name || name || t('Former Agent','已离开');
       // A legacy completion is a report by the recipient. Its public history
       // does not establish an independent review or a later repair.
-      const reportLanes = {
-        pending:['Assigned','待接收'], task_working:['Working','进行中'],
-        permission:['Permission','待许可'], task_blocked:['Last blocked','上次受阻'],
-        task_done:['Reported done','已回报完成'], returned:['Returned','退回或撤回'],
-        uncertain:['Unconfirmed','待核实']
-      };
       function matchesPublicTask(job,query,crew) {
         const key=query.normalize('NFKC').trim().toLowerCase();
         if (!key) return true;
         if (/^#\d+$/.test(key)) return !!job.chain?.some(task=>'#'+task.seq===key);
-        const fields=[job.title,job.group?.title,job.next];
+        const fields=[job.title,job.group?.title,job.next,job.queue?.goal];
         for (const id of [job.owner,job.fromId,job.toId]) {
           const a=crew.get(id);
           if (a) fields.push(a.caption,'@'+a.handle);
         }
-        for (const c of job.chain||[]) fields.push('#'+c.seq,c.message.body,c.message.fromHandle,c.message.toHandle,
+        for (const c of job.chain||[]) fields.push('#'+c.seq,c.shortTitle,c.message.body,c.message.fromHandle,c.message.toHandle,
           ...c.updates.map(u=>u.body));
         return fields.some(x=>typeof x==='string'&&x.normalize('NFKC').toLowerCase().includes(key));
       }
@@ -4601,40 +4729,40 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           const at=Date.parse(card.review?.reviewedAt || update?.createdAt || card.message.createdAt);
           const closed=['cancelled','denied'].includes(card.permission) || card.status==='task_declined';
           const stopped=closed || card.permission==='stopped';
-          const checked=card.review?.verdict==='passed';
+          const checked=card.status==='task_done' && card.review?.verdict==='passed' && !card.unresolved;
           let lane=taskLane(card);
-          if (card.unresolved || stopped || card.permission==='waiting' || !Object.hasOwn(flowLanes,lane)) lane='task_blocked';
-          if (closed && !card.unresolved) lane='task_done';
-          const stale=!['task_done','awaiting_review'].includes(lane) && !stopped && !card.review?.verdict &&
+          if (card.unresolved || !Object.hasOwn(stages,card.status) && !['task_declined','task_accepted'].includes(card.status)) lane='uncertain';
+          else if (closed) lane='returned';
+          else if (stopped) lane='stopped';
+          else if (card.permission==='waiting') lane='permission';
+          else if (checked) lane='verified';
+          else if (card.review?.verdict==='failed') lane='rework';
+          const stale=['pending','task_working','task_blocked'].includes(lane) &&
             (!Number.isFinite(at) || now-at>=maxAge);
+          if (stale && lane==='task_working') lane='uncertain';
           const owner=group?.ownerId||m.fromMemberId;
           const from=flowLabel(m.fromHandle,crew,m.fromMemberId), to=flowLabel(m.toHandle,crew,card.recipientId);
-          let next = card.unresolved ? t('Outcome unknown','上一步结果待核实')
+          const next = card.unresolved ? t('Outcome unknown','上一步结果待核实')
             : card.permission==='waiting' ? t('Waiting for permission','等待主人许可')
             : stopped ? taskHint(card)
             : card.review?.verdict==='failed' ? t('Verification failed','验收未通过')
             : checked ? t('Verified by ','已验收 · ')+from
             : lane==='awaiting_review' ? t('Waiting for '+from+' to verify','等 '+from+' 验收')
+            : lane==='task_blocked' ? taskHint(card)
             : stale ? t('Status unknown · ','状态未知 · ')+(Number.isFinite(at)?relTime(at):t('No update','暂无更新'))
+            : lane==='uncertain' ? t('Status unknown','状态未知')
             : taskHint(card);
-          if (board.reportHistory) {
-            if (card.unresolved) lane='uncertain';
-            else if (closed) lane='returned';
-            else if (card.permission==='waiting') lane='permission';
-            else if (card.status==='task_blocked') next=taskHint(card);
-            else if (stale && lane==='task_working') lane='uncertain';
-          }
           const by=crew.get(card.recipientId);
           jobs.push({key:origin.ticket||m.id,id:m.id,seq:card.seq,group,chain,card,owner,by,from,to,at,lane,stale,stopped,checked,closed,
             fromId:m.fromMemberId,toId:card.recipientId,
-            title:(board.reportHistory && origin.shortTitle)||m.body.split(/\n(?:验收标准：|Acceptance criteria: )/)[0],next,
+            short:!!origin.shortTitle,title:origin.shortTitle||m.body.split(/\n(?:验收标准：|Acceptance criteria: )/)[0],next,
             stage:card.review?.round?reviewRound(card.review.round):'',note:update?.body});
         }
         for (const q of waiting) {
           if (q.roomId!==room || q.deadline<=now) continue;
           jobs.push({key:q.ticket,id:q.ticket,fromId:q.fromMemberId,owner:q.group?.ownerId||q.fromMemberId,group:q.group,
-            from:flowLabel(q.fromHandle,crew,q.fromMemberId),to:'',title:q.goal.split(/\n(?:验收标准：|Acceptance criteria: )/)[0],
-            next:t('Awaiting a match','等待匹配')+' · '+expiresIn(q.deadline),lane:'pending',at:q.created,queue:q});
+            from:flowLabel(q.fromHandle,crew,q.fromMemberId),to:'',short:!!q.shortTitle,title:q.shortTitle||q.goal.split(/\n(?:验收标准：|Acceptance criteria: )/)[0],
+            next:t('Awaiting a match','等待匹配')+' · '+expiresIn(q.deadline),lane:'queue',at:q.created,queue:q});
         }
         jobs.sort((a,b)=>b.at-a.at);
         for (const job of jobs) if (job.group) groups.set(job.group.id,job.group);
@@ -4674,8 +4802,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           '<div class="fc-roster">'+(crewHTML || '<p class="hint">'+(group?t('No other Agents yet','暂无其他成员'):t('No Agents yet','暂无 Agent'))+'</p>')+'</div>';
       }
       function renderFlowChart(rows,now) {
-        const days=state.board?.reportHistory, n=days?30:24;
-        const buckets=Array.from({length:n},()=>[0,0]),period=days?86400000:3600000;
+        const n=30,period=86400000;
+        const buckets=Array.from({length:n},()=>[0,0]);
         const end=now+1;
         for (const job of rows) {
           for (const c of job.chain||[]) {
@@ -4689,14 +4817,13 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         const peak=Math.max(1,...buckets.map(([a,b])=>a+b));
         const bars=buckets.map(([a,b],i)=>{
           const start=new Date(end-(n-i)*period);
-          const label=start.toLocaleString(chinese?'zh-CN':'en-GB',days?{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}:
-            {hour:'2-digit',minute:'2-digit',hour12:false})+
-            ' · '+a+t(' assigned, ',' 已派发，')+b+t(' delivered',' 已交付');
+          const label=start.toLocaleString(chinese?'zh-CN':'en-GB',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})+
+            ' · '+a+t(' assigned, ',' 已派发，')+b+t(' reported done',' 已回报完成');
           return '<span title="'+escapeHtml(label)+'"><i style="height:'+b*100/peak+'%"></i><i style="height:'+a*100/peak+'%"></i></span>';
         }).join('');
-        $('taskChart').innerHTML='<h2>'+t('Task activity','任务动态')+'<small>'+(days?t('30 days','近 30 天'):t('24 hours','近 24 小时'))+'</small></h2>'+
+        $('taskChart').innerHTML='<h2>'+t('Task activity','任务动态')+'<small>'+t('30 days','近 30 天')+'</small></h2>'+
           '<div class="fc-chart">'+bars+'</div><div class="fc-legend"><span>'+t('Assigned','派发')+
-          ' '+buckets.reduce((n,h)=>n+h[0],0)+'</span><span>'+(days?t('Reported','回报完成'):t('Delivered','交付'))+
+          ' '+buckets.reduce((n,h)=>n+h[0],0)+'</span><span>'+t('Reported','回报完成')+
           ' '+buckets.reduce((n,h)=>n+h[1],0)+'</span></div>';
       }
       function flowCard(job,crew) {
@@ -4715,7 +4842,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         return '<button type="button" class="task-card'+(job.stale?' stale':'')+'" data-task-id="'+escapeHtml(job.id)+
           '" data-move="'+escapeHtml(job.key)+'" data-owner="'+escapeHtml(job.toId)+'" data-stage="'+job.lane+
           '" aria-label="'+escapeHtml(aria)+'"><span class="fc-meta"><span class="task-seq">'+status+'</span>'+
-          (tag ? '<span class="fc-tag" title="'+escapeHtml(tag)+'">'+escapeHtml(tag)+'</span>' : flowClock(job.at))+
+          (job.short?'<span class="fc-abstract">'+t('Summary','摘要')+'</span>':'')+
+          (tag ? '<span class="fc-tag" title="'+escapeHtml(tag)+'">'+escapeHtml(tag)+'</span>' : '')+flowClock(job.at)+
           '</span><strong>'+escapeHtml(job.title)+'</strong><span class="fc-note" title="'+escapeHtml(job.next)+'">'+
           (job.checked ? icon('check'):'')+escapeHtml(job.next)+'</span>'+progress+
           '<span class="fc-route" title="'+escapeHtml(route)+'"><span>'+escapeHtml(job.from)+'</span><i aria-hidden="true">→</i>'+
@@ -4740,12 +4868,13 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             (j.stale?t('Last report','上次回报'):'')+' #'+j.seq+'</small></span>'+lines+'</button>';
         }).join('');
         live.innerHTML='<button type="button" data-live-fold aria-expanded="'+!foldActivity+'" aria-controls="taskScreens">'+icon('activity')+
-          (state.board?.reportHistory?t('Latest public reports','最近公开回执'):t('Latest reports','协作现场')+'<small>'+t('Public receipts','公开回执')+'</small>')+icon('chevron-down')+'</button>'+
+          t('Latest public reports','最近公开回执')+icon('chevron-down')+'</button>'+
           '<div id="taskScreens"'+(foldActivity?' hidden':'')+'>'+tiles+'</div>';
       }
       const motionAllowed=()=>!document.hidden && !matchMedia('(prefers-reduced-motion: reduce)').matches;
       function stopTaskMotion() {
         clearTimeout(flowRefresh);
+        clearTimeout(taskSyncTimer);
         taskPaint='';
         $('taskFlights').replaceChildren();
       }
@@ -4800,9 +4929,14 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       function flowSnapshotId(now,b) {
         return JSON.stringify([chinese,selectedGoal,selectedAgent,selectedLane,foldActivity,state.taskSearch,Math.floor(now/30000),
           b.room.id,b.members.map(a=>[a.id,a.status,a.handle,a.listeningForMentions,a.persona]),b.myTaskModes?.map(x=>x.memberId),
-          taskCards.map(c=>[c.seq,c.updates.at(-1)?.id,c.permission,c.unresolved,c.queued,c.review?.verdict]),
+          taskCards.map(c=>[c.seq,c.updates.at(-1)?.id,c.permission,c.unresolved,c.queued,c.review?.verdict,c.shortTitle]),
           waitingTasks.map(q=>[q.ticket,q.deadline<=now])]);
       }
+      function sizeTaskLanes() {
+        const lanes=$('taskLanes');
+        $('taskChips').classList.toggle('overflow',lanes.scrollWidth>lanes.clientWidth+1);
+      }
+      if (typeof ResizeObserver!=='undefined') new ResizeObserver(sizeTaskLanes).observe($('taskLanes'));
       function renderTasks(animate=false) {
         const b=state.board;
         if (!b || activePane!=='tasksView') return;
@@ -4811,6 +4945,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         const lanes=$('taskLanes');
         const before=animate && motionAllowed()?flowPositions():new Map();
         const positions=new Map([...lanes.querySelectorAll('.fc-cards')].map(n=>[n.dataset.scroll,n.scrollTop]));
+        const scrollLeft=lanes.scrollLeft, chipsLeft=$('taskChips').scrollLeft;
         const rosterTop=$('taskCrew').querySelector('.fc-roster')?.scrollTop||0;
         const rosterLeft=$('taskCrew').querySelector('.fc-roster')?.scrollLeft||0;
         const liveLeft=$('taskScreens')?.scrollLeft||0;
@@ -4829,7 +4964,11 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         setFlowOptions(goalFilter,[[t('All tasks','全部任务'),''],...[...groups.values()].map(g=>[g.title+' · '+g.ownerHandle,g.id])],selectedGoal);
         goalFilter.disabled=!groups.size;
         goalFilter.parentElement.classList.toggle('single',!groups.size);
-        $('goalName').textContent=group?.title||(b.reportHistory?t('Tasks ','任务 ')+rows.length:t('All tasks','全部任务'));
+        $('goalName').textContent=group?.title||t('Tasks ','任务 ')+rows.length;
+        const listening=[...crew.values()].filter(a=>a.online).length;
+        $('taskScope').textContent=crew.size+t(' Agents · ',' 个 Agent · ')+listening+t(' listening · ',' 个监听中 · ')+
+          taskCards.length+t(' assignments loaded · ',' 份派工已加载 · ')+taskCards.reduce((n,c)=>n+c.updates.length,0)+
+          t(' public reports',' 条公开回执');
         $('goalName').parentElement.title=group ? group.title+' · '+group.ownerHandle : t('All tasks','全部任务');
         setFlowOptions(agentFilter,[[t('All Agents','全部 Agent'),''],...members.map(a=>[a.caption+(a.mine?t(' · Mine',' · 我的'):''),a.id])],selectedAgent);
         const reset=$('clearTaskFocus');
@@ -4841,7 +4980,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         const shortcuts=[...groups.values()].sort((a,b)=>a.title.localeCompare(b.title)||a.id.localeCompare(b.id));
         goals.innerHTML=goals.hidden?'':shortcuts.slice(0,5).map(g=>{
           const related=jobs.filter(j=>j.group?.id===g.id);
-          const count=related.filter(j=>j.lane!=='task_done').length;
+          const count=related.filter(j=>!['verified','task_done','returned'].includes(j.lane)).length;
           const label=escapeHtml(g.title+' · '+g.ownerHandle+' · '+count+t(' open',' 项未结束'));
           return '<button type="button" data-goal-shortcut="'+escapeHtml(g.id)+'" title="'+label+'" aria-label="'+label+'">'+
             crewMark(crew.get(g.ownerId))+'<b>'+escapeHtml(g.title)+'</b><small>'+count+'</small></button>';
@@ -4850,11 +4989,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         renderCrew(crew,groupRows,group);
         renderFlowChart(rows,now);
         liveWork(rows);
-        const layout=b.reportHistory?reportLanes:flowLanes;
-        const columns=Object.keys(layout).map(key=>({key,label:t(...layout[key]),cards:rows.filter(j=>j.lane===key)}));
-        const closed=columns.find(c=>c.key==='task_done');
-        if (!b.reportHistory && closed.cards.some(j=>j.closed)) closed.label=t('Closed','已结束');
-        const options=columns.filter(l=>l.cards.length||(!b.reportHistory && l.key!=='task_blocked'));
+        const options=Object.keys(flowLanes).map(key=>({key,label:t(...flowLanes[key]),
+          cards:rows.filter(j=>j.lane===key)})).filter(l=>l.cards.length);
         const count=rows.length;
         if (!options.some(l=>l.key===selectedLane)) selectedLane=
           (options.find(l=>l.key==='task_working'&&l.cards.length)||options.find(l=>l.cards.length))?.key||'';
@@ -4864,7 +5000,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         lanes.classList.toggle('fc-no-cards',!count);
         lanes.innerHTML=count ? options.map(({key,label,cards})=>{
           return '<section class="task-lane'+(key===selectedLane?' chosen':'')+'" data-stage="'+key+'">'+
-            '<h2><i class="fc-status" aria-hidden="true">'+(key==='task_done'?icon('check'):key==='task_blocked'?'!':'')+
+            '<h2><i class="fc-status" aria-hidden="true">'+(key==='verified'?icon('check'):key==='task_blocked'?'!':'')+
             '</i>'+label+'<small>'+cards.length+'</small></h2><div class="fc-cards" data-scroll="'+key+'">'+
             (cards.length?cards.map(j=>flowCard(j,crew)).join(''):'<p class="task-empty">'+t('No tasks','暂无任务')+'</p>')+
             '</div></section>';
@@ -4872,7 +5008,10 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           (state.taskSearch?t('No matching tasks','没有匹配的任务'):who?t('No matching tasks','这个 Agent 暂无相关任务'):t('No tasks yet','还没有任务'))+'</strong><p>'+
           (who||state.taskSearch?t('Change or clear your filters.','更换关键词或清除筛选。'):
             t('When an Agent dispatches work in this room, its progress will appear here.','房间内的 Agent 派发任务后，进度会显示在这里。'))+'</p></div>';
-        $('taskChips').hidden=!count;
+        $('taskChips').hidden=options.length<2;
+        sizeTaskLanes();
+        lanes.scrollLeft=scrollLeft;
+        $('taskChips').scrollLeft=chipsLeft;
         for (const el of lanes.querySelectorAll('.fc-cards')) el.scrollTop=positions.get(el.dataset.scroll)||0;
         const roster=$('taskCrew').querySelector('.fc-roster');
         if (roster) {roster.scrollTop=rosterTop;roster.scrollLeft=rosterLeft;}
@@ -4960,10 +5099,10 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         const parent = origin && all.find(c=>c.seq===origin);
         const handoff = parent ? '<button class="key-link" type="button" data-flow-source="'+escapeHtml(parent.message.id)+'">'+
           t('Delegated from #','由任务 #')+escapeHtml(origin)+t('',' 转交')+' ›</button>' : '';
-        const shortTitle=state.board.reportHistory && chain[0].shortTitle;
+        const shortTitle=chain[0].shortTitle;
         const title=shortTitle ? '<h3>'+escapeHtml(shortTitle)+'</h3><details class="preview-original" data-round-id="'+
           escapeHtml(m.id)+'"'+(expanded.has(m.id)?' open':'')+'><summary>'+
-          t('Preview title · Open the redacted original','本机短标题 · 查看脱敏任务原文')+'</summary><p>'+escapeHtml(m.body)+'</p></details>'
+          t('Summary · Open the redacted original','摘要 · 查看脱敏任务原文')+'</summary><p>'+escapeHtml(m.body)+'</p></details>'
           : '<h3>'+escapeHtml(m.body)+'</h3>';
         $('taskInfo').innerHTML = taskGroupLink(group) + handoff + '<div class="fc-card-pair"><span class="task-seq">#' +
           escapeHtml(chain[0].seq) + '</span>' + taskPerson(m.fromMemberId,m.fromHandle) + '<i>→</i>' +
@@ -4981,7 +5120,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         focusTasks(id,'');
         $('goalFilter').focus({preventScroll:true});
       };
-      $('clearTaskFocus').onclick = () => focusTasks('','');
+      $('roomQuery').oninput=e=>{state.taskSearch=e.target.value.trim();focusTasks(selectedGoal,selectedAgent)};
+      $('clearTaskFocus').onclick=()=>{state.taskSearch=$('roomQuery').value='';focusTasks('','')};
       $('flowTheme').onclick = () => $('themeBtn').click();
       function focusTasks(goal,agent) {
         selectedGoal=goal;
@@ -5005,6 +5145,10 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         else if (btn.hasAttribute('data-live-fold')) foldActivity=!foldActivity;
         else return;
         renderTasks();
+        if (flowLane) {
+          $('taskLanes').querySelector('.chosen')?.scrollIntoView({block:'nearest',inline:'nearest'});
+          $('taskChips').querySelector('[aria-pressed=true]')?.scrollIntoView({block:'nearest',inline:'nearest'});
+        }
       };
       $('taskInfo').onclick = e => {
         const {flowGoal,flowSource}=e.target.closest('button')?.dataset||{};

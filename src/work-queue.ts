@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { AdmissionError, requireAccess } from './admission-proof.js';
 import { deliveryId, dispatchFromQueue, publicText, taskFiles } from './assignments.js';
 import { InputError } from './hosted.js';
+import { excerpt, previewText } from './task-display.js';
 import { githubRepoUrl } from './repository.js';
 import type { ChannelStore } from './store.js';
 import type { ChannelEvent, Member } from './types.js';
@@ -133,14 +134,15 @@ export class WorkQueue {
   }
 
   // The dashboard uses only this projection, never the private routing record.
-  waiting(room:string) {
+  waiting(room:string, dashboard=false) {
     return this.db.prepare(`SELECT q.ticket, q.room AS roomId, q.created, q.deadline, m.handle AS fromHandle,
       q.sender AS fromMemberId, json_extract(q.payload,'$.task') AS goal, json_extract(q.payload,'$.publicGroup') AS groupId
       FROM work_queue q
       JOIN members m ON m.id=q.sender AND m.room_id=q.room
       WHERE q.room=? AND q.state='queue_waiting' AND q.deadline>? ORDER BY q.rowid`).all(room,Date.now()).map(({groupId,...row})=>{
         const group=groupId && this.store.taskGroups.forTicket(room,String(row.fromMemberId),String(groupId));
-        return {...row,...(group && {group})};
+        const goal=dashboard ? previewText(row.goal) : row.goal;
+        return {...row,goal,...(dashboard && {shortTitle:excerpt(String(goal))}),...(group && {group})};
       });
   }
 

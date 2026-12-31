@@ -39,7 +39,7 @@ test('card keeps its identity from the queue to verification; room updates never
   assert.equal(initial.groups.size,3);
   assert.equal(initial.crew.size,12);
   const entry=initial.jobs.find((item:any)=>item.queue);
-  assert.equal(entry.lane,'pending');
+  assert.equal(entry.lane,'queue');
   assert.equal(entry.owner,crew[0].id);
   const history=[];
   for(const [,act] of events) {
@@ -54,8 +54,8 @@ test('card keeps its identity from the queue to verification; room updates never
     if(!job.queue) assert.equal(job.toId,crew[2].id);
     assert.ok(!view.flowCard(job,members).includes('only-for-the-initiating-session'));
   }
-  assert.deepEqual(history,['pending','pending','pending','task_working','task_working',
-    'task_working','task_working','awaiting_review','task_done','task_done']);
+  assert.deepEqual(history,['queue','queue','pending','task_working','task_working',
+    'task_working','task_working','awaiting_review','verified','verified']);
   const repaired=initial.jobs.filter((j:any)=>j.title==='修复失效邀请页');
   assert.equal(repaired.length,1);
   assert.equal(repaired[0].chain.length,2);
@@ -92,12 +92,12 @@ test('membership, stale states, expired entries and untrusted text are scoped to
   assert.doesNotMatch(v.$('taskLive').innerHTML,/<script>/);
   assert.match(v.$('taskLive').innerHTML,/&lt;script/);
   const state=(patch:object)=>v.flowModel([{...job,...patch}],[],board,now).jobs[0];
-  assert.equal(state({permission:'waiting'}).lane,'task_blocked');
+  assert.equal(state({permission:'waiting'}).lane,'permission');
   assert.equal(state({permission:'cancelled'}).closed,true);
-  assert.equal(state({unresolved:true,status:'task_done'}).lane,'task_blocked');
+  assert.equal(state({unresolved:true,status:'task_done'}).lane,'uncertain');
   assert.equal(state({status:'task_done',review:{root:1,verdict:null}}).lane,'awaiting_review');
-  assert.equal(state({status:'task_done',review:{root:1,verdict:'failed'}}).lane,'task_blocked');
-  assert.equal(state({status:'task_done',review:{root:1,verdict:'passed'}}).lane,'task_done');
+  assert.equal(state({status:'task_done',review:{root:1,verdict:'failed'}}).lane,'rework');
+  assert.equal(state({status:'task_done',review:{root:1,verdict:'passed'}}).lane,'verified');
 });
 
 test('offline preview embeds the application renderer and no credentials, external requests or private results',()=>{

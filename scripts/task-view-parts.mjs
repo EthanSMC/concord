@@ -10,13 +10,14 @@ export function taskViewParts(){
     return source.slice(i,j);
   }
   const part=take('<section id="tasksView"','<section id="decisionsView"').replace('data-view hidden','data-view');
-  const tools=take('<div id="taskTools"','<div id="conflictBanner"').replace('id="taskTools" hidden','id="taskTools"');
+  const tools=take('<div id="taskTools"','<div id="conflictBanner"').replace('id="taskTools" hidden','id="taskTools"')
+    .replace('placeholder="Task #, keyword or Agent"', 'placeholder="搜索任务号、关键词或 Agent" aria-label="搜索任务"');
   const modal=take('<div id="taskDetailModal"','<div id="repoModal"');
   const js=[
     take('function escapeHtml(str)','function showToast('),
     take('function relTime(iso)','const hosted ='),
     take('function chatBody(item)','function renderMessages('),
-    take('const stages = {','async function loadTasks(target)'),
+    take('const stages = {','function taskSyncError(error)'),
     take('function taskHint(card)',"$('taskInChat').onclick"),
     take('function openDialog(id)','async function copyInvite()')
   ].join('\n');

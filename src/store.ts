@@ -16,6 +16,7 @@ import { CapabilityDirectory } from './capabilities.js';
 import { WorkRouting } from './work-routing.js';
 import { WorkQueue } from './work-queue.js';
 import { installAgentPersonas, roomPersonas } from './agent-personas.js';
+import { dashboardMessage, dashboardTitle, installTaskTitles } from './task-display.js';
 import { TaskGroups } from './task-groups.js';
 import { RoomFollow } from './follow.js';
 import { NativeHosts } from './native-host.js';
@@ -181,6 +182,7 @@ export class ChannelStore {
     this.taskGroups = new TaskGroups(this.db);
     this.network = new AgentNetwork(this.db, this, this.queued);
     installAgentPersonas(this.db);
+    installTaskTitles(this.db);
     this.follow = new RoomFollow(this.db, this);
     this.sessionDevices = new SessionDevices(this.db, this);
     this.sessionProjects = new SessionProjects(this.db, this);
@@ -1423,7 +1425,7 @@ export class ChannelStore {
   // Page the assignments themselves. A result may be thousands of chat
   // messages newer than its parent. Only typed progress from its assignee
   // belongs to the card. Never expose the private execution record here.
-  taskPage(roomId: string, before = Number.MAX_SAFE_INTEGER) {
+  taskPage(roomId: string, before = Number.MAX_SAFE_INTEGER, dashboard = false) {
     // Event numbers are the task IDs used to match goals and receipts.
     // The message sequence is a separate cursor for the chat history.
     const rows = this.db.prepare(
@@ -1446,7 +1448,10 @@ export class ChannelStore {
       const review=this.reviews.get(Number(row.seq));
       const queuedEntry = ticket.get(roomId,Number(row.seq));
       const group = this.taskGroups.forTask(roomId,Number(row.seq));
-      return { seq: Number(row.seq), recipientId: assignment.recipient, message, updates, status: updates.at(-1)?.kind ?? 'pending',
+      return { seq: Number(row.seq), recipientId: assignment.recipient,
+        message:dashboard ? dashboardMessage(message) : message,
+        updates:dashboard ? updates.map(dashboardMessage) : updates, status: updates.at(-1)?.kind ?? 'pending',
+        ...(dashboard && {shortTitle:dashboardTitle(this.db,roomId,Number(row.seq),message.body)}),
         ...(group && {group}), ...(rule?.parent && {parentSeq:rule.parent}),
         ...(queuedEntry && {ticket:queuedEntry.ticket,enqueuedAt:queuedEntry.created}),
         ...(review && {review}),
@@ -1454,7 +1459,7 @@ export class ChannelStore {
         queued: !updates.length && this.queued.has(message.id) };
     });
     return { tasks, before: more ? tasks.at(-1)!.seq : null,
-      ...(before === Number.MAX_SAFE_INTEGER && {waiting:this.workQueue.waiting(roomId)}) };
+      ...(before === Number.MAX_SAFE_INTEGER && {waiting:this.workQueue.waiting(roomId,dashboard)}) };
   }
 
   // Read by immutable message sequence. Other rooms and concurrent new posts

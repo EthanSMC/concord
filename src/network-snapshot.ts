@@ -60,7 +60,7 @@ export function networkSnapshot(
       SELECT s.member_id, s.member_id FROM admission_setups s
         WHERE s.person_id=? AND NOT EXISTS(SELECT 1 FROM network_members l WHERE l.member_id=s.member_id)
     )
-    SELECT mine.agent, COALESCE(own.slot,personal.slot) AS portrait_slot,
+    SELECT mine.agent, COALESCE(own.slot,personal.slot) AS portrait_slot,display.label,
       m.id, m.room_id, m.handle, m.agent_tool, m.status, m.created_at, i.enabled, modes.mode, w.mode AS pending,
       e.created_at AS reported, json_extract(e.payload_json,'$.task') AS task,
       json_extract(e.payload_json,'$.status') AS status_at_report,
@@ -68,6 +68,7 @@ export function networkSnapshot(
       u.created_at AS updated, u.kind, u.body
     FROM members m LEFT JOIN mine ON m.id=mine.member
     JOIN agent_personas personal ON personal.member=m.id
+    LEFT JOIN agent_display_labels display ON display.member=m.id
     LEFT JOIN agent_personas own ON own.anchor=mine.agent
     LEFT JOIN task_intake i ON i.member_id=m.id AND i.room_id=m.room_id
     LEFT JOIN task_modes modes ON modes.member_id=m.id
@@ -100,7 +101,7 @@ export function networkSnapshot(
           }
         : null;
     const contact = {
-      persona: personaFor(Number(row.portrait_slot)-1),
+      persona: personaFor(Number(row.portrait_slot)-1,row.label),
       memberId,
       roomId: String(row.room_id),
       handle: clean(row.handle),

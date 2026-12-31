@@ -885,7 +885,8 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             sendJson(res, 400, { error: 'Expected a positive task number.' });
             return;
           }
-          sendJson(res, 200, store.taskPage(auth.room.id, before ? Number(before) : undefined));
+          sendJson(res, 200, store.taskPage(auth.room.id, before ? Number(before) : undefined,
+            reqUrl.searchParams.get('view') === 'dashboard'));
           return;
         }
 

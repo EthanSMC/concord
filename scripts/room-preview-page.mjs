@@ -3,8 +3,6 @@ import {taskViewParts} from './task-view-parts.mjs';
 // The page is a data-free shell. The server supplies only a room projection.
 export function roomPage(){
   const {part,tools,modal,js,style,symbols}=taskViewParts();
-  const search='<label id="roomFind"><svg aria-hidden="true"><use href="#i-search"/></svg>'+
-    '<input id="roomQuery" type="search" maxlength="128" placeholder="搜索任务号、关键词或 Agent" aria-label="搜索任务" autocomplete="off"></label>';
   return `<!doctype html><html lang="zh-CN" data-theme="light" data-hosted="true">
   <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
     <title>Concord · 群任务</title>${style}
@@ -29,48 +27,11 @@ export function roomPage(){
       #app #taskTools {gap:10px}
       #goalName {white-space:nowrap}
       #app #taskTools .goal-select {padding:0;flex:none}
-      #roomFind {position:relative;display:flex;align-items:center;gap:7px;margin-left:auto;min-width:42px;
-        width:min(34%,340px);color:var(--muted);height:34px;padding:0 9px;background:var(--panel);
-        border-radius:9px;border:1px solid var(--border);font-weight:440}
-      #roomFind:focus-within {outline:2px solid var(--accent);outline-offset:1px}
-      #roomFind svg {width:15px;height:15px}
-      #roomQuery {min-width:0;flex:1;background:none;border:none;outline:0;font-size:12px;color:var(--text);padding:0}
-      #taskInfo h3 {font-size:16px;font-weight:620;line-height:1.5;white-space:pre-wrap}
-      .preview-original {border:1px solid var(--border);background:var(--panel);border-radius:10px;font-size:13px}
-      .preview-original summary {padding:10px 12px;color:var(--accent);font-weight:520}
-      .preview-original p {padding:0 12px 13px;white-space:pre-wrap;overflow-wrap:anywhere}
-      #taskInfo {padding-bottom:10px}
-      #taskInfo .task-log li p {max-height:12em;overflow:auto}
       #guardNote {padding:8px 14px;background:var(--wash);color:var(--accent);font-size:12px}
       #roomNotes {color:var(--muted);font-size:11px;margin:0 16px 9px;display:flex;
         gap:10px;justify-content:space-between;align-items:center;flex-wrap:wrap}
       #app .topbar #reloadRoom {width:auto}
-      #taskLanes [data-stage=task_done] .fc-status svg {display:none}
-      #taskLanes [data-stage=task_done] .fc-status::before {content:'';border-radius:50%;height:5px;width:5px;background:var(--bg)}
-      .fc-route span:first-child {flex:0 1 auto}
-      .fc-roster .fc-person small {font-family:inherit;letter-spacing:0}
-      .task-card .fc-meta time {font-variant-numeric:tabular-nums}
-      .fc-desk-top b {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-      .fc-cards {scrollbar-gutter:stable}
       #app #flowTheme {display:flex}
-      .task-lane h2 {white-space:nowrap}
-      [data-stage="permission"] {--lane:var(--amber)}
-      [data-stage="returned"] {--lane:var(--muted)}
-      [data-stage="uncertain"] {--lane:var(--rose)}
-      [data-stage="permission"] .fc-status {border-radius:4px;background:var(--amber)}
-      [data-stage="permission"] .fc-status:before {content:'';width:3px;height:6px;border-inline:1.5px solid var(--bg)}
-      [data-stage="returned"] .fc-status:before {content:'';width:6px;height:1.5px;background:var(--bg)}
-      .task-lane[data-stage="permission"] {background:color-mix(in srgb,var(--amber) 4%,var(--bg));
-        border-color:color-mix(in srgb,var(--amber) 15%,var(--bg))}
-      [data-stage="permission"] .fc-note,.task-lane[data-stage="permission"] h2 {color:var(--amber)}
-      .task-lane .task-card strong { -webkit-line-clamp:3;font-weight:580 }
-      .task-lane .task-card .fc-note {font-size:12px}
-      [data-stage="task_done"] .fc-status {background:var(--emerald)}
-      .task-lanes:has(.task-lane:only-child) .fc-cards {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(220px,100%),1fr));align-content:start;gap:8px}
-      .task-lanes:has(.task-lane:only-child) .task-card {margin-bottom:0}
-      .fc-desk-top small {max-width:58%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
-      .fc-log time {flex:none}
-      .fc-chart {gap:1px}
       @media(max-width:805px) {
         #app .topbar {gap:9px;height:57px;padding-inline:12px}
         #app #viewHeading {padding-inline:12px}
@@ -132,7 +93,7 @@ export function roomPage(){
       </header>
       <div id="guardNote" role="status">正在核对房间身份和任务…</div>
       <main class="workspace" hidden><section class="chat">
-        <div class="view-heading" id="viewHeading">${tools.replace('<select id="taskFilter"',search+'<select id="taskFilter"')}
+        <div class="view-heading" id="viewHeading">${tools}
         ${part}
       </section></main>
       <footer id="roomNotes" hidden><span></span><span>昵称与短标题仅用于预览 · 点击卡片核对原文</span></footer>
@@ -202,8 +163,6 @@ export function roomPage(){
     }
     $('reloadRoom').onclick=refresh;
     $('themeBtn').onclick=()=>{root.dataset.theme=root.dataset.theme==='light'?'dark':'light'};
-    $('roomQuery').oninput=e=>{state.taskSearch=e.target.value.trim();focusTasks(selectedGoal,selectedAgent)};
-    $('clearTaskFocus').onclick=()=>{state.taskSearch=$('roomQuery').value='';focusTasks('','')};
     document.addEventListener('click',e=>{
       if(e.target.closest('[data-close-modal]')||e.target===$('taskDetailModal'))closeDialog($('taskDetailModal'));
     });

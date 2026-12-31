@@ -98,7 +98,7 @@ function networkModel(data) {
   const order = [...agents.values()].sort((a, b) => b.peers.size - a.peers.size || a.id.localeCompare(b.id));
   const blocked = [...tasks.values()].filter(job => job.state === 'blocked' && !job.stale);
   for (const a of order) {
-    const name = a.label === 'mbp' ? 'MBP' : a.label;
+    const name = a.persona?.label || (a.label === 'mbp' ? 'MBP' : a.label);
     const legacy = name + (labels.get(a.labelKey) > 1 ? ' · ' + a.id.slice(-5) : '');
     a.name = a.persona?.nickname || legacy;
     a.caption = a.persona ? a.name + ' · ' + name : legacy;

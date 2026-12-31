@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 
 // The short names and artwork are display data only. Never look up a
 // recipient, prove ownership or join two memberships by either value.
-export type AgentPersona = { nickname: string; portrait: number };
+export type AgentPersona = { nickname: string; portrait: number; label?: string };
 
 // These names and syllable positions are fixed for existing installations.
 // The generated series uses at least six letters and never repeats the list.
@@ -38,21 +38,27 @@ function nickname(slot:number) {
   return word[0].toUpperCase()+word.slice(1);
 }
 
-export function personaFor(slot:number):AgentPersona {
+export function personaFor(slot:number,label?:unknown):AgentPersona {
   if (!Number.isSafeInteger(slot) || slot<0) throw new Error('Invalid Agent appearance.');
-  return {nickname:nickname(slot), portrait:slot};
+  return {nickname:nickname(slot), portrait:slot,
+    ...(typeof label==='string' && /^[a-zA-Z0-9_-]{1,24}$/.test(label) && {label})};
 }
 
 // Allocate once at enrollment, including members created by older releases.
 // Human accounts, tokens, handles and the original device keys are untouched.
 // The first verified link pins the owner's own cross-room appearance. Every
 // peer still sees only that membership's independent room appearance.
-export function installAgentPersonas(db:DatabaseSync) {
+export function installAgentPersonas(db:DatabaseSync, initial:readonly {member:string; portrait:number; label?:string}[] = []) {
+  if (initial.length && db.prepare("SELECT 1 FROM sqlite_schema WHERE name='agent_personas'").get())
+    throw Error('Appearances have already been assigned.');
   db.exec(`
     CREATE TABLE IF NOT EXISTS agent_personas (
       slot INTEGER PRIMARY KEY AUTOINCREMENT,
       member TEXT NOT NULL UNIQUE REFERENCES members(id) ON DELETE CASCADE,
       anchor TEXT UNIQUE REFERENCES network_identities(id) ON DELETE SET NULL
+    );
+    CREATE TABLE IF NOT EXISTS agent_display_labels (
+      member TEXT PRIMARY KEY REFERENCES members(id) ON DELETE CASCADE, label TEXT NOT NULL
     );
     CREATE TRIGGER IF NOT EXISTS create_agent_persona AFTER INSERT ON members
     WHEN NEW.agent_tool <> 'human' BEGIN
@@ -63,6 +69,16 @@ export function installAgentPersonas(db:DatabaseSync) {
       UPDATE agent_personas SET anchor=NEW.agent_id WHERE member=NEW.member_id;
     END;
 
+  `);
+  // A reviewed preview can reserve slots once, before the first enrollment.
+  // A label is local to the membership, even for the same verified owner.
+  for (const {member,portrait,label} of initial) {
+    const link=db.prepare('SELECT agent_id FROM network_members WHERE member_id=?').get(member);
+    db.prepare('INSERT INTO agent_personas(slot,member,anchor) VALUES(?,?,?)')
+      .run(portrait+1,member,link?.agent_id??null);
+    if (label) db.prepare('INSERT INTO agent_display_labels VALUES(?,?)').run(member,label);
+  }
+  db.exec(`
     INSERT INTO agent_personas(member)
       SELECT m.id FROM members m WHERE m.agent_tool <> 'human'
       AND NOT EXISTS(SELECT 1 FROM agent_personas p WHERE p.member=m.id) ORDER BY m.rowid;
@@ -80,12 +96,13 @@ export function installAgentPersonas(db:DatabaseSync) {
 // No anchor, underlying network ID, or other-room membership is projected.
 export function roomPersonas(db:DatabaseSync,room:string,viewer?:string) {
   const rows=db.prepare(`
-    SELECT m.id,COALESCE(own.slot,p.slot) AS slot FROM members m
+    SELECT m.id,COALESCE(own.slot,p.slot) AS slot,l.label FROM members m
     JOIN agent_personas p ON p.member=m.id
+    LEFT JOIN agent_display_labels l ON l.member=m.id
     LEFT JOIN network_members n ON n.member_id=m.id
     LEFT JOIN network_identities i ON i.id=n.agent_id AND i.human_id=?
     LEFT JOIN agent_personas own ON own.anchor=i.id
     WHERE m.room_id=? AND m.revoked_at IS NULL AND m.agent_tool <> 'human'
   `).all(viewer??null,room);
-  return new Map(rows.map(row=>[String(row.id),personaFor(Number(row.slot)-1)] as const));
+  return new Map(rows.map(row=>[String(row.id),personaFor(Number(row.slot)-1,row.label)] as const));
 }

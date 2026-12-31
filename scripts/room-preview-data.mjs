@@ -1,7 +1,8 @@
 // Local preview of pre-review Task rooms. This adapter receives a bound read
 // function, not a token, a browser-supplied URL or a writable room client.
 import {personaFor} from '../src/agent-personas.ts';
-import {createHash} from 'node:crypto';
+import {previewText,titleKey} from '../src/task-display.ts';
+export {previewText,titleKey};
 
 export class AccessEnded extends Error {
   constructor(){super('Room access ended');}
@@ -11,20 +12,6 @@ const number = n=>Number.isSafeInteger(n) && n>0;
 const receipts = new Set(['task_accepted','task_working','task_blocked','task_declined','task_done']);
 const permissions = new Set(['waiting','allowed','denied','cancelled','complete','stopped']);
 
-// Only the text that room readers can already see is eligible. In older
-// histories a goal may still include a private transfer reference or a path.
-export function previewText(raw) {
-  if(typeof raw!=='string') return '';
-  return raw.normalize('NFC')
-    .replace(/[\p{Cf}\u0000-\u0008\u000b-\u001f\u007f]/gu,'')
-    .replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)/gi,'[已隐藏]')
-    .replace(/(?:https?|ssh|file|ftp):\/\/[^\s，。；、）】》]+|(?:^|\s)git@[^:\s]+:[^\s]+/gi,'[链接已隐藏]')
-    .replace(/(?:[a-z]:[\\/]|(?:~|\/(?:Users|home|private|tmp|var|opt))\/|\.concord[\\/])[^\s，。；、）】》]+/gi,'[路径已隐藏]')
-    .replace(/(?:cadm|cjoin|cc|cbrowser|chuman|clogin|cnet|member|mem|msg|room|person|sess?|ticket|oc|req|agent|it)_[a-z0-9_-]{8,}|(?:gh[pousr]_|github_pat_|sk-)[a-z0-9_-]{8,}/gi,'[已隐藏]')
-    .replace(/(?:bearer|(?:cookie|token|api[_ -]?key|secret|password|authorization|密钥|验证码|配对码|指纹)\s*[:=：])\s*[^\s，。；、]+/gi,'[已隐藏]')
-    .replace(/\b(?:[a-f0-9]{8}(?:-[\da-f]{4}){3}-[a-f0-9]{12}|[a-z0-9_+/=-]{32,}|(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?|\d{6})\b/gi,'[已隐藏]')
-    .trim().slice(0,2000);
-}
 function time(raw) {
   if (typeof raw!=='string'||!Number.isFinite(Date.parse(raw))) throw Error('Unverified event time');
   return new Date(raw).toISOString();
@@ -36,10 +23,6 @@ function name(raw) {
 
 // Pseudonyms and tiles are per preview. Never persist a room session ID or a
 // credential in the browser. Members arriving later cannot renumber the cast.
-export function titleKey(room,seq,publicGoal) {
-  return createHash('sha256').update(JSON.stringify([room,seq,publicGoal])).digest('hex');
-}
-
 export function previewSource({read,check,labels=new Map(),titles=new Map()}) {
   const identities=new Map();
   const reserved=new Map(labels), taken=new Set();
