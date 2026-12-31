@@ -48,6 +48,7 @@ function roomRecords(room, messages, cards) {
 // the verified owner view and are checked against this fresh room grant.
 function roomProgress(board, marks = new Map(), now = Date.now()) {
   const agents = board.overview?.agents ?? [];
+  const cards = new Map((board.members||[]).filter(m=>m.agentTool!=='human').map(m=>[m.id,m]));
   const allowed = new Map((board.myTaskModes || []).map(m => [m.memberId, m]));
   const people = new Map();
   const maxAge = board.overview?.staleAfterMs || 1800000;
@@ -74,8 +75,11 @@ function roomProgress(board, marks = new Map(), now = Date.now()) {
     const control = allowed.get(a.id);
     const identity = marks.get(a.id);
     const tool = { codex: 'Codex', claude: 'Claude', dsh: 'DSH', agy: 'Agy', opencode: 'OpenCode' }[a.tool] || a.tool;
-    const name = identity?.name || a.handle;
-    people.set(a.id, { ...a, name, label: tool, control, mark: identity?.mark ?? 5, assignments: [], sent: [] });
+    const member=cards.get(a.id);
+    const persona=member?.handle===a.handle ? member?.persona : undefined;
+    const name = persona?.nickname || identity?.name || a.handle;
+    const caption = persona && typeof agentCaption==='function' ? agentCaption(member) : name;
+    people.set(a.id, { ...a, name, caption, persona, label: tool, control, mark: identity?.mark ?? 5, assignments: [], sent: [] });
   }
   const jobs = new Map();
   for (const raw of board.handoffs?.tasks || []) {
@@ -189,7 +193,7 @@ function createRoomWorkspace(network) {
   const pair = j =>
     '<span class="rw-pair">' + who(j.from.memberId) + icon('move-right') + who(j.to.memberId) + '</span>';
   const mark = a =>
-    network.sessionMark({ mark: a.mark, sessions: [{ listening: a.online, offline: a.contact.offline }] });
+    network.sessionMark({ persona:a.persona, mark: a.mark, sessions: [{ listening: a.online, offline: a.contact.offline }] });
   const contact = a =>
     a.contact.offline ? t('Offline', '离线') : a.online ? t('Listening', '监听中') : t('Not listening', '未监听');
   const mode = a =>
@@ -240,6 +244,7 @@ function createRoomWorkspace(network) {
       board.room.id,
       board.latestSeq,
       board.overview?.agents,
+      board.members?.map(m=>[m.id,m.persona]),
       board.handoffs,
       board.myTaskModes,
       Math.floor(Date.now() / 15000),
@@ -315,7 +320,7 @@ function createRoomWorkspace(network) {
         '<span class="rw-person-head">' +
           mark(a) +
           '<span class="rw-person-id"><b>' +
-          esc(a.name) +
+          esc(a.caption) +
           '</b><small>' +
           esc(a.label) +
           ' · ' +
@@ -418,7 +423,7 @@ function createRoomWorkspace(network) {
       : '<div class="rw-person-head">' +
         mark(a) +
         '<div><h2>' +
-        esc(a.name) +
+        esc(a.caption) +
         '</h2><small>' +
         contact(a) +
         '</small></div></div>' +
@@ -638,6 +643,11 @@ function createRoomWorkspace(network) {
         openRows.add(target);
       }
     }
+    const memberName = (id,handle) => {
+      const agent=active.people.get(id);
+      return agent && agent.handle===handle ? agent.caption : handle;
+    };
+    const senderName = m => memberName(m.fromMemberId,m.fromHandle);
     const shown = records.filter(row => {
       if (logFilter !== 'all') {
         if (!row.card) return false;
@@ -653,7 +663,8 @@ function createRoomWorkspace(network) {
         !query ||
         [
           row.card ? '#' + row.card.seq : '',
-          ...[row.message, ...row.events.map(e => e.message)].flatMap(m => [m.body, m.fromHandle, m.toHandle]),
+          memberName(row.card?.recipientId,row.message.toHandle),
+          ...[row.message, ...row.events.map(e => e.message)].flatMap(m => [m.body, m.fromHandle, senderName(m), m.toHandle]),
         ].some(value => value?.toLowerCase().includes(query))
       );
     });
@@ -672,16 +683,16 @@ function createRoomWorkspace(network) {
         })
       ) +
       '</time>';
-    const route = m =>
+    const route = (m,recipientId) =>
       '<span class="rw-pair">' +
-      esc(m.fromHandle) +
-      (m.toHandle ? icon('move-right') + esc(m.toHandle) : '') +
+      esc(senderName(m)) +
+      (m.toHandle ? icon('move-right') + '<span title="@'+esc(m.toHandle)+'">'+esc(memberName(recipientId,m.toHandle))+'</span>' : '') +
       '</span>';
     const details = shown
       .map(row => {
         const m = row.message,
           j = row.card;
-        const title = route(m);
+        const title = route(m,j?.recipientId);
         if (!j && !row.events.length)
           return (
             '<article class="rw-post" data-msg="' +
@@ -712,7 +723,7 @@ function createRoomWorkspace(network) {
           '</span><strong>' +
           esc(m.body) +
           '</strong>' +
-          (newest ? '<small>' + esc(newest.fromHandle) + ' · ' + esc(chatBody(newest)) + '</small>' : '') +
+          (newest ? '<small>' + esc(senderName(newest)) + ' · ' + esc(chatBody(newest)) + '</small>' : '') +
           '</summary>';
         const events = [{ message: m, original: true }, ...row.events];
         return (
@@ -734,7 +745,7 @@ function createRoomWorkspace(network) {
                   : t('Discussion', '讨论');
               return (
                 '<li><div><b>' +
-                esc(item.fromHandle) +
+                esc(senderName(item)) +
                 '</b> ' +
                 type +
                 date(item.createdAt) +
@@ -874,6 +885,5 @@ function createRoomWorkspace(network) {
     ui.detail.scrollIntoView({ block: 'nearest' });
     ui.detail.focus({preventScroll:true});
   }
-  return { render, enter, clear, renderLog, goTo, inspectMember,
-    nameOf:id=>marks.get(id)?.name || active?.people.get(id)?.name };
+  return { render, enter, clear, renderLog, goTo, inspectMember };
 }

@@ -44,7 +44,8 @@ function formatBoardText(snapshot: BoardSnapshot, selfHandle: string | null): st
     const listening = m.listening ? ' | listening' : '';
     const intake = m.agentTool === 'human' ? '' : m.acceptsTasks ? ' | accepting tasks · ' +
       (m.taskMode==='full_access'?'Full Access under the owner’s sender policy':'Request for Permission') : ' | tasks off · Chat Only';
-    lines.push(`- ${m.handle}${meTag} (${m.agentTool}) — ${m.status}${listening}${intake}${branchPart}${taskPart}${seenPart}`);
+    const display = m.persona ? ` | nickname: ${m.persona.nickname}` : '';
+    lines.push(`- ${m.handle}${meTag} (${m.agentTool}) — ${m.status}${listening}${intake}${branchPart}${taskPart}${seenPart}${display}`);
   }
   lines.push('');
 

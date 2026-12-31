@@ -1171,10 +1171,10 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           const view = reqUrl.searchParams.get('view');
           const agent = reqUrl.searchParams.get('agent') ?? undefined;
           if (view === 'agents' || agent !== undefined) {
-            sendJson(res, 200, store.agentOverview(auth.room.id, agent));
+            sendJson(res, 200, store.agentOverview(auth.room.id,agent,undefined,auth.human?.id));
             return;
           }
-          const snap = store.joinSnapshot(auth.room.id);
+          const snap = store.joinSnapshot(auth.room.id,auth.human?.id);
 
           sendJson(res, 200, {
             role: auth.role,

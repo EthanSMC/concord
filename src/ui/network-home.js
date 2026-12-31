@@ -32,6 +32,7 @@ function networkModel(data) {
     labels.set(key, (labels.get(key) || 0) + 1);
     const agent = {
       ...item,
+      persona: primary.persona,
       label,
       labelKey: key,
       tool,
@@ -98,7 +99,9 @@ function networkModel(data) {
   const blocked = [...tasks.values()].filter(job => job.state === 'blocked' && !job.stale);
   for (const a of order) {
     const name = a.label === 'mbp' ? 'MBP' : a.label;
-    a.name = name + (labels.get(a.labelKey) > 1 ? ' · ' + a.id.slice(-5) : '');
+    const legacy = name + (labels.get(a.labelKey) > 1 ? ' · ' + a.id.slice(-5) : '');
+    a.name = a.persona?.nickname || legacy;
+    a.caption = a.persona ? a.name + ' · ' + name : legacy;
     const offer = pending.get(a.id);
     if (
       offer &&
@@ -575,6 +578,10 @@ function createNetworkHome() {
   });
 
   function sessionMark(a, size = '') {
+    const live = a.sessions.some(s => s.listening && !s.offline);
+    if (a.persona && validPersona(a.persona)) {
+      return '<span class="cn-mark cn-portrait '+size+'">'+crewMark(a)+'<i class="'+(live?'on':'')+'"></i></span>';
+    }
     const variants = [
       ['indigo', 'M4 13V8a4 4 0 0 1 8 0v8a4 4 0 0 1-8 0v-3Zm8 0V8a4 4 0 0 1 8 0v8a4 4 0 0 1-8 0v-3ZM8 10v4m8-4v4'],
       ['sea', 'M5 16 12 4l7 12M8 10l4 8 4-8M3 20l4-7m14 7-4-7'],
@@ -584,7 +591,6 @@ function createNetworkHome() {
       ['teal', 'M12 3 3 8l9 5 9-5-9-5ZM3 12l9 5 9-5M3 16l9 5 9-5'],
     ];
     const [tone, path] = variants[a.mark % variants.length];
-    const live = a.sessions.some(s => s.listening && !s.offline);
     return (
       '<span class="cn-mark ' +
       tone +
@@ -790,7 +796,7 @@ function createNetworkHome() {
     const evidence = work?.text || t('No report yet', '还没有上报');
     const job = focusedHandoff(model, selected?.id);
     const partner = job && [job.from.agentId, job.to.agentId].includes(a.id);
-    const title = [a.name, a.tool, live, evidence].join(' · ');
+    const title = [a.caption,'@'+a.sessions[0].handle, a.tool, live, evidence].join(' · ');
     return button(
       'agent',
       a.id,
@@ -798,7 +804,7 @@ function createNetworkHome() {
       '<span class="cn-s-person">' +
         sessionMark(a) +
         '<span><b>' +
-        esc(a.name) +
+        esc(a.caption) +
         '</b><small>' +
         esc(a.tool) +
         ' · ' +
@@ -1225,7 +1231,7 @@ function createNetworkHome() {
       '<div class="cn-identity">' +
       sessionMark(a, 'xl') +
       '<div><h2 class="cn-title">' +
-      esc(a.name) +
+      esc(a.caption) +
       markMine(a) +
       '</h2><span class="cn-mini">' +
       esc(a.tool) +
@@ -1280,7 +1286,7 @@ function createNetworkHome() {
           'cn-listrow',
           sessionMark(a) +
             '<span><b>' +
-            esc(a.name) +
+            esc(a.caption) +
             markMine(a) +
             '</b><small>' +
             esc(a.tool) +
@@ -1389,7 +1395,7 @@ function createNetworkHome() {
         'detail',
         sessionMark(agent) +
           '<span><b>' +
-          esc(agent.name) +
+          esc(agent.caption) +
           '</b> <small>' +
           stateText(focus) +
           '</small><span>' +
@@ -1401,7 +1407,7 @@ function createNetworkHome() {
       (agent.mine
         ? button('cmd', 'permissions', 'cn-peek-action', t('Task permissions', '任务权限') + icon('next'))
         : button('open-room', agent.sessions[0].roomId, 'cn-peek-action', t('Open room', '进入房间') + icon('next')));
-    el('announce').textContent = agent.name;
+    el('announce').textContent = agent.caption;
   }
 
   function openHandoff(job) {

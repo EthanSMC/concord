@@ -11,7 +11,7 @@ export function makePreviewRoom(store) {
   const room=store.createRoom('Concord');
   const cast = [
     ['MBP','codex'],['mini','codex'],['DSH','dsh'],['Agy','agy'],['Iris','claude'],['Otto','opencode'],
-    ['Pico','codex'],['Luna','claude'],['Kite','codex'],['Nova','dsh'],['Echo','agy'],['Milo','claude'],
+    ['QA','codex'],['Luna','claude'],['Kite','codex'],['Nova','dsh'],['Echo','agy'],['Milo','claude'],
   ];
   const crew=cast.map(([owner,agentTool])=>store.createMember(room.id,{owner,agentTool}));
   crew.forEach((a,i)=>{
@@ -23,7 +23,6 @@ export function makePreviewRoom(store) {
   const source=[0,3,1];
   const age = new Map();
   const startAt = Date.now();
-  const actors=crew.map(({id},i)=>[id,cast[i][0]]);
   const give = (lead,to,task,condition,minutes=0,opts={})=>{
     const from=crew[source[lead]], target=crew[to];
     const {seq}=submitTask(store,from,{task:task+'\n验收标准：'+condition,to:target.handle,requestId:randomUUID(),
@@ -107,19 +106,19 @@ export function makePreviewRoom(store) {
     ['MBP 确认单次回复',()=>decide(queued,true)],
     ['MBP 验收监听恢复',()=>decide(main,true)],
   ];
-  return {room,crew,actors,events,snapshot,startAt};
+  return {room,crew,events,snapshot,startAt};
 }
 
 function generate(){
   const store=new ChannelStore(':memory:',undefined,true);
   try {
     const fixture=makePreviewRoom(store);
-    const {room,actors,crew,events,snapshot,startAt}=fixture;
+    const {room,crew,events,snapshot,startAt}=fixture;
     const frames=[snapshot()];
     for (const [,op] of events){ op(); frames.push(snapshot()); }
-    const people=store.listPublicMembers(room.id).map(m=>({id:m.id,handle:m.handle,agentTool:m.agentTool,
+    const people=store.joinSnapshot(room.id).members.map(m=>({id:m.id,handle:m.handle,agentTool:m.agentTool,persona:m.persona,
       status:'idle',listeningForMentions:![crew[10].id,crew[11].id].includes(m.id)}));
-    const data={frames,actors,startAt,captions:['等待接收端',...events.map(x=>x[0])],
+    const data={frames,startAt,captions:['等待接收端',...events.map(x=>x[0])],
       board:{room:{id:room.id,name:room.name},members:people,myTaskModes:crew.slice(0,4).map(({id})=>({memberId:id}))}};
     const output=JSON.stringify(data);
     if (/only-for-the-initiating-session|fixture-request|(?:cc|cadm|cjoin|cbrowser|chuman)_[\w-]{12,}/.test(output)) throw Error('Unexpected private record.');
@@ -192,7 +191,6 @@ export function previewHtml() {
     const $=id=>document.getElementById(id);
     const icon=name=>'<svg aria-hidden="true"><use href="#i-'+name+'"></use></svg>';
     const state={board:data.board},chinese=true,t=(en,zh)=>zh,activePane='tasksView';
-    const names=new Map(data.actors),roomWorkspace={nameOf:id=>names.get(id)};
     const markRead=()=>{},root=document.documentElement;
     ${js}
     for(const el of document.querySelectorAll('[data-zh]'))el.textContent=el.dataset.zh;

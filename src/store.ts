@@ -15,6 +15,7 @@ import { TaskReviews } from './task-reviews.js';
 import { CapabilityDirectory } from './capabilities.js';
 import { WorkRouting } from './work-routing.js';
 import { WorkQueue } from './work-queue.js';
+import { installAgentPersonas, roomPersonas } from './agent-personas.js';
 import { TaskGroups } from './task-groups.js';
 import { RoomFollow } from './follow.js';
 import { NativeHosts } from './native-host.js';
@@ -179,6 +180,7 @@ export class ChannelStore {
     this.workQueue = new WorkQueue(this.db, this);
     this.taskGroups = new TaskGroups(this.db);
     this.network = new AgentNetwork(this.db, this, this.queued);
+    installAgentPersonas(this.db);
     this.follow = new RoomFollow(this.db, this);
     this.sessionDevices = new SessionDevices(this.db, this);
     this.sessionProjects = new SessionProjects(this.db, this);
@@ -1823,8 +1825,8 @@ export class ChannelStore {
 
   // One synchronous snapshot pairs the history delivered at join with the
   // event cursor from which listeners start. Older mentions are context only.
-  joinSnapshot(roomId: string) {
-    return this.getBoardSnapshot(roomId, { messageLimit: 60, decisionLimit: 30, eventLimit: 40 })!;
+  joinSnapshot(roomId: string, viewer?:string) {
+    return this.getBoardSnapshot(roomId,{messageLimit:60,decisionLimit:30,eventLimit:40},viewer)!;
   }
 
   submitProposal(member: Member, input: unknown, publish?: IssuePublisher) {
@@ -1852,9 +1854,19 @@ export class ChannelStore {
     return this.proposals.report(member,seq,role,input,publish,()=>feedbackRole(this,member,seq)===role);
   }
 
-  agentOverview(roomId: string, agent?: string, snapshot?: BoardSnapshot) {
+  private displayMembers(roomId: string, viewer?: string) {
+    const members = this.listPublicMembers(roomId);
+    const cards = roomPersonas(this.db, roomId, viewer);
+    for (const member of members) {
+      const card = cards.get(member.id);
+      if (card) member.persona = card;
+    }
+    return members;
+  }
+
+  agentOverview(roomId: string, agent?: string, snapshot?: BoardSnapshot, viewer?:string) {
     if (snapshot && snapshot.room.id !== roomId) throw new InputError('Room mismatch.');
-    return agentWork(this.db, roomId, snapshot?.members ?? this.listPublicMembers(roomId),
+    return agentWork(this.db, roomId, snapshot?.members ?? this.displayMembers(roomId,viewer),
       snapshot?.activeClaims ?? this.listActiveClaims(roomId), this.queued, agent);
   }
 
@@ -1869,7 +1881,8 @@ export class ChannelStore {
 
   getBoardSnapshot(
     roomId: string,
-    options?: { messageLimit?: number; beforeMessageSeq?: number; decisionLimit?: number; eventLimit?: number }
+    options?: { messageLimit?: number; beforeMessageSeq?: number; decisionLimit?: number; eventLimit?: number },
+    viewer?: string
   ): BoardSnapshot | null {
     const room = this.getRoom(roomId);
     if (!room) return null;
@@ -1884,7 +1897,7 @@ export class ChannelStore {
         createdAt: room.createdAt,
       },
       latestSeq: this.getLatestEventSeq(roomId),
-      members: this.listPublicMembers(roomId),
+      members: this.displayMembers(roomId,viewer),
       profiles: this.humans.publicProfiles(roomId),
       activeClaims: this.listActiveClaims(roomId),
       decisions: this.listDecisions(roomId, options?.decisionLimit ?? 15),
