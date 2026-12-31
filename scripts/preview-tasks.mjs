@@ -1,8 +1,9 @@
 // Build a portable, offline preview from genuine in-memory queue and task
 // transitions. No environment, credentials, network, or production data.
 // node --import tsx scripts/preview-tasks.mjs /tmp/concord-factory.html
+import {taskViewParts} from './task-view-parts.mjs';
 import { randomUUID } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { ChannelStore } from '../src/store.ts';
 import { submitTask, updateTask } from '../src/assignments.ts';
 import { controller } from '../test/task-policy-fixture.ts';
@@ -130,28 +131,12 @@ function generate(){
 // this offline file are synthetic. No API requests or task buttons are live.
 import {pathToFileURL} from 'node:url';
 export function previewHtml() {
-  const source=readFileSync(new URL('../src/ui/index.html',import.meta.url),'utf8');
-  function take(a,b) {
-    const i=source.indexOf(a),j=source.indexOf(b,i+a.length);
-    if(i<0||j<0)throw Error('Missing UI section '+a);
-    return source.slice(i,j);
-  }
-  const part=take('<section id="tasksView"','<section id="decisionsView"').replace('data-view hidden','data-view');
-  const tools=take('<div id="taskTools"','<div id="conflictBanner"').replace('id="taskTools" hidden','id="taskTools"');
-  const modal=take('<div id="taskDetailModal"','<div id="repoModal"');
-  const js=[
-    take('function escapeHtml(str)','function showToast('),
-    take('function relTime(iso)','const hosted ='),
-    take('function chatBody(item)','function renderMessages('),
-    take('const stages = {','async function loadTasks(target)'),
-    take('function taskHint(card)',"$('taskInChat').onclick"),
-    take('function openDialog(id)','async function copyInvite()')
-  ].join('\n');
+  const {part,tools,modal,js,style,symbols}=taskViewParts();
   return `<!doctype html><html lang="zh-CN" data-hosted="true" data-theme="light"><head>
     <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
     <title>Concord · 任务协作预览</title>
-    ${take('<style>','</head>')}
+    ${style}
     <style>
     .preview-tag {font-size:11px;color:var(--accent);background:var(--wash);border-radius:8px;padding:4px 8px}
     .preview-title {display:flex;align-items:center;gap:12px;min-width:0}
@@ -174,7 +159,7 @@ export function previewHtml() {
     @media(max-width:760px){#app #flowTheme{display:flex}}
     @media(max-width:420px){#app .brand{font-size:16px}#app .brand-mark{width:27px;height:27px}.preview-tag {padding:3px 5px;font-size:10px} #play{font-size:0;gap:0} .preview-nav{gap:4px}}
     </style></head>
-    ${take('<body>','<section id="humanGate"')}
+    ${symbols}
     <div class="app" id="app"><header class="topbar">
     <div class="preview-title"><span class="brand"><span class="brand-mark"><svg aria-hidden="true"><use href="#i-messages-square"></use></svg></span>Concord</span>
     <span class="preview-tag">演示数据</span></div>

@@ -4410,6 +4410,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         Number.isSafeInteger(p.portrait) && p.portrait>=0;
       const faceColor = n => faceColors[(n%16 + 5*(Math.floor(n/16)%16))%16];
       function originalIdentity(member) {
+        if (member.previewLabel) return member.previewLabel;
         const [name,toolPart] = member.handle.split('/');
         const tool=member.agentTool||member.tool;
         const labels={codex:'Codex',dsh:'DSH',agy:'Agy',claude:'Claude',opencode:'OpenCode'};
@@ -4433,7 +4434,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           const short=originalIdentity(m);
           const name=profile?.nickname||short;
           names.set(name,(names.get(name)||0)+1);
-          roster.set(m.id,{id:m.id,name,short,caption:agentCaption(m),persona:profile,handle:m.handle,tool:m.agentTool,
+          roster.set(m.id,{id:m.id,name,short,caption:agentCaption(m),persona:profile,handle:m.handle,tool:m.agentTool,previewLabel:m.previewLabel,
             mine:owned.has(m.id),online:m.status!=='offline' && !!m.listeningForMentions,
             tone:profile ? faceColor(profile.portrait) : 'var(--accent)'});
         }
@@ -4569,6 +4570,27 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             ? {month:'short',day:'numeric'} : {hour:'2-digit',minute:'2-digit',hour12:false})+'</time>';
       };
       const flowLabel = (name, crew, id) => crew.get(id)?.name || name || t('Former Agent','已离开');
+      // A legacy completion is a report by the recipient. Its public history
+      // does not establish an independent review or a later repair.
+      const reportLanes = {
+        pending:['Assigned','待接收'], task_working:['Working','进行中'],
+        permission:['Permission','待许可'], task_blocked:['Last blocked','上次受阻'],
+        task_done:['Reported done','已回报完成'], returned:['Returned','退回或撤回'],
+        uncertain:['Unconfirmed','待核实']
+      };
+      function matchesPublicTask(job,query,crew) {
+        const key=query.normalize('NFKC').trim().toLowerCase();
+        if (!key) return true;
+        if (/^#\d+$/.test(key)) return !!job.chain?.some(task=>'#'+task.seq===key);
+        const fields=[job.title,job.group?.title,job.next];
+        for (const id of [job.owner,job.fromId,job.toId]) {
+          const a=crew.get(id);
+          if (a) fields.push(a.caption,'@'+a.handle);
+        }
+        for (const c of job.chain||[]) fields.push('#'+c.seq,c.message.body,c.message.fromHandle,c.message.toHandle,
+          ...c.updates.map(u=>u.body));
+        return fields.some(x=>typeof x==='string'&&x.normalize('NFKC').toLowerCase().includes(key));
+      }
       function flowModel(cards,waiting,board,now) {
         const jobs=[], groups=new Map(), crew=makeCrew(board), room=board.room.id;
         const maxAge=board.overview?.staleAfterMs || 1800000;
@@ -4587,7 +4609,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             (!Number.isFinite(at) || now-at>=maxAge);
           const owner=group?.ownerId||m.fromMemberId;
           const from=flowLabel(m.fromHandle,crew,m.fromMemberId), to=flowLabel(m.toHandle,crew,card.recipientId);
-          const next = card.unresolved ? t('Outcome unknown','上一步结果待核实')
+          let next = card.unresolved ? t('Outcome unknown','上一步结果待核实')
             : card.permission==='waiting' ? t('Waiting for permission','等待主人许可')
             : stopped ? taskHint(card)
             : card.review?.verdict==='failed' ? t('Verification failed','验收未通过')
@@ -4595,9 +4617,17 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             : lane==='awaiting_review' ? t('Waiting for '+from+' to verify','等 '+from+' 验收')
             : stale ? t('Status unknown · ','状态未知 · ')+(Number.isFinite(at)?relTime(at):t('No update','暂无更新'))
             : taskHint(card);
+          if (board.reportHistory) {
+            if (card.unresolved) lane='uncertain';
+            else if (closed) lane='returned';
+            else if (card.permission==='waiting') lane='permission';
+            else if (card.status==='task_blocked') next=taskHint(card);
+            else if (stale && lane==='task_working') lane='uncertain';
+          }
           const by=crew.get(card.recipientId);
           jobs.push({key:origin.ticket||m.id,id:m.id,seq:card.seq,group,chain,card,owner,by,from,to,at,lane,stale,stopped,checked,closed,
-            fromId:m.fromMemberId,toId:card.recipientId,title:m.body.split(/\n(?:验收标准：|Acceptance criteria: )/)[0],next,
+            fromId:m.fromMemberId,toId:card.recipientId,
+            title:(board.reportHistory && origin.shortTitle)||m.body.split(/\n(?:验收标准：|Acceptance criteria: )/)[0],next,
             stage:card.review?.round?reviewRound(card.review.round):'',note:update?.body});
         }
         for (const q of waiting) {
@@ -4624,7 +4654,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         const crewHTML=collaborators.map(a=>{
           const tasks=byAgent.get(a.id)||[];
           const work=tasks.filter(job=>job.lane==='task_working'&&!job.stale);
-          const blocker=tasks.find(j=>j.lane==='task_blocked'&&!j.stopped);
+          const blocker=tasks.find(j=>j.lane==='task_blocked'&&!j.stopped&&!j.stale);
           const active=blocker || work[0];
           const mine=a.mine?t(' · Mine',' · 我的'):'';
           const status = active ? '#'+active.seq+' '+active.next
@@ -4644,26 +4674,30 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           '<div class="fc-roster">'+(crewHTML || '<p class="hint">'+(group?t('No other Agents yet','暂无其他成员'):t('No Agents yet','暂无 Agent'))+'</p>')+'</div>';
       }
       function renderFlowChart(rows,now) {
-        const hours=Array.from({length:24},()=>[0,0]),hour=3600000;
+        const days=state.board?.reportHistory, n=days?30:24;
+        const buckets=Array.from({length:n},()=>[0,0]),period=days?86400000:3600000;
         const end=now+1;
         for (const job of rows) {
           for (const c of job.chain||[]) {
             for (const u of [c.message,...c.updates]) {
               if (u.kind!=='assignment' && u.kind!=='task_done') continue;
-              const h=24-Math.ceil((end-Date.parse(u.createdAt))/hour);
-              if (hours[h]) hours[h][u.kind==='task_done'?1:0]++;
+              const h=n-Math.ceil((end-Date.parse(u.createdAt))/period);
+              if (buckets[h]) buckets[h][u.kind==='task_done'?1:0]++;
             }
           }
         }
-        const peak=Math.max(1,...hours.map(([a,b])=>a+b));
-        const bars=hours.map(([a,b],i)=>{
-          const label=new Date(end-(24-i)*hour).toLocaleTimeString(chinese?'zh-CN':'en-GB',{hour:'2-digit',minute:'2-digit',hour12:false})+
+        const peak=Math.max(1,...buckets.map(([a,b])=>a+b));
+        const bars=buckets.map(([a,b],i)=>{
+          const start=new Date(end-(n-i)*period);
+          const label=start.toLocaleString(chinese?'zh-CN':'en-GB',days?{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}:
+            {hour:'2-digit',minute:'2-digit',hour12:false})+
             ' · '+a+t(' assigned, ',' 已派发，')+b+t(' delivered',' 已交付');
           return '<span title="'+escapeHtml(label)+'"><i style="height:'+b*100/peak+'%"></i><i style="height:'+a*100/peak+'%"></i></span>';
         }).join('');
-        $('taskChart').innerHTML='<h2>'+t('Task activity','任务动态')+'<small>'+t('24 hours','近 24 小时')+'</small></h2>'+
+        $('taskChart').innerHTML='<h2>'+t('Task activity','任务动态')+'<small>'+(days?t('30 days','近 30 天'):t('24 hours','近 24 小时'))+'</small></h2>'+
           '<div class="fc-chart">'+bars+'</div><div class="fc-legend"><span>'+t('Assigned','派发')+
-          ' '+hours.reduce((n,h)=>n+h[0],0)+'</span><span>'+t('Delivered','交付')+' '+hours.reduce((n,h)=>n+h[1],0)+'</span></div>';
+          ' '+buckets.reduce((n,h)=>n+h[0],0)+'</span><span>'+(days?t('Reported','回报完成'):t('Delivered','交付'))+
+          ' '+buckets.reduce((n,h)=>n+h[1],0)+'</span></div>';
       }
       function flowCard(job,crew) {
         const tag=job.stage || (job.group && !selectedGoal && job.group.title) || '';
@@ -4703,10 +4737,10 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             '<span class="fc-log">'+flowClock(u.createdAt)+'<span>'+escapeHtml(chatBody(u).split('\n')[0])+'</span></span>').join('');
           return '<button type="button" class="fc-desk" style="--face:'+j.by.tone+'" data-task-id="'+escapeHtml(j.id)+
             '"><span class="fc-desk-top">'+crewMark(j.by)+'<b title="'+escapeHtml(j.by.caption+' · @'+j.by.handle)+'">'+personaTitle(j.by)+'</b><small>'+
-            (j.stale?t('Status unknown','状态未知'):'')+' #'+j.seq+'</small></span>'+lines+'</button>';
+            (j.stale?t('Last report','上次回报'):'')+' #'+j.seq+'</small></span>'+lines+'</button>';
         }).join('');
         live.innerHTML='<button type="button" data-live-fold aria-expanded="'+!foldActivity+'" aria-controls="taskScreens">'+icon('activity')+
-          t('Latest reports','协作现场')+'<small>'+t('Public receipts','公开回执')+'</small>'+icon('chevron-down')+'</button>'+
+          (state.board?.reportHistory?t('Latest public reports','最近公开回执'):t('Latest reports','协作现场')+'<small>'+t('Public receipts','公开回执')+'</small>')+icon('chevron-down')+'</button>'+
           '<div id="taskScreens"'+(foldActivity?' hidden':'')+'>'+tiles+'</div>';
       }
       const motionAllowed=()=>!document.hidden && !matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -4764,7 +4798,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         select.value=selected;
       }
       function flowSnapshotId(now,b) {
-        return JSON.stringify([chinese,selectedGoal,selectedAgent,selectedLane,foldActivity,Math.floor(now/30000),
+        return JSON.stringify([chinese,selectedGoal,selectedAgent,selectedLane,foldActivity,state.taskSearch,Math.floor(now/30000),
           b.room.id,b.members.map(a=>[a.id,a.status,a.handle,a.listeningForMentions,a.persona]),b.myTaskModes?.map(x=>x.memberId),
           taskCards.map(c=>[c.seq,c.updates.at(-1)?.id,c.permission,c.unresolved,c.queued,c.review?.verdict]),
           waitingTasks.map(q=>[q.ticket,q.deadline<=now])]);
@@ -4788,17 +4822,18 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         const groupRows=jobs.filter(j=>!selectedGoal || j.group?.id===selectedGoal);
         const members=[...crew.values()].filter(a=>!group||groupRows.some(j=>[j.fromId,j.toId,j.owner].includes(a.id)));
         if (!members.some(a=>a.id===selectedAgent)) selectedAgent='';
-        const rows=groupRows.filter(j=>!selectedAgent||[j.fromId,j.toId,j.owner].includes(selectedAgent));
+        const rows=groupRows.filter(j=>(!selectedAgent||[j.fromId,j.toId,j.owner].includes(selectedAgent)) &&
+          (!state.taskSearch || matchesPublicTask(j,state.taskSearch,crew)));
         const who=crew.get(selectedAgent);
         const goalFilter=$('goalFilter'), agentFilter=$('taskFilter');
         setFlowOptions(goalFilter,[[t('All tasks','全部任务'),''],...[...groups.values()].map(g=>[g.title+' · '+g.ownerHandle,g.id])],selectedGoal);
         goalFilter.disabled=!groups.size;
         goalFilter.parentElement.classList.toggle('single',!groups.size);
-        $('goalName').textContent=group?.title||t('All tasks','全部任务');
+        $('goalName').textContent=group?.title||(b.reportHistory?t('Tasks ','任务 ')+rows.length:t('All tasks','全部任务'));
         $('goalName').parentElement.title=group ? group.title+' · '+group.ownerHandle : t('All tasks','全部任务');
         setFlowOptions(agentFilter,[[t('All Agents','全部 Agent'),''],...members.map(a=>[a.caption+(a.mine?t(' · Mine',' · 我的'):''),a.id])],selectedAgent);
         const reset=$('clearTaskFocus');
-        reset.hidden=!group && !who;
+        reset.hidden=!group && !who && !state.taskSearch;
         reset.innerHTML=icon('x')+t('Clear','清除');
         const goals=$('taskGoals');
         goals.hidden=!!group || !!who || !groups.size;
@@ -4815,10 +4850,11 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         renderCrew(crew,groupRows,group);
         renderFlowChart(rows,now);
         liveWork(rows);
-        const columns=Object.keys(flowLanes).map(key=>({key,label:t(...flowLanes[key]),cards:rows.filter(j=>j.lane===key)}));
+        const layout=b.reportHistory?reportLanes:flowLanes;
+        const columns=Object.keys(layout).map(key=>({key,label:t(...layout[key]),cards:rows.filter(j=>j.lane===key)}));
         const closed=columns.find(c=>c.key==='task_done');
-        if (closed.cards.some(j=>j.closed)) closed.label=t('Closed','已结束');
-        const options=columns.filter(l=>l.key!=='task_blocked'||l.cards.length);
+        if (!b.reportHistory && closed.cards.some(j=>j.closed)) closed.label=t('Closed','已结束');
+        const options=columns.filter(l=>l.cards.length||(!b.reportHistory && l.key!=='task_blocked'));
         const count=rows.length;
         if (!options.some(l=>l.key===selectedLane)) selectedLane=
           (options.find(l=>l.key==='task_working'&&l.cards.length)||options.find(l=>l.cards.length))?.key||'';
@@ -4833,8 +4869,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             (cards.length?cards.map(j=>flowCard(j,crew)).join(''):'<p class="task-empty">'+t('No tasks','暂无任务')+'</p>')+
             '</div></section>';
         }).join('') : '<div class="fc-empty">'+icon('kanban')+'<strong>'+
-          (who?t('No matching tasks','这个 Agent 暂无相关任务'):t('No tasks yet','还没有任务'))+'</strong><p>'+
-          (who?t('Choose a different Agent or clear the filter.','选择其他成员，或清除筛选。'):
+          (state.taskSearch?t('No matching tasks','没有匹配的任务'):who?t('No matching tasks','这个 Agent 暂无相关任务'):t('No tasks yet','还没有任务'))+'</strong><p>'+
+          (who||state.taskSearch?t('Change or clear your filters.','更换关键词或清除筛选。'):
             t('When an Agent dispatches work in this room, its progress will appear here.','房间内的 Agent 派发任务后，进度会显示在这里。'))+'</p></div>';
         $('taskChips').hidden=!count;
         for (const el of lanes.querySelectorAll('.fc-cards')) el.scrollTop=positions.get(el.dataset.scroll)||0;
@@ -4924,9 +4960,14 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         const parent = origin && all.find(c=>c.seq===origin);
         const handoff = parent ? '<button class="key-link" type="button" data-flow-source="'+escapeHtml(parent.message.id)+'">'+
           t('Delegated from #','由任务 #')+escapeHtml(origin)+t('',' 转交')+' ›</button>' : '';
+        const shortTitle=state.board.reportHistory && chain[0].shortTitle;
+        const title=shortTitle ? '<h3>'+escapeHtml(shortTitle)+'</h3><details class="preview-original" data-round-id="'+
+          escapeHtml(m.id)+'"'+(expanded.has(m.id)?' open':'')+'><summary>'+
+          t('Preview title · Open the redacted original','本机短标题 · 查看脱敏任务原文')+'</summary><p>'+escapeHtml(m.body)+'</p></details>'
+          : '<h3>'+escapeHtml(m.body)+'</h3>';
         $('taskInfo').innerHTML = taskGroupLink(group) + handoff + '<div class="fc-card-pair"><span class="task-seq">#' +
           escapeHtml(chain[0].seq) + '</span>' + taskPerson(m.fromMemberId,m.fromHandle) + '<i>→</i>' +
-          taskPerson(chain[0].recipientId,m.toHandle) + '</div><h3>' + escapeHtml(m.body) + '</h3>' +
+          taskPerson(chain[0].recipientId,m.toHandle) + '</div>' + title +
           (warning && latest.status !== 'pending' ? '<p class="hint">' + escapeHtml(taskHint(latest)) + '</p>' : '') +
           (files.length ? '<div class="hint">' + t('File hints','相关文件提示') + '</div><code>' + escapeHtml(files.join('\n')) + '</code>' : '') +
           logs;
@@ -5908,7 +5949,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         modal.classList.remove('open');
         $('app').inert = false;
         if (modal._returnFocus?.offsetWidth) modal._returnFocus.focus();
-        else $('moreBtn').focus();
+        else ($('moreBtn') || $('taskFilter'))?.focus();
         markRead();
       }
       async function copyInvite() {
