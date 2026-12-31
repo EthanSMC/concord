@@ -15,8 +15,18 @@ import {roomPage} from '../scripts/room-preview-page.mjs';
 test('one-time room display import is scoped, atomic and leaves tasks, grants and original names intact',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'import-room-'));
   const path=join(dir,'prior.db');
-  t.after(()=>rmSync(dir,{recursive:true,force:true}));
-  const old=new ChannelStore(path,undefined,true);
+  // Node runs after hooks in registration order and a failing hook can
+  // skip later hooks. On Windows a live SQLite handle prevents removal.
+  let open:ChannelStore|DatabaseSync|undefined;
+  let server:ReturnType<typeof createChannelServer>|undefined;
+  t.after(async()=>{
+    try { await server?.stop(); }
+    finally {
+      try { open?.close(); }
+      finally { rmSync(dir,{recursive:true,force:true,maxRetries:3}); }
+    }
+  });
+  const old=open=new ChannelStore(path,undefined,true);
   const room=old.createRoom('Example','https://github.com/example/room');
   const other=old.createRoom('Second');
   const lead=old.createMember(room.id,{owner:'lead',agentTool:'codex'});
@@ -36,7 +46,8 @@ test('one-time room display import is scoped, atomic and leaves tasks, grants an
   const policy=old.intake.status(exec);
   const events=old.listEventsSince(room.id,0,100);
   old.close();
-  const db=new DatabaseSync(path);
+  open=undefined;
+  const db=open=new DatabaseSync(path);
   db.exec('DROP TRIGGER anchor_agent_persona; DROP TRIGGER create_agent_persona; DROP TABLE agent_personas; DROP TABLE task_display_titles; DROP TABLE agent_display_labels;');
   const row={member:exec.id,handle:exec.handle};
   const caption='Confirm integration behavior';
@@ -61,9 +72,10 @@ test('one-time room display import is scoped, atomic and leaves tasks, grants an
   assert.notEqual(dashboardTitle(db,room.id,seq,task+'-new'),caption);
   assert.notEqual(dashboardTitle(db,other.id,seq,task),caption);
   db.close();
-  const store=new ChannelStore(path,undefined,true);
-  const server=createChannelServer({store,port:0}),{url}=await server.start();
-  t.after(async()=>{await server.stop();store.close()});
+  open=undefined;
+  const store=open=new ChannelStore(path,undefined,true);
+  server=createChannelServer({store,port:0});
+  const {url}=await server.start();
   const get=async(token:string,route:string)=>{
     const r=await fetch(url+route,{headers:{Authorization:'Bearer '+token}});
     assert.equal(r.status,200);
