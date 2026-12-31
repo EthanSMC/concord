@@ -40,7 +40,7 @@ export async function host(id, makePeer, ttl = 65000) {
       autoFollow: true,
       steps: [
         { id: 'fix', goal: q.goal, accept: q.accept, to: handle, rework: true },
-        { id: 'test', goal: q.second, accept: q.criterion, to: handle, needs: ['fix'] },
+        { id: 'test', goal: q.second, accept: q.criterion, requirements:{profile:'qa.boundary'}, queueMinutes:5, needs: ['fix'] },
       ],
     });
     const dispatch = () => api(['dispatch', plan]);
@@ -143,7 +143,14 @@ export async function host(id, makePeer, ttl = 65000) {
         assert.equal(job.steps[1].state, 'ready');
         assert.equal(tasks().length, 2);
         log('verified_unlock', { after: n });
+        assert(peer.offered);
+        assert.equal(store.workRouting.openSeats(room.id),1);
         job = await dispatch();
+        const regression=tasks()[0];
+        assert(regression.ticket && regression.seq===job.steps[1].seq && regression.recipientId===worker.id);
+        assert.equal(store.workRouting.openSeats(room.id),0);
+        assert.equal(store.workQueue.waiting(room.id).length,0);
+        log('capacity_reused',{after:n,seq:regression.seq,free:0,waiting:0});
       }
       if (i === 2) assert.equal(job.nextStage, 'integrate');
       assert(!JSON.stringify(tasks()).includes(proof));

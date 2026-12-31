@@ -90,6 +90,13 @@ async function bridge(meta, store) {
       assert(member);
       if (route === 'board' && !body) {
         path = '/api/board';
+      } else if (route === 'offer') {
+        assert.deepEqual(body, {
+          task:'Boundary regression', availability:{profiles:['qa.boundary'], availableSlots:1},
+        });
+        assert(!peer.offered && store.taskPage(meta.room).tasks.length===2);
+        peer.offered=true;
+        path='/api/agent/checkin';
       } else if (route === 'intake') {
         path = '/api/agent/task-intake';
         if (body)
@@ -138,6 +145,12 @@ async function bridge(meta, store) {
     });
     let data = await r.json();
     if (!r.ok) throw Error('HTTP ' + r.status + ' ' + route);
+    if (route === 'offer') {
+      assert.equal(data.workOffer?.published,true);
+      assert.equal(store.workRouting.openSeats(meta.room),0);
+      data={workOffer:data.workOffer};
+      log('capacity_reserved',{slots:1,free:0});
+    }
     if (route === 'register') {
       member = store.getMemberById(data.member.id);
       assert(member.roomId === meta.room && member.id !== meta.lead);

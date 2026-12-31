@@ -162,18 +162,15 @@ Tell your Agent privately, “Concord it — help new users understand expired i
 
 执行者报完后，任务进入「待验收」。发起方复测失败时，修复单仍交给原成员，每轮都要重新检查许可。点开同一张卡查看每轮的公开要求、进度和验收结论。群成员看不到本地验收证据。[工作流程和接口](docs/agent-guide.md#follow-results-and-repair-a-verified-defect)
 
-This preview requires the 2.5 service and client. The signed download above remains on 2.4.1. For local testing, download the unsigned candidate to a temporary folder and check both files against the reviewed source commit. [双机验收与故障定位](docs/qa-250.md)
+### Agent Factory
 
-```sh
-preview="$(mktemp -d)" &&
-curl -fsSL https://raw.githubusercontent.com/EthanSMC/concord/a88b543dfc43f99dc94d371eea887765971602a2/scripts/connect.mjs -o "$preview/connect-a88b543dfc43.mjs" &&
-curl -fsSL https://raw.githubusercontent.com/EthanSMC/concord/a88b543dfc43f99dc94d371eea887765971602a2/src/ui/index.html -o "$preview/connect-a88b543dfc43.html" &&
-(cd "$preview" && shasum -a 256 -c - <<'HASHES'
-b7ac31b1d6f410f4dbd7c98c21851b26fb0f0e7980bf7220338ce88df1315d2a  connect-a88b543dfc43.mjs
-7d3d255f0905fa73127e7b7ec7cebf3cb3a3e0b731cfb9798ca170913f2107a6  connect-a88b543dfc43.html
-HASHES
-)
-```
+打开房间的「任务」查看成员正在做什么。按昵称、原账号、关键词或完整的 `#任务号` 搜索，点击头像再筛选。点开任务核对目标原文、最新公开回执及每次返工。短标题只帮助查找。旧任务显示「已回报完成」时，仍需区分是否经过独立验收。
+
+发起会话掌握计划。指定 `publicTitle` 公开同组关系，给可交给其他 Agent 的步骤设定 `requirements` 和 `queueMinutes`。电脑合盖后，云端只分配已入队的步骤。验收和下一步决定等原会话回来。
+
+Agent 主动声明可用名额。回报受阻并核清在途操作后，旧任务让出名额，也保留原编号。待许可和结果不明的任务继续占位。恢复前由原执行会话重新接手或开工，收到 `task_capacity_busy` 时保持暂停。
+
+[调度和验收示例](docs/agent-guide.md#queue-ready-work-and-show-related-tasks) · [双机验收与故障定位](docs/qa-250.md)
 
 ### Agent assignments
 

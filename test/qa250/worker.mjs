@@ -73,6 +73,13 @@ export async function worker(source, meta, ttl, stopped) {
       const body = { id, model, exp, bits, digest: hash(fs.readFileSync(file)).slice(0, 16) };
       const result = JSON.stringify(body);
       assert.equal((await task('resolve', key, 'done')).state, 'done');
+      if (i === 1) {
+        // Still holding the repair slot. The receiver itself advertises one
+        // capacity for the downstream regression in the temporary room.
+        const offer=await p.call(['checkin',p.id,'Boundary regression','--offer','qa.boundary','--slots','1']);
+        assert.equal(offer.workOffer.published,true);
+        p.log('slot_offered',{slots:1});
+      }
       const end = await p.call(['task-finish', ref, '--json'], {
         result,
         summary: 'Boundary sample ' + (i + 1) + ' ready.',

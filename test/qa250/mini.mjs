@@ -46,6 +46,7 @@ try {
             '/api/board': 'board',
             '/api/register': 'register',
             '/api/agent/task-intake': 'intake',
+            '/api/agent/checkin': 'offer',
             '/api/agent/wait': 'wait',
           }[u.pathname];
       if (req.headers.authorization !== 'Bearer ' + (route === 'register' ? invite : session))
@@ -63,6 +64,9 @@ try {
       delivery = route === 'task' && body?.action === 'delivery';
       if (delivery) assert.equal(req.method, 'POST');
       if (route === 'register') assert(body.owner === 'worker' && body.agentTool === 'codex');
+      if (route === 'offer') assert.deepEqual(body, {
+        task:'Boundary regression', availability:{profiles:['qa.boundary'], availableSlots:1},
+      });
       const { data, status } = await forward({
         route,
         body,
