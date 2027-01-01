@@ -1177,6 +1177,15 @@
         padding:6px 2px 5px; text-align:center; line-height:1.35; color:var(--text) }
       .fc-person b,.fc-person small { max-width:100%; font-size:11.5px; font-weight:580 }
       .fc-person small { color:var(--dim); font:10.5px/1.35 var(--mono) }
+      .fc-roster .fc-person b {overflow-wrap:anywhere;white-space:normal;text-overflow:clip}
+      .fc-roster .fc-person small {white-space:normal;overflow-wrap:anywhere;text-overflow:clip}
+      .who-trigger {font:inherit;color:inherit;cursor:pointer;padding:0;background:none;border:0;align-self:flex-start}
+      button.mention {cursor:pointer;border:0;font:inherit}
+      button.mention:hover {text-decoration:underline}
+      .who-profile {display:flex;align-items:center;gap:15px;margin:12px 0 18px;overflow-wrap:anywhere}
+      .who-profile .fc-face {width:56px;height:56px;flex:none}
+      #whoInfo .hint,#whoInfo code {overflow-wrap:anywhere;white-space:normal}
+      #whoInfo details {margin-top:14px;font-size:13px} #whoInfo summary {cursor:pointer;color:var(--dim)}
       .fc-person:hover,.fc-person[aria-pressed=true] { background:color-mix(in srgb,var(--face) 10%,var(--bg)) }
       .fc-person[aria-pressed=true] { box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--face) 70%,var(--bg)) }
       .fc-face,.fc-vacant { display:inline-grid; width:32px; height:32px; place-items:center; flex:none; color:var(--face); position:relative }
@@ -2781,6 +2790,15 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       </div>
     </div>
 
+    <div id="whoModal" class="modal-backdrop">
+      <div class="modal" style="max-width:400px">
+        <div class="modal-header">
+          <div class="modal-title" data-zh="Agent 名片">Agent profile</div>
+          <button class="btn btn-sm" data-close-modal="whoModal" data-zh="关闭">Close</button>
+        </div>
+        <div id="whoInfo"></div>
+      </div>
+    </div>
     <!-- PRE-CREATE ACCOUNT MODAL -->
     <div id="addMemberModal" class="modal-backdrop">
       <div class="modal" style="max-width: 460px">
@@ -3773,16 +3791,16 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           const ref=addresses?.recipients?.find(r=>r.handle===handles.get(handle));
           const former=ref&&!members.some(m=>m.id===ref.memberId&&m.persona?.agentId===ref.agentId);
           found.push({ handle:handles.get(handle), start, end:start+token.length,
-            ...(ref&&{caption:ref.nickname+' · '+ref.tool+' · '+ref.agentId,former}) });
+            ...(ref&&{caption:ref.nickname,member:ref.memberId,former}) });
         }
         return found;
       }
       function messageHtml(text, mentions) {
         let html = '', offset = 0;
-        for (const { start, end, caption, former } of mentions) {
-          html += escapeHtml(text.slice(offset, start)) + '<span class="mention"'+
-            (caption?' title="'+escapeHtml(caption)+'"':'')+'>' + escapeHtml(text.slice(start, end)) +
-            (former?' · '+t('Left','已离开'):'')+'</span>';
+        for (const { start, end, caption, member, former } of mentions) {
+          html += escapeHtml(text.slice(offset,start)) +
+            (member?'<button type="button" class="mention" data-who="'+escapeHtml(member)+'" title="'+escapeHtml(caption)+'">':'<span class="mention">')+
+            escapeHtml(text.slice(start,end))+(former?' · '+t('Left','已离开'):'')+(member?'</button>':'</span>');
           offset = end;
         }
         return html + escapeHtml(text.slice(offset));
@@ -4006,6 +4024,25 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       }
       let loadingHistory = false;
       $('messageFeed').addEventListener('click', async (event) => {
+        const card=event.target.closest('[data-who]');
+        if(card){
+          const message=state.board?.messages.find(m=>m.id===card.closest('[data-msg]')?.dataset.msg);
+          const ref=message?.addresses;
+          const saved=[ref?.sender,...(ref?.recipients||[])].find(r=>r?.memberId===card.dataset.who);
+          if(!saved||message.roomId!==state.board.room.id)return;
+          const live=state.board.members.find(m=>m.id===saved.memberId&&m.handle===saved.handle&&m.persona?.agentId===saved.agentId);
+          const person=historicalMember(live,saved,saved.memberId,saved.handle);
+          const device=live?.persona?.device||live?.persona?.label;
+          const mode=live&&({chat_only:t('Chat only','只聊天'),request_permission:t('Ask first','按需询问'),
+            full_access:t('Full access','完全访问')})[live.taskMode];
+          $('whoInfo').innerHTML='<div class="who-profile">'+crewMark(person)+'<div><strong>'+personaTitle(person)+'</strong>'+
+            '<div class="hint">'+(live?escapeHtml([device,availability(live),mode].filter(Boolean).join(' · ')):
+              t('Former member. Tasks stay with the original session.','原会话已离开，旧任务仍保留原接收者。'))+'</div></div></div>'+
+            '<div class="hint">'+t('Public session ID','公开会话标识')+'</div><code>'+escapeHtml(saved.agentId)+'</code>'+
+            '<details><summary>'+t('Original room address','原房间地址')+'</summary><p>@'+escapeHtml(saved.handle)+'</p></details>';
+          openDialog('whoModal');
+          return;
+        }
         const jump = event.target.closest('[data-show-task]');
         if (jump) {
           return loadTasks(jump.dataset.showTask);
@@ -4179,7 +4216,9 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             '" data-msg="' +
             escapeHtml(m.id) +
             '">' +
-            (release ? '<span class="avatar">' + icon('activity') + '</span>' : avatar(m.fromHandle, m.fromTool, null, card, author)) +
+            (release ? '<span class="avatar">' + icon('activity') + '</span>' :
+              (m.addresses?.sender?'<button type="button" class="who-trigger" data-who="'+escapeHtml(m.fromMemberId)+'" aria-label="'+escapeHtml(agentCaption(author))+'">':'')+
+              avatar(m.fromHandle,m.fromTool,null,card,author)+(m.addresses?.sender?'</button>':'')) +
             '<div class="message-copy"><div class="message-meta"><strong title="' + escapeHtml(author?.persona?'@'+m.fromHandle:card?.bio) + '">' +
             (card ? escapeHtml(card.name) : who) +
             '</strong>' +
@@ -4843,7 +4882,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             '<span class="fc-ring'+(blocker?' issue':work.length?' busy':'')+(a.mine?' mine':'')+'">'+crewMark(a)+
             '<i class="fc-presence'+(a.online?' on':'')+'"></i>'+
             (active?'<span class="fc-ticket">#'+active.seq+(work.length>1&&!blocker?' +'+(work.length-1):'')+'</span>':'')+
-            '</span><b>'+escapeHtml(a.name)+'</b><small>'+escapeHtml(a.persona?a.short:a.tool)+'</small></button>';
+            '</span><b>'+escapeHtml(a.name)+'</b><small>'+escapeHtml(a.persona?({'DeepSeek Harness':'DSH','Antigravity':'Agy','OpenCode':'OpenCode','Claude Code':'Claude'})[a.short]||a.short:a.tool)+'</small></button>';
         }).join('');
         const leadHTML=group?'<button type="button" class="fc-lead" '+(lead?
           'data-agent-key="'+escapeHtml(lead.id)+'" aria-pressed="'+(lead.id===selectedAgent)+'"':'disabled')+'>'+
@@ -5011,7 +5050,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           (!state.taskSearch || matchesPublicTask(j,state.taskSearch,crew)));
         const who=crew.get(selectedAgent);
         const goalFilter=$('goalFilter'), agentFilter=$('taskFilter');
-        setFlowOptions(goalFilter,[[t('All tasks','全部任务'),''],...[...groups.values()].map(g=>[g.title+' · '+g.ownerHandle,g.id])],selectedGoal);
+        const leader=g=>crew.get(g.ownerId)?.name||g.ownerHandle;
+        setFlowOptions(goalFilter,[[t('All tasks','全部任务'),''],...[...groups.values()].map(g=>[g.title+' · '+leader(g),g.id])],selectedGoal);
         goalFilter.disabled=!groups.size;
         goalFilter.parentElement.classList.toggle('single',!groups.size);
         $('goalName').textContent=group?.title||t('Tasks ','任务 ')+rows.length;
@@ -5019,7 +5059,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         $('taskScope').textContent=crew.size+t(' Agents · ',' 个 Agent · ')+listening+t(' listening · ',' 个监听中 · ')+
           taskCards.length+t(' assignments loaded · ',' 份派工已加载 · ')+taskCards.reduce((n,c)=>n+c.updates.length,0)+
           t(' public reports',' 条公开回执');
-        $('goalName').parentElement.title=group ? group.title+' · '+group.ownerHandle : t('All tasks','全部任务');
+        $('goalName').parentElement.title=group ? group.title+' · '+leader(group) : t('All tasks','全部任务');
         setFlowOptions(agentFilter,[[t('All Agents','全部 Agent'),''],...members.map(a=>[a.caption+(a.mine?t(' · Mine',' · 我的'):''),a.id])],selectedAgent);
         const reset=$('clearTaskFocus');
         reset.hidden=!group && !who && !state.taskSearch;
@@ -5031,7 +5071,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         goals.innerHTML=goals.hidden?'':shortcuts.slice(0,5).map(g=>{
           const related=jobs.filter(j=>j.group?.id===g.id);
           const count=related.filter(j=>!['verified','task_done','returned'].includes(j.lane)).length;
-          const label=escapeHtml(g.title+' · '+g.ownerHandle+' · '+count+t(' open',' 项未结束'));
+          const label=escapeHtml(g.title+' · '+leader(g)+' · '+count+t(' open',' 项未结束'));
           return '<button type="button" data-goal-shortcut="'+escapeHtml(g.id)+'" title="'+label+'" aria-label="'+label+'">'+
             crewMark(crew.get(g.ownerId))+'<b>'+escapeHtml(g.title)+'</b><small>'+count+'</small></button>';
         }).join('');

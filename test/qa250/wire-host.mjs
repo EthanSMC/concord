@@ -1,5 +1,4 @@
 import { link } from './wire.mjs';
-import { createChannelServer } from '../../dist/server.js';
 
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -50,6 +49,7 @@ function readyHost() {
   pipe = link(dir, id, ttl);
 }
 async function bridge(meta, store) {
+  const {createChannelServer}=await import('../../dist/server.js');
   const peer = { kind: kind === 'preflight' ? 'same-machine' : 'two-machines' };
   let member,
     stop = false;
