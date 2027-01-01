@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { checkSignature, parse, requireAccess } from './admission-proof.js';
@@ -13,6 +13,7 @@ const packet = z.strictObject({
   issuedAt: z.number().int().positive().safe(),
   ref: z.union([z.literal(''), z.string().uuid()]),
   revision: z.number().int().nonnegative().safe(),
+  brief: z.literal(true).optional(),
   before: z.number().int().positive().safe().optional(),
   after: z.number().int().positive().safe().optional(),
   signature: z.string().regex(/^[a-zA-Z0-9_-]{86}$/),
@@ -20,7 +21,7 @@ const packet = z.strictObject({
 
 type Setting = { revision: number; opener: string | null; cursor: number };
 type Claim = { id: string; reporter: string; start: number; end: number; state: string; until: number };
-type Reporter = { person: string; room: string; expires: number };
+type Reporter = { person: string; room: string; expires: number; brief:boolean };
 type Observed = ReturnType<ChannelStore['observe']>['items'][number];
 const hour = 60 * 60 * 1000;
 const pageBudget = 64 * 1024;
@@ -60,6 +61,15 @@ export class RoomFollow {
       CREATE TABLE IF NOT EXISTS follow_clock (
         person TEXT NOT NULL, room TEXT NOT NULL, due INTEGER NOT NULL, PRIMARY KEY(person,room),
         FOREIGN KEY(person,room) REFERENCES room_follow(person,room) ON DELETE CASCADE
+      );
+      CREATE TABLE IF NOT EXISTS follow_brief (
+        person TEXT NOT NULL,room TEXT NOT NULL,PRIMARY KEY(person,room),
+        FOREIGN KEY(person,room) REFERENCES follow_clock(person,room) ON DELETE CASCADE
+      );
+      CREATE TABLE IF NOT EXISTS follow_recent (
+        person TEXT NOT NULL,room TEXT NOT NULL,fingerprint TEXT NOT NULL,at INTEGER NOT NULL,
+        PRIMARY KEY(person,room,fingerprint),
+        FOREIGN KEY(person,room) REFERENCES follow_brief(person,room) ON DELETE CASCADE
       );
       CREATE TABLE IF NOT EXISTS follow_items (
         person TEXT NOT NULL, room TEXT NOT NULL, seq INTEGER NOT NULL, urgent INTEGER NOT NULL, task INTEGER,
@@ -134,6 +144,7 @@ export class RoomFollow {
     const { signature, ...fields } = parse(packet, raw);
     const { action, roomId: room, memberId: id, ref, revision } = fields;
     requireAccess(fields.after === undefined || action === 'read');
+    requireAccess(!fields.brief || action==='pull'||action==='on'||action==='status');
     const now = Date.now();
     requireAccess(fields.service === service && room === m.roomId && id === m.id &&
       Math.abs(now - fields.issuedAt) <= 60_000 && !m.revokedAt);
@@ -166,7 +177,14 @@ export class RoomFollow {
           if (setting.opener) this.db.prepare('INSERT INTO follow_clock VALUES (?,?,?)').run(person,room,now+hour);
         }
       }
+      const smart=!!this.db.prepare('SELECT 1 FROM follow_brief WHERE person=? AND room=?').get(person,room);
       const status = { enabled: !!setting.opener, revision: setting.revision };
+      if(fields.brief && setting.opener && !smart && action!=='status'){
+        this.db.prepare('INSERT INTO follow_brief VALUES(?,?)').run(person,room);
+        // A queued notice remains readable. Never deliver an hourly backlog
+        // as a new alert, even when an old client reconnects after upgrade.
+        this.db.prepare('DELETE FROM follow_items WHERE person=? AND room=? AND urgent=0 AND batch IS NULL').run(person,room);
+      }
       const checking = () => {
         const rows = this.db.prepare("SELECT id AS ref, end AS through FROM follow_batches " +
           "WHERE person=? AND room=? AND reporter=? AND state='checking' AND end<? ORDER BY end DESC LIMIT 13")
@@ -178,7 +196,8 @@ export class RoomFollow {
           WHERE person=? AND room=? GROUP BY state`).all(person, room);
         const waiting = this.db.prepare('SELECT count(*) AS n FROM follow_items WHERE person=? AND room=? AND batch IS NULL')
           .get(person,room)!.n;
-        return { ...status, cursor: setting.cursor, nextDigestAt: this.due(person,room) ?? null, waiting,
+        return { ...status, cursor: setting.cursor, nextDigestAt: smart||fields.brief?null:this.due(person,room)??null,
+          ...(smart||fields.brief?{delivery:'changes'}:{}), waiting,
           ...checking(), batches: Object.fromEntries(rows.map(r => [r.state,r.n])) };
       }
       requireAccess(current.status !== 'offline');
@@ -187,14 +206,26 @@ export class RoomFollow {
         // A linked listener may already be waiting when another session
         // turns on following. Keep only volatile eligibility, never content.
         for (const [k,v] of this.live) if (v.expires <= now) this.live.delete(k);
-        this.live.set(id, { person, room, expires: now + 75_000 });
+        this.live.set(id, { person, room, expires: now + 75_000,brief:!!fields.brief });
         if (!setting.opener) return status;
-        return { ...status, ...checking(), ...this.reserve(m, person, setting, now) };
+        if(smart&&!fields.brief)return {...status,...checking()};
+        return { ...status, ...checking(), ...this.reserve(m, person, setting, now,!!fields.brief) };
       }
       requireAccess(ref && setting.opener && revision === setting.revision, 'not_available', 409);
       const batch = this.db.prepare('SELECT * FROM follow_batches WHERE id=? AND person=? AND room=? AND reporter=?')
         .get(ref, person, room, id) as Claim | undefined;
       requireAccess(batch, 'not_available', 409);
+      if (smart && (action==='begin'||action==='read') &&
+          (batch.state==='reserved'||batch.state==='queued'||batch.state==='steered'||batch.state==='checking')) {
+        const task=this.db.prepare('SELECT task FROM follow_items WHERE batch=? AND seq=?').get(ref,batch.end)?.task;
+        if(task && batch.start===batch.end-1){
+          const item=this.store.observe(current,batch.start).items[0];
+          if(!item || item.seq!==batch.end || !this.signal(person,room,item)){
+            this.db.prepare('DELETE FROM follow_batches WHERE id=?').run(ref);
+            return {state:'superseded'};
+          }
+        }
+      }
       if (action === 'begin') {
         requireAccess(this.eligible(id, person, room, now) && batch.until > now &&
           ['reserved', 'checking'].includes(batch.state), 'not_available', 409);
@@ -276,7 +307,42 @@ export class RoomFollow {
     return { items, report: rows[0].urgent ? 'alert' : 'hourly', ...(last < batch.end && { next: last }) };
   }
 
-  private reserve(m: Member, person: string, setting: Setting, now: number) {
+  // Decide using the original typed event and authenticated role. Chat
+  // can at most attract attention. No text is ever embedded in a wake.
+  private signal(person:string,room:string,item:Observed) {
+    const task=item.task && this.store.permissions.row(item.task);
+    if(task){
+      if(task.room!==room || !['task_blocked','task_declined','task_done'].includes(item.kind))return;
+      const member=this.store.getMemberById(task.receiver);
+      const state=this.store.permissions.state(task);
+      if(!member || member.revokedAt || this.store.assignmentStatus(member,task.message)!==item.kind ||
+          state==='closed'||state==='waiting'||this.store.continuity.pending(task) ||
+          (item.kind==='task_blocked' && this.store.continuity.block(task)!==item.seq))return;
+      if(item.kind==='task_done' && this.store.reviews.get(task.seq)?.verdict)return;
+      // The original assignee already knows what it just reported. For
+      // shared ownership, prefer the actual sending conversation.
+      if(this.store.network.controllingIdentity(person,room,member.id) &&
+        this.store.network.controllingIdentity(person,room,task.sender)===undefined)return;
+      return item.kind;
+    }
+    if (!needsAttention(item) || item.kind==='assignment' || item.kind.startsWith('task_'))return;
+    const [event]=this.store.listEventsSince(room,item.seq-1,1);
+    if(event?.seq!==item.seq || event.type!=='message')return;
+    const msg=event.payload.message as {fromMemberId?:string;id?:string};
+    if(msg.fromMemberId && this.store.network.controllingIdentity(person,room,msg.fromMemberId))return;
+    const addressed=[event.payload.mentionMemberIds,event.payload.mentionAllMemberIds].flatMap(ids=>Array.isArray(ids)?ids:[]);
+    if(addressed.some(id=>typeof id==='string' && this.store.network.controllingIdentity(person,room,id)))return;
+    // Explicit replies and mentions have their own transport.
+    for(const [id,listener] of this.live){
+      if(listener.person===person && listener.room===room && listener.expires>Date.now()){
+        const receiver=this.store.getMemberById(id);
+        if(receiver && this.store.dialogNotice(receiver,item.seq))return;
+      }
+    }
+    return item.kind==='blocker'?'blocker':'decision';
+  }
+
+  private reserve(m: Member, person: string, setting: Setting, now: number, brief:boolean) {
     const room = m.roomId;
     const pending = this.db.prepare("SELECT * FROM follow_batches WHERE person=? AND room=? AND state='reserved'")
       .get(person, room) as Claim | undefined;
@@ -293,7 +359,12 @@ export class RoomFollow {
       const ref = randomUUID();
       this.db.prepare("UPDATE follow_batches SET id=?,reporter=?,state='reserved',until=? WHERE id=?")
         .run(ref,m.id,now+30_000,retry.id);
-      const item = this.db.prepare('SELECT urgent FROM follow_items WHERE batch=? LIMIT 1').get(ref);
+      const item = this.db.prepare('SELECT urgent,task FROM follow_items WHERE batch=? LIMIT 1').get(ref);
+      if(brief && !item?.urgent){
+        this.db.prepare('DELETE FROM follow_batches WHERE id=?').run(ref);
+        return {pending:true};
+      }
+      if(brief)return {ref,through:retry.end,more:true,report:'brief',task:item?.task};
       return {ref, through:retry.end, more:true, report: !item ? 'legacy' : item.urgent ? 'alert' : 'hourly'};
     }
 
@@ -302,16 +373,40 @@ export class RoomFollow {
     const page = this.store.observe(m, setting.cursor);
     if (page.next > setting.cursor) {
       const insert = this.db.prepare('INSERT INTO follow_items(person,room,seq,urgent,task) VALUES(?,?,?,?,?)');
-      for (const item of page.items) insert.run(person,room,item.seq,Number(needsAttention(item)),item.task ?? null);
+      if(brief)this.db.prepare('DELETE FROM follow_recent WHERE person=? AND room=? AND at<=?').run(person,room,now-hour);
+      for (const item of page.items) {
+        if(brief){
+          if(!this.signal(person,room,item))continue;
+          if(!item.task){
+            const fingerprint=createHash('sha256').update(JSON.stringify([
+              item.kind,item.from,item.body.normalize('NFKC').trim().replace(/\s+/gu,' ')
+            ])).digest('hex');
+            if(!this.db.prepare('INSERT OR IGNORE INTO follow_recent VALUES(?,?,?,?)')
+              .run(person,room,fingerprint,now).changes)continue;
+          }
+        }
+        insert.run(person,room,item.seq,brief?1:Number(needsAttention(item)),item.task ?? null);
+      }
       this.db.prepare('UPDATE room_follow SET cursor=? WHERE person=? AND room=?').run(page.next,person,room);
     }
     const due = this.due(person, room)!;
+    if(brief && now>=due)this.db.prepare('UPDATE follow_clock SET due=? WHERE person=? AND room=?').run(now+hour,person,room);
     const alerts = this.db.prepare(`SELECT seq,task FROM follow_items WHERE person=? AND room=?
       AND urgent=1 AND batch IS NULL ORDER BY seq LIMIT 13`).all(person,room);
     // Complete a catch-up scan before selecting an hourly digest. Returning
     // pending prompts the existing listener to fetch the next page promptly.
     if (!alerts.length && page.hasMore) return { pending: true };
-    if (!alerts.length && now < due) return {};
+    if (!alerts.length && (brief||now < due)) return {};
+    if(brief){
+      // Re-check the latest result right before claiming an old alert.
+      const seq=Number(alerts[0].seq);
+      const item=this.store.observe(m,seq-1).items[0];
+      if(!item||item.seq!==seq||!this.signal(person,room,item)){
+        this.db.prepare('DELETE FROM follow_items WHERE person=? AND room=? AND seq=? AND batch IS NULL')
+          .run(person,room,seq);
+        return {pending:true};
+      }
+    }
 
     const advance = () => this.db.prepare('UPDATE follow_clock SET due=? WHERE person=? AND room=?')
       .run(now + hour, person, room);
@@ -321,10 +416,10 @@ export class RoomFollow {
       advance();
       return {};
     }
-    const reporters = [...this.live.keys()].filter(id => this.eligible(id, person, room, now)).sort();
+    const reporters = [...this.live.keys()].filter(id => (!brief||this.live.get(id)?.brief) && this.eligible(id, person, room, now)).sort();
     const preferred = (task?: number) => {
       const row = task && this.store.permissions.row(task);
-      const related = row && row.room === room ? [row.receiver, row.sender] : [];
+      const related = row && row.room === room ? brief?[row.sender]:[row.receiver, row.sender] : [];
       return [...related, setting.opener, ...reporters].find(id => id && reporters.includes(id));
     };
     let first: number, end: number, count: number;
@@ -337,7 +432,7 @@ export class RoomFollow {
     } else {
       count = 0;
       for (const item of alerts) {
-        if (count === 12 || preferred(Number(item.task)) !== m.id) break;
+        if (count === (brief?1:12) || preferred(Number(item.task)) !== m.id) break;
         count++;
       }
       if (!count) return { pending: true };
@@ -349,6 +444,7 @@ export class RoomFollow {
       .run(ref, person, room, m.id, first - 1, end, now + 30_000);
     this.db.prepare(`UPDATE follow_items SET batch=? WHERE person=? AND room=?
       AND urgent=? AND batch IS NULL AND seq<=?`).run(ref,person,room,Number(!routine),end);
+    if(brief)return {ref,through:end,count,report:'brief',task:alerts[0].task,more:page.hasMore||count<alerts.length};
     return { ref, through: end, count, report: routine ? 'hourly' : 'alert',
       more: page.hasMore || count < alerts.length || (!routine && now >= due) };
   }

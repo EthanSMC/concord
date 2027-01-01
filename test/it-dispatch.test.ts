@@ -102,7 +102,7 @@ async function setup(t: TestContext, spec:object=plan) {
     tracing = false;
     return JSON.parse(stdout);
   }
-  return {sender,worker,planId,dispatch,status,tasks,offer,calls,recovery,restart,dropReply:()=>{drop=true;}};
+  return {sender,worker,planId,dispatch,status,tasks,offer,calls,recovery,restart,agent,tick:()=>store.timeouts.tick(),dropReply:()=>{drop=true;}};
 }
 
 test('Concord it retries a no-match step only when named, then follows one real capability-selected task through review',async t=>{
@@ -284,4 +284,64 @@ test('an immediate public plan still needs the initiating conversation to verify
   assert.equal(tasks()[0].review?.verdict,null);
   await sender.invoke(['it','review',planId,'copy'],{pass:true,evidence:'Reproduced expired invitation and checked.' ,receipt:review.reviewToken});
   assert.equal(tasks()[0].review?.verdict,'passed');
+});
+
+for(const named of [false,true])test('an unreachable '+(named?'named agent with fallback':'capability match')+' is replaced once without skipping independent review',async t=>{
+  const item={...plan.steps[0],...(named?{to:'worker/codex',fallback:plan.steps[0].requirements,requirements:undefined}:{})};
+  const f=await setup(t,{...plan,autoFollow:true,steps:[item]});
+  const {worker,agent,offer,dispatch,tick,status,tasks,sender,planId}=f;
+  const spare=await agent('spare');
+  await spare.invoke(['task-mode','full_access','--except']);
+  if(!named)await offer();
+  const sent=await dispatch(), first=sent.steps[0].seq;
+  assert(first);
+  const instant=Date.now()+601000;
+  const clock=t.mock.method(Date,'now',()=>instant);
+  await spare.invoke(['checkin','Available','--offer','review.ui','--slots','1','--runtime']);
+  tick();tick();
+  clock.mock.restore();
+  const latest=await status();
+  assert.equal(tasks().length,2);
+  const n=latest.steps[0].seq;
+  assert(n>first);
+  assert.equal(latest.steps[0].owner,spare.handle);
+  assert.equal((await worker.invoke(['task',String(first),'start'])).status,'cancelled');
+  await spare.invoke(['task',String(n),'start']);
+  await spare.invoke(['task',String(n),'finish','--json'],{summary:'Verified',result:'Check for sender review'});
+  const next=await status();
+  assert.equal(next.steps[0].state,'review_required');
+  assert.equal(next.steps[0].seq,n);
+  const result=await sender.invoke(['it','review',planId,'copy'],{
+    receipt:next.steps[0].reviewToken,pass:true,evidence:'Checked the target independently'});
+  assert.equal(result.steps[0].state,'accepted');
+  assert.equal(tasks().length,2);
+});
+
+test('closing a job never unlocks another step until the original sender verifies the independent evidence',async t=>{
+  const spec={...plan,autoFollow:true,steps:[...plan.steps,{...plan.steps[0],id:'later',needs:['copy']}]};
+  const {offer,dispatch,worker,sender,status,planId,tasks}=await setup(t,spec);
+  await offer();
+  const n=(await dispatch()).steps[0].seq;
+  const paused=await worker.invoke(['task',String(n),'block','--json'],{summary:'Blocked by a missing run'});
+  await sender.invoke(['post','Alternate run succeeded']);
+  const view=await worker.invoke(['task',String(n),'context']);
+  const request=await worker.invoke(['task',String(n),'request_close','--json'],{
+    block:paused.block,evidence:view.recent.at(-1).event,summary:'Checked matching target'});
+  const wait=await status();
+  assert.equal(wait.steps[0].state,'closure_requested');
+  assert(!wait.steps[1].seq);
+  await sender.invoke(['task',String(n),'close','--json'],{request:request.closure.event,summary:'Resolved independently'});
+  const current=await status();
+  assert.equal(current.steps[0].state,'review_required');
+  assert.equal(current.steps[0].closure.state,'resolved');
+  assert.equal(current.steps[1].state,'waiting_for_dependencies');
+  assert(!current.steps[1].seq);
+  assert.equal(tasks()[0].status,'task_blocked');
+  assert.equal(tasks()[0].review?.verdict,null);
+  const verified=await sender.invoke(['it','review',planId,'copy'],{receipt:current.steps[0].reviewToken,
+    pass:true,evidence:'Independent comparison of invalidated samples'});
+  assert.equal(verified.steps[1].state,'ready');
+  assert.equal(tasks()[0].permission,'closed');
+  assert.equal(tasks()[0].review?.verdict,'passed');
+  assert(!JSON.stringify(tasks()).includes('comparison of invalidated'));
 });

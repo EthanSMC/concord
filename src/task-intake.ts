@@ -471,6 +471,7 @@ export class TaskIntake {
         AND p.kind IN ('task_accepted','task_working','task_blocked','task_declined','task_done')
       WHERE e.room_id=? AND e.type='message' AND a.kind='assignment'
         AND json_extract(e.payload_json,'$.assignment.recipient')=?
+        AND NOT EXISTS(SELECT 1 FROM task_permissions x WHERE x.seq=e.seq AND x.state IN ('closed','cancelled'))
       GROUP BY e.seq HAVING MAX(CASE WHEN p.kind IN ('task_done','task_declined') THEN 1 ELSE 0 END)=0
       ORDER BY e.seq`
       )

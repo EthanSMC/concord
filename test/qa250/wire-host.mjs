@@ -56,11 +56,13 @@ async function bridge(meta, store) {
   const log = (k, fields = {}) => console.log(JSON.stringify({ at: new Date().toISOString(), k, ...fields }));
   const active = new AbortController();
   const effects = new Set();
+  let reverse=false,reverseSeq,decided=false;
   const actions = ['delivery', 'accept', 'start', 'begin', 'resolve', 'finish'];
   peer.verifyEffects = (seqs) => {
     assert(peer.offered && peer.withdrawn && !store.workRouting.status(member).published);
     const expected = new Set(seqs.flatMap((n) => actions.map((action) => n + '-' + action)));
     assert.deepEqual(effects, expected);
+    assert(reverse && decided && reverseSeq===peer.summary.continuity.seq);
     log('effects_checked', { writes: effects.size, tasks: seqs.length, duplicates: 0 });
   };
   const view = await (await fetch(meta.url + '/api/invite/' + meta.invite, { redirect: 'error' })).json();
@@ -138,8 +140,29 @@ async function bridge(meta, store) {
       } else if (route === 'wait') {
         assert(!body && Number.isSafeInteger(since) && since >= 0);
         path =
-          '/api/agent/wait?mentions_only=true&client_version=2.5.1&include_assignments=true&sync_intake=true&task_protocol=receipt-v1&timeout_seconds=28&since_seq=' +
+          '/api/agent/wait?mentions_only=true&client_version=2.5.2&include_assignments=true&sync_intake=true&include_task_permissions=true&include_task_changes=true&task_protocol=receipt-v1&timeout_seconds=28&since_seq=' +
           since;
+      } else if (route==='reverse' && peer.identityVerified && !reverse) {
+        assert.deepEqual(body,{to:'owner/codex',task:'Reconcile '+id,requestId:'pause-'+id});
+        assert.equal(store.getMemberById(meta.lead).handle,body.to);
+        reverse=true;
+        for(let i=0;!peer.historyChecked && i<90;i++)await delay(100);
+        assert(peer.historyChecked);
+        path='/api/agent/delegate';
+      } else if(validSeq && seq===reverseSeq && ['receipt','context','task'].includes(route)){
+        const row=store.permissions.row(seq);
+        assert(row && row.sender===member.id && row.room===meta.room && row.receiver===meta.lead);
+        if(route==='task'){
+          assert(!decided && body?.action==='close');
+          const view=store.continuity.context(member,seq);
+          assert(view.role==='sender' && view.state==='requested');
+          assert.deepEqual(body,{action:'close',request:view.event,summary:'Checked the independent fixture'});
+          decided=true;
+          path='/api/agent/tasks/'+seq;
+        }else{
+          assert(!body);
+          path='/api/agent/tasks/'+seq+'?view='+route;
+        }
       } else if (route === 'task' && validSeq) {
         const row = store.permissions.row(seq);
         assert(row && row.room === meta.room && row.receiver === member.id && row.sender === meta.lead);
@@ -179,6 +202,11 @@ async function bridge(meta, store) {
     data = await r.json();
     } finally {if(inlet)await inlet.stop();}
     if (!r.ok) throw Error('HTTP ' + r.status + ' ' + route);
+    if(route==='reverse'){
+      assert(data.receipt.permission==='waiting' && data.receipt.recipientId===meta.lead);
+      reverseSeq=data.seq;
+      data={seq:data.seq,permission:data.receipt.permission};
+    }
     if (route === 'offer') {
       const withdraw=body.availability===null;
       assert.equal(data.workOffer?.published,!withdraw);

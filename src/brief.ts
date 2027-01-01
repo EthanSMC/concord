@@ -69,6 +69,7 @@ function sectionRows(db: DatabaseSync, member: Member, section: Section, now: st
       WHERE e.room_id=? AND e.type='message' AND e.seq ${q.ref ? '=' : '<'} ?
         AND json_extract(e.payload_json, '$.assignment.recipient') IS NOT NULL
         AND json_extract(e.payload_json, '$.assignment.recipient')=? AND m.kind='assignment'
+        AND NOT EXISTS(SELECT 1 FROM task_permissions p2 WHERE p2.seq=e.seq AND p2.state='closed')
         AND ${section === 'blockers' ? "p.kind='task_blocked'" : "(p.kind IS NULL OR p.kind IN ('task_accepted','task_working'))"}
       ORDER BY e.seq DESC LIMIT ?`).all(member.id, roomId, Number(reference ?? Number.MAX_SAFE_INTEGER), member.id, limit);
     return rows.map(row => {

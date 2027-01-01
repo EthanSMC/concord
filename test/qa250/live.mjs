@@ -23,7 +23,7 @@ export async function boot(source, url, room, joinToken, role, cli, duration = 5
   const bytes = fs.readFileSync(source);
   assert.equal(hash(bytes), process.env.QA_CLIENT_SHA256);
   const { run, clientVersion } = await import(source.href);
-  assert.equal(clientVersion, '2.5.1');
+  assert.equal(clientVersion, '2.5.2');
   const original = process.cwd(),
     home = fs.mkdtempSync('/tmp/qa25-'),
     work = join(home, 'sample'),
@@ -70,8 +70,10 @@ export async function boot(source, url, room, joinToken, role, cli, duration = 5
         .flatMap((x) => x.content.map((y) => y.text || ''));
       const msg = users.filter((x) => x.startsWith('Concord · ') || x.startsWith('QA-INIT')).at(-1) || '';
       const isInit = msg.startsWith('QA-INIT');
-      const signal = /^Concord · (计划进度 |任务通知 · )#([0-9a-f-]+)(?:\n|$)/.exec(msg);
-      const kind = isInit ? 'init' : signal?.[1].startsWith('计划') ? 'progress' : signal ? 'task' : 'other';
+      const signal = /^Concord · (计划进度 |任务通知 · |主人已批准，请核对原单 · |到时核实卡点 · |等你复核关闭申请 · |已由其他方式解决，停止续做 · )#([0-9a-f-]+)(?:\n|$)/.exec(msg);
+      const kind = isInit ? 'init' : signal?.[1].startsWith('计划') ? 'progress' :
+        signal?.[1].startsWith('主人已')?'approved':signal?.[1].startsWith('到时')?'recheck':
+        signal?.[1].startsWith('等你')?'closure':signal?.[1].startsWith('已由')?'resolved':signal?'task':'other';
       const ref = signal?.[2];
       const skill = kind === 'progress' ? 'concord-it-progress' : 'concord-task';
       // Check the newest turn only. Previous skills in history or the model's
@@ -253,7 +255,7 @@ export async function boot(source, url, room, joinToken, role, cli, duration = 5
         throw e;
       }
       const ref = item.ref;
-      const f = join(home, '.concord', 'mentions', thread, (kind === 'task' ? '' : 'it-') + ref + '.json');
+      const f = join(home, '.concord', 'mentions', thread, (kind === 'progress' ? 'it-' : '') + ref + '.json');
       const rec = await until(
         () => {
           if (!fs.existsSync(f)) return;
@@ -275,7 +277,7 @@ export async function boot(source, url, room, joinToken, role, cli, duration = 5
       );
       const user = actual.items.find((x) => x.type === 'userMessage' && x.clientId === rec.submission);
       assert(user.content[0].text.includes('#' + ref));
-      assert.equal(user.content[1].name, kind === 'task' ? 'concord-task' : 'concord-it-progress');
+      assert.equal(user.content[1].name, kind === 'progress' ? 'concord-it-progress' : 'concord-task');
       assert(item.native || item.verifiedNote, 'missing handler body in this turn');
       if (item.verifiedNote)
         assert(

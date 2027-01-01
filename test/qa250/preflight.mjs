@@ -70,7 +70,7 @@ try {
             PATH: process.env.PATH,
             LANG: 'en_US.UTF-8',
             USER: 'fixture',
-            QA_SECONDS: '125',
+            QA_SECONDS: '235',
             CODEX_APP_RUNTIME_CLI_PATH: cli,
           },
         },
@@ -87,7 +87,7 @@ try {
     cli,
     pins,
     channel,
-    seconds: 125,
+    seconds: 235,
     pollMs: 30,
     approve: async (stage) => {
       verifyDirectory(stage, pins);

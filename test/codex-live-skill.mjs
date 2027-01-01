@@ -10,10 +10,10 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
-// Optionally pass the pinned 2.5.0 client as argv[2] to exercise an upgrade.
+// Optionally pass the pinned 2.5.1 client as argv[2] to exercise an upgrade.
 const previousSource = process.argv[2] && fs.readFileSync(process.argv[2], 'utf8');
 if (previousSource !== undefined) assert.equal(createHash('sha256').update(previousSource).digest('hex'),
-  'a7ac84e5ed02dacaf657cf5de23cf6d89b2415128e9ee60ea7010499c07685e4');
+  'ddb3b4aaedcb4378bd74b5e0fc379f320d1ac8864dbbb2eaa783d71802a0adcd');
 const cli = process.env.CODEX_APP_RUNTIME_CLI_PATH;
 assert(cli && process.platform !== 'win32', 'Set CODEX_APP_RUNTIME_CLI_PATH on a Unix host');
 const source = fs.readFileSync(new URL('../scripts/connect.mjs', import.meta.url), 'utf8');
@@ -25,7 +25,7 @@ async function until(read) {
   }
   throw Error('Fixture timed out');
 }
-async function check(name, stdio) {
+async function check(name, stdio, warm=false) {
   const root = fs.realpathSync(fs.mkdtempSync('/tmp/cq-'));
   const home = join(root,'.codex'), dir = join(home,'app-server-control');
   const sock = join(dir,'app-server-control.sock');
@@ -65,7 +65,7 @@ async function check(name, stdio) {
     fs.writeFileSync(old,(previousSource || source)+'\nexport {ensureSkill};\n');
     const previous=await import(pathToFileURL(old).href);
     for (const existing of ['concord','concord-mention','concord-observe','concord-task']) {
-      if (existing!==name) assert(previous.ensureSkill(root,env,existing));
+      if (existing!==name||warm) assert(previous.ensureSkill(root,env,existing));
     }
     if(stdio) {
       rpc=await client.codexConnection('',env);
@@ -81,14 +81,14 @@ async function check(name, stdio) {
     const first=await until(()=>requests[0]);
     client.refreshGuides(root,env);
     const pre=await rpc.call('skills/list',{cwds:[root],forceReload:true});
-    assert(!pre.data[0].skills.some(s=>s.name===name));
+    assert.equal(pre.data[0].skills.some(s=>s.name===name),warm);
     const binding={enabled:true,threadId,codexHome:home};
     const notice=join(root,'notice.json');
     const submission=randomUUID();
     client.save(notice,{submission});
     const skill=client.ensureSkill(root,env,name);
     assert(skill);
-    const text=name==='concord-task'?'Concord · 任务通知 · #42':'Concord · 计划进度 #'+randomUUID();
+    const text=name==='concord-observe'?'👀 刷一刷 Concord 群 · #48':name==='concord-task'?'Concord · 任务通知 · #42':'Concord · 计划进度 #'+randomUUID();
     const delivery=client.submitBoundNotice({binding,file:notice,text,skill,name,current:()=>true,verify:()=>true});
     let failure;
     delivery.catch(error=>{ failure=error; });
@@ -108,12 +108,16 @@ async function check(name, stdio) {
       part.text?.includes('<name>'+name+'</name>') && part.text.includes(body)));
     const note=next.input.some(item=>item.role==='user' && item.content?.some(part=>
       part.text?.includes('Local verification only · '+name) && part.text.includes(body)));
-    console.log({name,stdio,queued:row.input?.[1]?.name===name,reference:serialized.includes(text),native:got,verifiedNote:note});
+    console.log({name,stdio,warm,queued:row.input?.[1]?.name===name,reference:serialized.includes(text),native:got,verifiedNote:note});
     assert.equal((await delivery)?.method,'queued');
     assert.equal(row.input?.[1]?.path,skill);
     assert(serialized.includes(text));
     assert(!first.input.some(item=>item.content?.some?.(part=>part.text?.includes(body))));
-    if (stdio) {
+    if (name==='concord-observe'){
+      assert.equal(row.input.length,2);
+      assert(got && !note, 'private observer handler missing or technical fallback visible');
+      assert(!serialized.includes('每小时汇总'));
+    } else if (stdio) {
       assert(note,'verified local handler note missing from stdio input');
       assert.equal(row.input[2].type,'text');
       assert(!row.input[2].text.includes(root));
@@ -135,8 +139,11 @@ async function check(name, stdio) {
   }
 }
 // Run both cases even when the baseline fails one of them.
-for (const stdio of [false,true]) for (const name of ['concord-it-progress','concord-task']) {
-  try { await check(name,stdio); }
+for (const stdio of [false,true]) for (const name of ['concord-it-progress','concord-task','concord-observe']) {
+  try {
+    await check(name,stdio);
+    if(name==='concord-observe')await check(name,stdio,true);
+  }
   catch (error) {
     console.error(name, error);
     process.exitCode = 1;

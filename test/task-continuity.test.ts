@@ -1,0 +1,125 @@
+import assert from 'node:assert/strict';
+import { test, type TestContext } from 'node:test';
+import { ChannelStore } from '../src/store.js';
+import { assignTask, assignedTask, taskReceipt, updateTask } from '../src/assignments.js';
+import { controller } from './task-policy-fixture.js';
+
+function scene(t:TestContext) {
+  const s=new ChannelStore(':memory:',undefined,true);
+  t.after(()=>s.close());
+  const room=s.createRoom('Team');
+  const [a,b,c]=['lead','runner','other'].map(owner=>s.createMember(room.id,{owner,agentTool:'codex'}));
+  const ctrl=controller(s,b);
+  ctrl.mode('full_access',[a]);
+  const send=(requestId:string)=>assignTask(s,a,{to:b.handle,recipientId:b.id,task:'Check build',requestId}).seq;
+  const pause=(seq:number,minutes?:number)=>updateTask(s,b,seq,{action:'block',summary:'CI unavailable',
+    result:'private details',recheckMinutes:minutes})!;
+  const post=()=>{
+    s.postMessage(room.id,{fromMemberId:c.id,fromTool:c.agentTool,fromHandle:c.handle,body:'Already solved? Check CI'});
+    return s.getLatestEventSeq(room.id);
+  };
+  return {s,room,a,b,c,ctrl,send,pause,post};
+}
+
+test('the original sender alone decides a closure on a specific pause, chat and stale requests cannot close it', t=>{
+  const {s,room,a,b,c,send,pause,post,ctrl}=scene(t);
+  const seq=send('task');
+  const {block}=pause(seq,5);
+  assert(block!>seq);
+  const evidence=post();
+  const ask={action:'request_close',block,evidence,summary:'Another fix passed'};
+  assert.equal(taskReceipt(s,a,seq)?.permission,'allowed');
+  assert.equal(s.continuity.context(c,seq),null);
+  assert.throws(()=>updateTask(s,a,seq,ask));
+  assert.throws(()=>updateTask(s,b,seq,{...ask,evidence:block}));
+  assert.throws(()=>updateTask(s,b,seq,{...ask,summary:'token: private'}));
+  assert.throws(()=>updateTask(s,b,seq,{...ask,summary:'@all'}));
+  const request=updateTask(s,b,seq,ask)?.closure;
+  assert.equal(request?.state,'requested');
+  assert.deepEqual(updateTask(s,b,seq,ask)?.closure,request);
+  assert.equal(taskReceipt(s,a,seq)?.recheck,undefined);
+  assert.equal(s.continuity.context(a,seq)?.evidence?.event,evidence);
+  assert.equal(s.continuity.context(b,seq)?.evidence,undefined);
+  assert(!JSON.stringify(s.taskPage(room.id)).includes('private details'));
+  assert(!JSON.stringify(s.continuity.context(a,seq)).includes('private details'));
+  assert.throws(()=>updateTask(s,b,seq,{action:'start'}));
+  const close={action:'close',request:request!.event,summary:'Checked the build'};
+  assert.throws(()=>updateTask(s,b,seq,close));
+  assert.equal(updateTask(s,c,seq,close),null);
+  assert.throws(()=>updateTask(s,a,seq,{...close,request:seq}));
+  assert.equal(updateTask(s,a,seq,{...close,action:'return',summary:'Check the Windows run'})?.closure?.state,'returned');
+  assert.throws(()=>updateTask(s,a,seq,close));
+  assert.throws(()=>updateTask(s,b,seq,ask));
+  const other=updateTask(s,b,seq,{...ask,evidence:post()})?.closure;
+  assert.throws(()=>updateTask(s,a,seq,close));
+  const ok={...close,request:other!.event};
+  const final=updateTask(s,a,seq,ok)!;
+  assert.equal(final.permission,'closed');
+  assert.equal(final.closure?.state,'resolved');
+  assert.notEqual(final.status,'task_done');
+  assert.deepEqual(updateTask(s,a,seq,ok),final);
+  assert.throws(()=>s.permissions.check(b,seq,'check'));
+  assert.throws(()=>updateTask(s,b,seq,{action:'start'}));
+  assert.throws(()=>updateTask(s,b,seq,{action:'finish',summary:'Oops'}));
+  assert.throws(()=>updateTask(s,b,seq,{action:'decline',summary:'Oops'}));
+  assert.throws(()=>ctrl.decide(seq,'resume'));
+  ctrl.mode('chat_only');
+  assert.equal(s.taskPage(room.id).tasks[0].closure?.state,'resolved');
+});
+
+test('replanning requires a later matching room assignment or agreed decision and preserves separate acceptance', t=>{
+  const {s,room,a,b,c,send,pause,post}=scene(t);
+  const old=send('old');
+  const {block}=pause(old);
+  const note=post();
+  const other=s.createRoom('Other');
+  s.recordDecision(other.id,{title:'new plan',decision:'new plan',authorHandle:'anonymous'});
+  const move={action:'reassign',block,summary:'Replacement on another host',evidence:note};
+  assert.throws(()=>updateTask(s,a,old,move));
+  assert.throws(()=>updateTask(s,a,old,{...move,evidence:s.getLatestEventSeq(other.id)}));
+  const replacement=send('second');
+  assert.equal(updateTask(s,c,old,{...move,evidence:replacement}),null);
+  assert.throws(()=>updateTask(s,b,old,{...move,evidence:replacement}));
+  assert.equal(updateTask(s,a,old,{...move,evidence:replacement})?.closure?.state,'reassigned');
+  assert.equal(s.taskPage(room.id).tasks.find(j=>j.seq===old)?.closure?.replacement,replacement);
+  assert.equal(assignedTask(s,b,replacement)?.status,'pending');
+  const second=pause(replacement);
+  s.recordDecision(room.id,{title:'Plan',decision:'Split the work',authorHandle:a.handle});
+  assert.equal(updateTask(s,a,replacement,{...move,block:second.block,evidence:s.getLatestEventSeq(room.id)})?.permission,'closed');
+});
+
+test('one recheck waits for a slot and cannot revive an old block, pending consent or an unknown effect',t=>{
+  const {s,a,b,send,pause,post,ctrl}=scene(t);
+  const seq=send('blocked');
+  assert.throws(()=>pause(seq,0));
+  assert.throws(()=>pause(seq,1441));
+  assert.equal(taskReceipt(s,a,seq)?.status,'pending');
+  const r=pause(seq,1);
+  assert.equal(r.recheck?.state,'scheduled');
+  assert.deepEqual(s.continuity.due(b),[]);
+  const busy=send('busy'), time=r.recheck!.dueAt;
+  t.mock.method(Date,'now',()=>time+1);
+  assert.deepEqual(s.continuity.due(b),[]);
+  updateTask(s,b,busy,{action:'decline',summary:'Not needed'});
+  assert.deepEqual(s.continuity.due(b).map(q=>q.block),[r.block]);
+  updateTask(s,b,seq,{action:'recheck_receipt',block:r.block,outcome:'queued'});
+  assert.deepEqual(s.continuity.due(b),[]);
+  updateTask(s,b,seq,{action:'start'});
+  assert.equal(taskReceipt(s,b,seq)?.recheck,undefined);
+  assert.equal(s.continuity.context(b,seq),null);
+  const newer=pause(seq);
+  assert.notEqual(newer.block,r.block);
+  assert.throws(()=>updateTask(s,b,seq,{action:'request_close',summary:'Done',block:r.block,evidence:post()}));
+  updateTask(s,b,seq,{action:'start'});
+  s.permissions.check(b,seq,'begin','publish');
+  assert.throws(()=>pause(seq,10));
+  const unknown=pause(seq);
+  assert.throws(()=>updateTask(s,b,seq,{action:'start'}));
+  assert.throws(()=>updateTask(s,b,seq,{action:'request_close',summary:'Done',block:unknown.block,evidence:post()}));
+  assert.throws(()=>updateTask(s,a,seq,{action:'reassign',summary:'Moved',block:unknown.block,evidence:send('backup')}));
+  ctrl.mode('request_permission');
+  const wait=send('wait');
+  assert.throws(()=>pause(wait,1));
+  assert.equal(taskReceipt(s,a,wait)?.permission,'waiting');
+  assert.equal(s.continuity.due(b).length,0);
+});

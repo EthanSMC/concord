@@ -73,7 +73,7 @@ function networkModel(data) {
     const from = agents.get(task.from.agentId),
       to = agents.get(task.to.agentId);
     if (!from && !to) continue;
-    const entry = { ...task, title: task.history[0].text, detail: task.history.at(-1).text };
+    const entry = { ...task, title: task.history[0].text, detail:task.closure?.summary || task.history.at(-1).text };
     tasks.set(task.ref, entry);
     if (from) from.tasks.push(entry);
     if (to) {
@@ -360,7 +360,7 @@ function createNetworkHome() {
   const cmd = (action, text, cls = 'cn-switch') => button('cmd', action, cls, text);
   const plural = (n, en, zh) => n + t(' ' + en + (n === 1 ? '' : 's'), ' ' + zh);
   const short = (text, n) => {
-    const chars = Array.from(text.replace(/\s+/g, ' ').trim());
+    const chars = Array.from(String(text??'').replace(/\s+/g, ' ').trim());
     return chars.length > n ? chars.slice(0, n).join('') + '…' : chars.join('');
   };
   const time = at => {
@@ -398,21 +398,28 @@ function createNetworkHome() {
   function stateText(entry) {
     if (!entry) return t('No report', '暂无上报');
     if (entry.state === 'offline') return t('Offline', '已离线');
-    if (entry.stale) return t('Outdated', '久未更新');
+    if ((disconnected||inspection?.error && inspection.ref===entry.ref) && entry.state==='waiting')return t('Last read · waiting', '上次为待批准');
+    if (entry.stale && entry.state==='blocked')return t('Last report · blocked','上次回报遇到卡点');
+    if (entry.stale && !['waiting','unknown','close_requested','awaiting_review','rework'].includes(entry.state)) return t('Outdated', '久未更新');
     if (entry.verified) return t('Verified', '已核验');
     return (
       {
         assigned: t('Awaiting receipt', '待接收'),
         waiting: model?.agents.get(entry.to?.agentId)?.mine
-          ? t('Waiting for you', '等你确认')
-          : t('Awaiting approval', '等待确认'),
+          ? t('Waiting for you', '等你批准')
+          : t('Awaiting approval', '等主人批准'),
+        close_requested:t('Sender decides','等派单方关闭'),
+        resolved:t('Resolved elsewhere','已由其他方式解决'),
+        reassigned:t('Reassigned','分工已调整'),
+        awaiting_review:t('Awaiting review','待验收'),
+        rework:t('Review failed','需返工'),
         cancelled: t('Cancelled', '已撤回'),
         unknown: t('Verify result', '结果待核实'),
         queued: t('Queued', '已入队'),
         accepted: t('Accepted', '已接收'),
         working: t('Working', '进行中'),
         reviewing: t('Reviewing', '复核中'),
-        blocked: t('Blocked', '受阻'),
+        blocked: t('Needs investigation', '遇到卡点'),
         declined: t('Declined', '已退回'),
         done: t('Reported', '已回报'),
         idle: t('Idle', '空闲'),
@@ -1334,7 +1341,7 @@ function createNetworkHome() {
     const latest = jobs[0];
     const title =
       (view.filter === 'waiting'
-        ? t('Waiting for you', '等你确认')
+        ? t('Waiting for you', '等你批准')
         : view.filter === 'blocked'
           ? t('Blocked', '受阻任务')
           : t('Recent handoffs', '最近交接')) +
@@ -1415,8 +1422,102 @@ function createNetworkHome() {
     el('announce').textContent = agent.caption;
   }
 
+  let inspection=null, snapshotTime=0, disconnected=false;
+  function clearAttention(){
+    inspection=null;
+    el('attention').hidden=true;
+    el('attention').replaceChildren();
+  }
+  function syncProblem(message=''){
+    const node=el('sync');
+    node.hidden=!message;
+    node.innerHTML=message?'<span>'+esc(message)+'</span>'+cmd('retry',t('Retry','重试')):'';
+  }
+  // Use a separate, room-authenticated read. A failed poll must never
+  // dismiss this panel or turn last-known data into an approval request.
+  function paintAttention(){
+    const item=inspection;
+    if(!item || !model || view.tab!=='network')return clearAttention();
+    const job=model.tasks.get(item.ref);
+    if(!job || job.roomId!==item.room || job.to.memberId!==item.to || job.from.memberId!==item.from)
+      return clearAttention();
+    const to=model.agents.get(job.to.agentId), from=who(job.from), name=who(job.to);
+    const p=el('attention');
+    p.hidden=false;
+    const fresh=item.fresh;
+    const phase=fresh ? fresh.routing?.replacement?'reassigned':fresh.permission==='waiting'?'waiting':
+      fresh.permission==='closed'?fresh.closure?.state:
+      ['stopped','cancelled','denied'].includes(fresh.permission)?fresh.permission:
+      fresh.unresolved?'unknown':fresh.closure?.state==='requested'?'close_requested':
+      fresh.status==='pending'?'assigned':fresh.status==='task_done' && fresh.review ?
+        (fresh.review.verdict==='failed'?'rework':fresh.review.verdict==='passed'?'done':'awaiting_review'):
+        fresh.status.slice(5) : null;
+    const owner=to?.mine && fresh?.mine;
+    const place=to?.caption || name;
+    const online=to?.sessions?.some(s=>s.memberId===item.to&&s.roomId===item.room && s.listening && !s.offline);
+    const headline=item.error?t('Last known status','上次记录'):!fresh?t('Checking current status…','正在核对最新状态…'):
+      phase==='waiting'?(owner?t('Waiting for you','等你批准'):t('Waiting for owner','等主人批准')):
+      phase==='denied'?t('Declined','已拒绝'):stateText({state:phase,verified:fresh.review?.verdict==='passed'});
+    const text=item.error ?
+      t('Could not refresh. Last read at ','网络较慢，状态尚未核实。上次读取于 ')+new Date(snapshotTime).toLocaleString() :
+      !fresh?t('Checking just this task.','只核对这项任务，无需加载整个房间。'):
+      phase==='waiting' ? owner ?
+        t('Decide in the original chat with '+place+'. ','请在 '+place+' 的原对话里批准或拒绝。')+
+          (!online?t('The listener must reconnect first.','监听恢复后才能接收提醒。'):
+           fresh.status!=='pending'?t('The Agent must also check the reported issue.','批准后还要核对上次回报的卡点。'):
+           t('Approval prompts the Agent to continue.','批准后会通知它继续。')):
+        t('The owner of '+place+' decides in private.','由 '+place+' 的主人在原对话里决定。') :
+      phase==='unknown'?t(name+' must verify the previous result first.',name+' 需要先核对上一步结果，避免重复执行。'):
+      phase==='close_requested'?t(from+' checks the request before closing.', '等 '+from+' 核对依据并关闭。'):
+      phase==='blocked'?t(name+' will check the blocker. ',name+' 负责排查。')+
+        (fresh.latest && fresh.latest!=='受阻'?fresh.latest:t('No public reason.','尚未说明原因。')):
+      fresh.closure?.summary || t('No approval needed here.','这项任务当前无需你批准。');
+    p.innerHTML='<div class="cn-attention-title"><strong>'+esc(headline)+'</strong>'+
+      cmd('dismiss-task',t('Dismiss','收起'))+'</div><h2>'+esc(fresh?.shortTitle||job.title)+'</h2>'+
+      '<small>'+esc(model.rooms.get(job.roomId)?.name||'')+' · #'+job.ref+' · '+esc(from)+' → '+esc(name)+'</small>'+
+      '<p>'+esc(text)+'</p><div class="cn-attention-actions">'+
+      (item.error?cmd('task-retry',icon('refresh')+t('Retry','重新核对'),'cn-primary'):'')+
+      cmd('full-record',t('View task in room','查看任务记录')+icon('next'))+'</div>';
+  }
+  async function inspectAttention(job){
+    if(!job || !model?.rooms.has(job.roomId))return;
+    const generation=version, room=job.roomId;
+    const entry=inspection={room,ref:job.ref,to:job.to.memberId,from:job.from.memberId};
+    const valid=()=>current(generation)&&inspection===entry && model?.rooms.has(room);
+    paintAttention();
+    el('attention').focus({preventScroll:true});
+    el('attention').scrollIntoView({block:'nearest'});
+    try {
+      const data=await humanRequest('human/network/task?ref='+job.ref);
+      if(!valid())return;
+      if(data.seq!==job.ref || data.roomId!==room || data.recipientId!==entry.to ||
+          data.from!==entry.from || typeof data.status!=='string')throw Error('Stale task.');
+      entry.fresh=data;
+      if(job.state==='waiting' && data.permission!=='waiting')void refresh(true);
+    }catch(error){
+      if(!valid())return;
+      if([401,403,404].includes(error.status)){
+        clearAttention();
+        forgetSnapshot();
+        syncProblem(t('Access or task changed. Refreshing…','任务或访问权限有变，正在重新读取。'));
+        void refresh(true);
+        return;
+      }
+      entry.error=true;
+    }
+    if(valid()){paintAttention();render(true);}
+  }
+  function forgetSnapshot(){
+    model=null;
+    seen='';
+    clearAttention();
+    closeMode();
+    el('overview').replaceChildren();
+    hideData('');
+  }
   function openHandoff(job) {
     if (!job || !model?.rooms.has(job.roomId)) return;
+    if (['waiting','blocked','close_requested','unknown'].includes(job.state)) return inspectAttention(job);
     return humanAction(() => enterHumanRoom(job.roomId, true, job.ref));
   }
 
@@ -1449,10 +1550,10 @@ function createNetworkHome() {
       ' · ' +
       plural(rooms.size, 'room', '个房间');
     const waiting = [...tasks.values()].filter(j => j.state === 'waiting' && model.agents.get(j.to.agentId)?.mine);
-    const status =
+    const status = disconnected?'':
       (blocked.length ? cmd('blocked', icon('pause') + blocked.length + t(' blocked', ' 项受阻'), 'cn-alert') : '') +
       (waiting.length
-        ? cmd('waiting', icon('question') + waiting.length + t(' awaiting you', ' 项等你确认'), 'cn-alert')
+        ? cmd('waiting', icon('question') + waiting.length + (inspection?.error && waiting.some(j=>j.ref===inspection.ref)?t(' to check',' 项待核实'):t(' awaiting you', ' 项等你批准')), 'cn-alert')
         : '');
     el('overview').innerHTML =
       '<span class="cn-counts" title="' +
@@ -2331,10 +2432,16 @@ function createNetworkHome() {
     if (!current(generation) || (!force && (document.hidden || loading))) return;
     clearTimeout(timer);
     const request = {};
+    let downloading=true;
     loading = request;
     try {
-      const data = await humanRequest('human/network?topology=1');
+      const data = await humanRequest('human/network?topology=1&cards=1');
       if (!current(generation) || request !== loading) return;
+      downloading=false;
+      snapshotTime=Date.now();
+      syncProblem();
+      if(disconnected)seen='';
+      disconnected=false;
       const fingerprint = JSON.stringify({ ...data, asOf: undefined });
       if (seen === fingerprint && model) {
         for (const stamp of mount.querySelectorAll('time[datetime]')) stamp.textContent = relTime(stamp.dateTime);
@@ -2344,7 +2451,14 @@ function createNetworkHome() {
       const next = networkModel(data);
       next.watermark = Math.max(next.watermark, model?.watermark || 0);
       presentDelivery(model, next);
+      const prev=inspection && model?.tasks.get(inspection.ref);
       model = next;
+      if(inspection) {
+        const now=model.tasks.get(inspection.ref);
+        if(!now || now.roomId!==inspection.room || now.to.memberId!==inspection.to ||
+            now.from.memberId!==inspection.from)clearAttention();
+        else if(prev?.state!==now.state || prev?.at!==now.at)void inspectAttention(now);
+      }
       if (editing?.pick) closeMode();
       if (
         editing &&
@@ -2367,14 +2481,19 @@ function createNetworkHome() {
       }
     } catch (error) {
       if (!current(generation) || request !== loading) return;
-      model = null;
-      seen = '';
-      el('overview').replaceChildren();
+      if(downloading && model && (error.slow || error.name==='TypeError' || error.status>=500)){
+        disconnected=true;
+        syncProblem(t('Last read at ','当前显示上次记录 · ')+new Date(snapshotTime).toLocaleTimeString());
+        el('overview').replaceChildren();
+        if(inspection){inspection.fresh=null;inspection.error=true;paintAttention();}
+        return;
+      }
+      forgetSnapshot();
       hideData(
         '<h2>' +
           t('Network unavailable', '暂时无法读取协作数据') +
           '</h2><p>' +
-          esc(error.message) +
+          esc(error.slow?t('The network is slow. Please retry.','网络较慢，请重试。'):error.message) +
           '</p>' +
           cmd('retry', icon('refresh') + t('Retry', '重试'), 'cn-primary')
       );
@@ -2483,6 +2602,10 @@ function createNetworkHome() {
     cancelAnimationFrame(drawId);
     view = initial();
     owner = link = model = returnView = null;
+    syncProblem();
+    clearAttention();
+    disconnected=false;
+    snapshotTime=0;
     loading = false;
     seen = '';
     mount.hidden = true;
@@ -2504,6 +2627,7 @@ function createNetworkHome() {
     }
     if (d.openRoom) return humanAction(() => enterHumanRoom(d.openRoom, true, null, !!b.closest('#cn-detail,#cn-peek')));
     if (d.nav || d.cmd === 'rooms') {
+      clearAttention();
       view.tab = d.nav || 'rooms';
       history.replaceState({ concordHome: view.tab }, '', '/');
       view.mobile = false;
@@ -2553,6 +2677,16 @@ function createNetworkHome() {
         if (link?.device && link.ticket) void deviceApi({ action: 'cancel', ticket: link.ticket }).catch(() => {});
         link = null;
         return showLink();
+      case 'dismiss-task':
+        if(inspection?.error)void refresh(true);
+        clearAttention();return;
+      case 'full-record': {
+        const entry=inspection;
+        if(entry)return humanAction(()=>enterHumanRoom(entry.room,true,entry.ref));
+        return;
+      }
+      case 'task-retry':
+        return inspectAttention(model?.tasks.get(inspection?.ref));
       case 'retry':
         return refresh(true);
       case 'permissions': {

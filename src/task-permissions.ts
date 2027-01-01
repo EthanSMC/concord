@@ -23,7 +23,7 @@ const ownerChoice = z.strictObject({
   signature: z.string().regex(/^[\w-]{86}$/),
 });
 const stepName = z.string().regex(/^[a-zA-Z0-9._-]{1,96}$/);
-type State = 'waiting' | 'allowed' | 'stopped' | 'denied' | 'cancelled' | 'complete';
+type State = 'waiting' | 'allowed' | 'stopped' | 'denied' | 'cancelled' | 'complete' | 'closed';
 type RecordRow = {
   seq: number;
   room: string;
@@ -235,6 +235,19 @@ export class TaskPermissions {
       steps: steps.map(s => ({ step: s.step, state: s.state === 'issued' ? 'unknown' : s.state })),
     };
   }
+  // This projection is safe in the room. The latest public sentence is
+  // never used for authorization, and private result / step names stay out.
+  publicStatus(row: RecordRow, latest: string) {
+    const status=this.state(row);
+    const pause=this.store.continuity.publicState(row,'task_'+latest);
+    const review=latest==='done'?this.store.reviews.get(row.seq):undefined;
+    const routing=this.store.timeouts.info(row.seq);
+    const state=routing?.replacement?'reassigned':status==='waiting'||status==='stopped'||status==='cancelled'?status:
+      status==='denied'?'declined':status==='closed'?(pause.closure?.state??'stopped'):
+      this.unresolved(row.seq)?'unknown':pause.closure?.state==='requested'?'close_requested':
+      review && review.verdict===null?'awaiting_review':review?.verdict==='failed'?'rework':latest;
+    return {state,routing,...pause,...(review?.verdict==='passed'&&{reviewPassed:true})};
+  }
   canRead(row: RecordRow) {
     return !['denied', 'cancelled', 'stopped'].includes(row.state) && this.current(row);
   }
@@ -257,6 +270,7 @@ export class TaskPermissions {
   }
   private stop(row: RecordRow, pending: ChannelEvent[], state: 'stopped' | 'denied' | 'cancelled', reason: string) {
     this.db.prepare('UPDATE task_permissions SET state=?, version=version+1 WHERE seq=?').run(state, row.seq);
+    this.store.continuity.clear(row.seq);
     this.progress(row, row.started ? 'task_blocked' : 'task_declined', reason, pending);
   }
   stopForMode(m: Member, pending: ChannelEvent[]) {
@@ -334,7 +348,9 @@ export class TaskPermissions {
         WHERE seq=?`
         )
         .run(p.mode, expires, grant ? r.seq : null, r.seq);
-      this.store.permissionChanged(member, r.seq, events);
+      if(state==='waiting' && !r.started && !this.store.workRouting.paused(r.seq))this.store.timeouts.approved(r.seq);
+      this.store.permissionChanged(member, r.seq, events,
+        state==='waiting' && !r.started && !this.store.workRouting.paused(r.seq) ? r.version+1 : undefined);
       // A waiting grant reserves its seat even after a block. Approval
       // permits an explicit resume but must not silently start the work.
       if (state === 'waiting' && this.store.workRouting.paused(r.seq)) this.store.workQueue.drain(r.room, events);

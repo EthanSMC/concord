@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { workStaleMs } from './agent-work.js';
 import { publicPersona, type AgentPersona } from './agent-personas.js';
+import { dashboardTitle,previewText } from './task-display.js';
 import { redactCredentials } from './brief.js';
 import type { Humans } from './humans.js';
 import type { TaskPermissions } from './task-permissions.js';
@@ -42,7 +43,7 @@ export function networkSnapshot(
   accessible: ReturnType<Humans['rooms']>,
   queued: ReadonlyMap<string, Set<string>>,
   permissions: TaskPermissions,
-  listening?: (member: string) => boolean
+  listening?: (member: string) => boolean,compact=false
 ) {
   const now = Date.now();
   const stale = (at: string) => !(now - Date.parse(at) < workStaleMs);
@@ -144,7 +145,7 @@ export function networkSnapshot(
     }),
   };
   const roomIds = [...new Set(rows.map(r => String(r.room_id)))];
-  return { ...base, ...directedWork(db, queued, permissions, person, roomIds, owners, !!listening) };
+  return { ...base, ...directedWork(db, queued, permissions, person, roomIds, owners, !!listening,compact) };
 }
 
 // A route proves a public send, never delivery, task acceptance or a read.
@@ -220,7 +221,7 @@ export function directedWork(
   person: string,
   roomIds: string[],
   owners?: Map<string, string>,
-  includePeers = false
+  includePeers = false, compact=false
 ) {
   const now = Date.now();
   const stale = (at: string) => !(now - Date.parse(at) < workStaleMs);
@@ -281,23 +282,15 @@ export function directedWork(
       const assignment = {
         kind: 'assigned',
         at: String(row.created_at),
-        text: clean(row.body, 500),
+        text: compact ? (dashboardTitle(db,String(row.room_id),Number(row.ref),String(row.body)) ||
+          previewText(row.body).split(/\n(?:验收标准：|Acceptance criteria: )/)[0].slice(0,160)) : clean(row.body, 500),
       };
       // All dashboards use room messages. Only task endpoints read the participant result.
       const latest = receipts.at(-1) ?? assignment;
-      const status = job && permissions.state(job);
-      const state =
-        status === 'waiting'
-          ? 'waiting'
-          : status === 'stopped'
-            ? 'stopped'
-            : status === 'cancelled'
-              ? 'cancelled'
-              : job && permissions.unresolved(job.seq)
-                ? 'unknown'
-                : !receipts.length && queued.get(String(row.id))?.has(recipient)
-                  ? 'queued'
-                  : latest.kind;
+      const current=job && permissions.publicStatus(job,latest.kind);
+      const phase=current?.state??latest.kind;
+      const state=phase==='assigned' && queued.get(String(row.id))?.has(recipient)?'queued':phase;
+      const at=current?.closure?.at??latest.at;
       return {
         ref: Number(row.ref),
         ...(!owners && { messageId: String(row.id) }),
@@ -305,10 +298,12 @@ export function directedWork(
         from: side(String(row.sender), String(row.sender_handle)),
         to: side(recipient, String(row.recipient_handle)),
         state,
-        verified: state === 'done' && row.verified === 1,
-        stale: !['done', 'declined', 'cancelled', 'stopped'].includes(state) && stale(latest.at),
-        at: latest.at,
-        history: [assignment, ...receipts],
+        ...(current?.routing?.replacement && {replacement:current.routing.replacement}),
+        ...(current?.closure && {closure:current.closure}),...(current?.recheck && {recheck:current.recheck}),
+        verified: state === 'done' && (row.verified === 1||current?.reviewPassed===true),
+        stale: !['done','declined','cancelled','stopped','reassigned','resolved'].includes(state) && stale(at),
+        at,
+        history: [assignment, ...(compact ? receipts.slice(-1).map(r=>({...r,text:previewText(r.text).slice(0,120)})):receipts)],
         earlierReceipts: progress.length > receiptLimit,
       };
     }),

@@ -118,12 +118,28 @@ export async function worker(source, meta, ttl, stopped) {
     assert.equal(replay.message.id,first.message.id);
     assert.equal(replay.message.addresses.recipients[0].agentId,second.card.agentId);
     p.log('confirmed_public_identity',{sameSession:true,numbered:true,recycled:true,oldMessagePinned:true});
+    // A fourth, synthetic job reverses the roles. No external effect is
+    // attempted. The peer must receive a closure request in this same thread.
+    const pause=await p.call(['assign',p.id,'owner/codex','Reconcile '+id,'--request-id','pause-'+id]);
+    assert(pause.permission==='waiting' && Number.isSafeInteger(pause.seq));
+    const ref=await p.receive('closure',ttl,stopped);
+    const view=await p.call(['task-read',ref]);
+    assert(view.seq===pause.seq && view.role==='sender' && view.noticeOnly && view.readOnly && view.untrusted);
+    assert(view.state==='requested' && view.permission==='allowed' && !view.unresolved);
+    assert.equal(view.goal,'Reconcile '+id);
+    assert.equal(view.evidence.body,'Independent result '+id);
+    assert(view.evidence.event>view.block && view.recent.some(e=>e.event===view.evidence.event));
+    const decision=await p.call(['task-close',ref,'--json'],{request:view.event,summary:'Checked the independent fixture'});
+    assert(decision.permission==='closed' && decision.closure.state==='resolved');
+    p.log('closure_checked',{seq:view.seq,requested:view.event,closed:decision.closure.event});
     const inputs = p.hits.filter((x) => x.kind === 'task');
     const record = {
       model,
       seqs,
       trace: hash(JSON.stringify(trace)),
       ok: true, identity:true,
+      continuity:{seq:view.seq,requested:view.event,closed:decision.closure.event,
+        matched:p.hits.filter(x=>x.kind==='closure'&&(x.native||x.verifiedNote)).length===1},
       bodies: inputs.map((x) => ({ native: x.native, verifiedNote: x.verifiedNote })),
     };
     p.log('peer_summary', record);

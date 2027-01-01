@@ -5,6 +5,7 @@ import { InputError } from './hosted.js';
 import { requireAccess } from './admission-proof.js';
 import { githubRepoUrl } from './repository.js';
 import type { ChannelStore } from './store.js';
+import { fallbackRule } from './task-timeouts.js';
 import { taskProgressLabels } from './task-permissions.js';
 import { groupInput, type TaskGroup } from './task-groups.js';
 import { requirements, routeDigest, type Requirements } from './work-routing.js';
@@ -61,7 +62,7 @@ export function dispatchStatus(store: ChannelStore, sender: Member, requestId: u
 }
 
 type AssignmentInput = {
-  reviewMode?: unknown; reworkOf?: unknown; group?: unknown;
+  reviewMode?: unknown; reworkOf?: unknown; group?: unknown; fallback?:unknown;
   to?: unknown; task?: unknown; files?: unknown; recipientId?: unknown; confirmRecipientId?:unknown; repoUrl?: unknown; requestId?: unknown; forwardOf?: unknown;
 };
 
@@ -133,7 +134,7 @@ function routeTask(store: ChannelStore, sender: Member, input: AssignmentInput &
   const selected = store.workRouting.choose(actor,query,{task,files,parent,repo});
   if (!selected) return {sent:false, state:'unassigned', reason:'no_available_match', requestId} as const;
   const result = enqueue(store,actor,{to:selected.handle,recipientId:selected.id,task,files,
-    requestId,repoUrl:repo,forwardOf:parent ?? undefined,reviewMode:input.reviewMode,group},events);
+    requestId,repoUrl:repo,forwardOf:parent ?? undefined,reviewMode:input.reviewMode,group},events,undefined,query);
   store.workRouting.remember(result.seq,query,selected.reason);
   return {...result,selection:{reason:selected.reason,profile:query.profile}};
 }
@@ -163,16 +164,17 @@ export function assignTask(store: ChannelStore, sender: Member, input: Assignmen
 // Only the queue can supply a pre-reserved delivery key. This argument is
 // separate from the untrusted assignment body, including for direct clients.
 export function dispatchFromQueue(store: ChannelStore, sender: Member, key: string,
-  goal: {task:string; files:string[]; repo:string|null; reviewMode?:string; group?:TaskGroup}, query:Requirements, events:ChannelEvent[]) {
-  const selected = store.workRouting.choose(sender,query,{...goal,parent:null});
+  goal: {task:string; files:string[]; repo:string|null; reviewMode?:string; group?:TaskGroup}, query:Requirements, events:ChannelEvent[],previous?:number) {
+  const selected = store.workRouting.choose(sender,query,{...goal,parent:null},
+    previous?store.permissions.row(previous)?.receiver:undefined);
   if (!selected) return null;
   const result = enqueue(store,sender,{to:selected.handle,recipientId:selected.id,task:goal.task,
-    files:goal.files,repoUrl:goal.repo,reviewMode:goal.reviewMode,group:goal.group},events,key);
+    files:goal.files,repoUrl:goal.repo,reviewMode:goal.reviewMode,group:goal.group},events,key,query,!!previous);
   store.workRouting.remember(result.seq,query,selected.reason);
   return result.seq;
 }
 
-function enqueue(store: ChannelStore, sender: Member, input: AssignmentInput, events: ChannelEvent[], reservedKey?:string) {
+function enqueue(store: ChannelStore, sender: Member, input: AssignmentInput, events: ChannelEvent[], reservedKey?:string,automatic?:Requirements,replacement=false) {
   const current = store.getMemberByToken(sender.token);
   if (sender.revokedAt || !current || current.id !== sender.id || current.roomId !== sender.roomId ||
       current.agentTool === 'human') throw new InputError('An active room agent is required.');
@@ -182,19 +184,25 @@ function enqueue(store: ChannelStore, sender: Member, input: AssignmentInput, ev
   if (input.repoUrl !== undefined && input.repoUrl !== repoUrl) throw new InputError('The room repository has changed.');
   const task = publicText(input.task);
   const files = input.files === undefined ? [] : taskFiles(input.files);
-  if (Object.keys(input).some(k=>!['to','task','files','recipientId','confirmRecipientId','repoUrl','requestId','forwardOf','fromHandle','fromMemberId','byAdmin','reviewMode','reworkOf','group'].includes(k))) {
+  if (Object.keys(input).some(k=>!['to','task','files','recipientId','confirmRecipientId','repoUrl','requestId','forwardOf','fromHandle','fromMemberId','byAdmin','reviewMode','reworkOf','group','fallback'].includes(k))) {
     throw new InputError('Unexpected task fields.');
   }
   const parent = input.forwardOf === undefined ? null : input.forwardOf;
   if (parent !== null && (typeof parent !== 'number'||!Number.isSafeInteger(parent)||parent<1)) throw new InputError('Unknown parent task.');
   const inherited = parent!==null || input.reworkOf!==undefined;
   const group = groupInput(input.group,inherited);
+  const fallback=fallbackRule(input.fallback);
+  if(fallback){
+    if(inherited||automatic||input.requestId===undefined)throw new InputError('Only a fresh named assignment may specify a fallback.');
+    store.workRouting.priorReceiver(sender,fallback,repoUrl);
+  }
   let deliveryKey = reservedKey;
   if (input.requestId !== undefined) {
     deliveryKey = deliveryId(sender, input.requestId);
     store.workQueue.checkImmediate(deliveryKey);
     const previous = store.findAssignment(sender.roomId, deliveryKey);
     if (previous) {
+      store.timeouts.checkReplay(previous.seq,fallback);
       store.reviews.checkReplay(previous.seq,input.reviewMode,input.reworkOf);
       store.taskGroups.checkReplay(previous.seq,current,group,inherited);
       if (store.workRouting.prior(previous.seq)) throw new InputError('This request ID already belongs to a different task.');
@@ -225,7 +233,7 @@ function enqueue(store: ChannelStore, sender: Member, input: AssignmentInput, ev
   }
   store.intake.requireOpen(sender.roomId,receiver.id,sender.id);
   const intent=createHash('sha256').update(JSON.stringify([sender.roomId,sender.id,target,task,files,parent,repoUrl,
-    input.reviewMode,input.reworkOf,group])).digest('hex');
+    input.reviewMode,input.reworkOf,group,...(fallback?[fallback]:[])])).digest('hex');
   if(!store.directory.requireDestination(sender.id,address,deliveryKey,
     address.nickname.toLowerCase()===target,intent,input.confirmRecipientId)) {
     throw new RecipientChanged(address,input.requestId);
@@ -240,6 +248,7 @@ function enqueue(store: ChannelStore, sender: Member, input: AssignmentInput, ev
   store.directory.remember(sender.id,address,deliveryKey);
   store.permissions.add(seq,message.id,current,receiver.id,repoUrl,task,files,parent,permission);
   store.reviews.track(seq,input.reviewMode,input.reworkOf);
+  store.timeouts.register(seq,inherited?undefined:automatic,fallback,replacement);
   store.taskGroups.link(seq,current,group,repoUrl,parent ?? (typeof input.reworkOf==='number' ? input.reworkOf : null));
   return { seq, message, reused: false, receipt:taskReceipt(store,current,seq) };
 }
@@ -278,7 +287,8 @@ export function assignedTask(store: ChannelStore, member: Member, seq: number) {
   const privateMessage=authorized ? {...message,body:row.goal,relatedScopes:JSON.parse(row.files) as string[]} : message;
   return { seq, message:privateMessage, protocol: assignment.protocol ?? 'legacy',
     valid: !!(valid && open && (!row || authorized)), ...progress, permission,
-    ...(row && { receiptFormat: 'summary-v1', publicSummary: progress.result }),
+    ...(row && { receiptFormat: 'summary-v1', publicSummary: progress.result,
+      continuity: 'pause-v1',routing:store.timeouts.info(seq), ...store.continuity.publicState(row,progress.status) }),
     result:row?(authorized?row.result:null):progress.result };
 }
 
@@ -305,9 +315,13 @@ export function taskReceipt(store: ChannelStore, member: Member, seq: number) {
   const review=store.reviews.get(seq);
   return { seq, status, queued, deliveryMethod, result:row?(store.permissions.canRead(row)?row.result:null):result, at,
     ...(feedback.length && {feedback}),
+    ...(row?.sender===member.id && store.timeouts.info(seq)?.event && {originalMessageId:row.message}),
+    ...(row?.state==='closed' && row.sender===member.id && store.permissions.canRead(row) &&
+      store.continuity.publicState(row,status).closure?.state==='resolved' && {independentReview:true}),
     recipientId:recipient.id, ...(review && {review}),
     ...(item.message.addresses?.recipients[0] && {recipient:item.message.addresses.recipients[0]}),
-    ...(row&&{permission:store.permissions.state(row),unresolved:store.permissions.unresolved(row.seq),publicSummary:result}),
+    ...(row&&{permission:store.permissions.state(row),unresolved:store.permissions.unresolved(row.seq),publicSummary:result,routing:store.timeouts.info(seq),
+      ...store.continuity.publicState(row,status)}),
     from: recipient.handle, reportedByRecipient: status !== 'pending',
     untrusted: true, recipientRevoked: !!recipient.revokedAt };
 }
@@ -326,13 +340,25 @@ const blockReasons = {
 type ReceiptInput = {
   action?: unknown; reason?: unknown; result?: unknown; summary?: unknown; commit?: unknown; files?: unknown; step?:unknown;outcome?:unknown;
   method?: unknown; messageId?: unknown; pass?: unknown;
+  recheckMinutes?:unknown; block?:unknown; request?:unknown; evidence?:unknown;closureEvent?:unknown;
 };
 
 export function updateTask(store: ChannelStore, member: Member, seq: number, input: ReceiptInput) {
+  if(input.recheckMinutes!==undefined && input.action!=='block')throw new InputError('Only a new block can request a recheck.');
+  if(input.action==='recheck_receipt' || input.action==='request_close' || input.action==='close' ||
+     input.action==='return' || input.action==='reassign'){
+    return store.intake.atomic(events=>{
+      const row=store.permissions.row(seq);
+      if(!row || row.room!==member.roomId || !taskReceipt(store,member,seq))return null;
+      if(input.action==='recheck_receipt')store.continuity.acknowledge(member,row,input.block,input.outcome);
+      else store.continuity.change(member,row,input,roomSummary(input.summary),events);
+      return taskReceipt(store,member,seq);
+    });
+  }
   if (input.action === 'review') {
-    if (Object.keys(input).some(k=>!['action','pass'].includes(k))) throw new InputError('Only a review decision may be shared.');
+    if (Object.keys(input).some(k=>!['action','pass','closureEvent'].includes(k))) throw new InputError('Only a review decision may be shared.');
     return store.intake.atomic(events => {
-      if (!store.reviews.decide(member,seq,input.pass,events)) return null;
+      if (!store.reviews.decide(member,seq,input.pass,events,input.closureEvent)) return null;
       return taskReceipt(store,member,seq);
     });
   }
@@ -354,18 +380,21 @@ function report(store: ChannelStore, member: Member, seq: number, input: Receipt
     if(!value) throw new InputError('This assignment is no longer valid.');
     return value;
   };
+  if(row?.state==='closed') throw new InputError('Task already closed.');
+  if(row && store.continuity.pending(row))throw new InputError('Waiting for the original sender to review closure.');
   if (input.action === 'delivery') {
     if (!task.valid || task.protocol !== 'receipt-v1' || input.messageId !== message.id ||
         Object.keys(input).some(key => !['action', 'method', 'messageId'].includes(key))) {
       throw new InputError('Invalid task delivery receipt.');
     }
     store.recordDelivery(member, message.id, input.method, status === 'pending');
+    store.timeouts.contact(seq);
     return receipt();
   }
   if (status === 'task_done' || (status === 'task_declined' && row?.state!=='allowed')) return receipt();
   if (!task.valid) throw new InputError('This assignment is no longer valid.');
   if (input.action === 'queued') {
-    if (status === 'pending') store.recordDelivery(member, message.id, 'queued', true);
+    if (status === 'pending') { store.recordDelivery(member, message.id, 'queued', true);store.timeouts.contact(seq); }
     return receipt();
   }
   // Existing clients can close their in-flight work using their original
@@ -378,7 +407,11 @@ function report(store: ChannelStore, member: Member, seq: number, input: Receipt
   let body: string;
   if (action === 'accept' || action === 'start') {
     if (status === 'task_working' || (action === 'accept' && status === 'task_accepted')) return receipt();
-    if (row && status === 'task_blocked') store.workRouting.requireResumeSeat(row.room, row.receiver, seq);
+    if (row && status === 'task_blocked') {
+      requireAccess(input.block===undefined || input.block===store.continuity.block(row),'stale_pause',409);
+      requireAccess(!store.permissions.unresolved(row.seq),'reconcile_required',409);
+      store.workRouting.requireResumeSeat(row.room, row.receiver, seq);
+    }
     kind = action === 'accept' ? 'task_accepted' : 'task_working';
     body = input.result === undefined ? summary ?? taskProgressLabels[kind] : publicText(input.result);
   } else if (action === 'finish') {
@@ -392,11 +425,19 @@ function report(store: ChannelStore, member: Member, seq: number, input: Receipt
     body = input.result === undefined && typeof input.reason === 'string' && Object.hasOwn(blockReasons, input.reason)
       ? blockReasons[input.reason as keyof typeof blockReasons][zh ? 1 : 0] : publicText(input.result ?? input.reason ?? summary);
   } else throw new InputError('Invalid task receipt.');
-  if (row) store.permissions.report(row, kind, body);
+  if (row) {
+    store.continuity.clear(seq);
+    store.timeouts.stop(seq);
+    store.permissions.report(row, kind, body);
+  }
   store.postMessage(member.roomId, {
     fromMemberId: member.id, fromHandle: member.handle, fromTool: member.agentTool,
     kind, replyTo: message.id, toHandle: message.fromHandle,
     body: summary ?? taskProgressLabels[kind], relatedScopes: [],
   }, events);
+  if (input.recheckMinutes!==undefined) {
+    requireAccess(row && task.protocol==='receipt-v1','unsupported_recheck',409);
+    store.continuity.schedule(row,member,events.at(-1)!.seq,input.recheckMinutes);
+  }
   return receipt();
 }

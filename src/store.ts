@@ -11,6 +11,8 @@ import { Proposals, type IssuePublisher } from './proposals.js';
 import { feedbackRole } from './assignments.js';
 import { Delegations } from './signing/registry.js';
 import { TaskIntake } from './task-intake.js';
+import { TaskTimeouts } from './task-timeouts.js';
+import { TaskContinuity } from './task-continuity.js';
 import { TaskPermissions } from './task-permissions.js';
 import { TaskReviews } from './task-reviews.js';
 import { CapabilityDirectory } from './capabilities.js';
@@ -128,6 +130,8 @@ export class ChannelStore {
   readonly ownerClaims: OwnerClaims;
   readonly delegations: Delegations;
   readonly intake: TaskIntake;
+  readonly timeouts: TaskTimeouts;
+  readonly continuity: TaskContinuity;
   readonly permissions: TaskPermissions;
   private readonly proposals: Proposals;
   public readonly events: ChannelEventBus;
@@ -179,6 +183,8 @@ export class ChannelStore {
     this.delegations = new Delegations(this.db, this);
     this.intake = new TaskIntake(this.db, this);
     this.permissions = new TaskPermissions(this.db, this);
+    this.timeouts = new TaskTimeouts(this.db,this);
+    this.continuity = new TaskContinuity(this.db,this);
     this.reviews = new TaskReviews(this.db, this);
     this.workRouting = new WorkRouting(this.db, this);
     this.workQueue = new WorkQueue(this.db, this);
@@ -717,9 +723,14 @@ export class ChannelStore {
       enabled ? 'Accepting tasks' : 'Task intake closed', { memberId: m.id, acceptsTasks: enabled }, events);
   }
 
-  permissionChanged(m:Member,seq:number,events:ChannelEvent[]) {
+  permissionChanged(m:Member,seq:number,events:ChannelEvent[],approvalVersion?:number) {
     this.recordEvent(m.roomId,'room_updated',m.handle,m.handle,'Task permission updated',
-      {authorizedTask:seq,recipient:m.id},events);
+      {authorizedTask:seq,recipient:m.id,...(approvalVersion && {approvalVersion})},events);
+  }
+
+  taskChanged(m:Member,seq:number,change:string,summary:string,recipient:string,events:ChannelEvent[]) {
+    return this.recordEvent(m.roomId,'room_updated',m.handle,null,'Task #'+seq+' · '+summary,
+      {taskChange:seq,change,summary,recipient},events);
   }
 
   reviewChanged(m:Member,seq:number,events:ChannelEvent[]) {
@@ -1162,6 +1173,22 @@ export class ChannelStore {
     return originals;
   }
 
+  // Preserve immutable @all and secondary targets on the light room view.
+  // A later member with a reused short name must never inherit a reminder.
+  inboxFlags(room:string,messages:Message[],viewer?:Member) {
+    const rows=this.db.prepare(`SELECT * FROM events WHERE room_id=? AND type='message'
+      AND json_extract(payload_json,'$.message.id') IN (SELECT value FROM json_each(?))`)
+      .all(room,JSON.stringify(messages.map(m=>m.id)));
+    const flags=new Map<string,{everyone?:true;addressed?:true}>();
+    for(const row of rows) {
+      const event=this.mapEvent(row), message=event.payload.message as Message;
+      const everyone=event.payload.mentionAllMemberIds;
+      if(Array.isArray(everyone)&&(!viewer||everyone.includes(viewer.id)))flags.set(message.id,{everyone:true});
+      else if(viewer&&this.addressedMessage(viewer,event))flags.set(message.id,{addressed:true});
+    }
+    return flags;
+  }
+
   boardMentions(member: Member, messages: Message[]) {
     return [...this.addressedOriginals(member, messages.map(m => m.id)).keys()]
       .filter(id => !this.mentionReply(member, id));
@@ -1457,14 +1484,14 @@ export class ChannelStore {
   // Page the assignments themselves. A result may be thousands of chat
   // messages newer than its parent. Only typed progress from its assignee
   // belongs to the card. Never expose the private execution record here.
-  taskPage(roomId: string, before = Number.MAX_SAFE_INTEGER, dashboard = false) {
+  taskPage(roomId: string, before = Number.MAX_SAFE_INTEGER, dashboard = false, pageSize:1|12|50 = 50) {
     // Event numbers are the task IDs used to match goals and receipts.
     // The message sequence is a separate cursor for the chat history.
     const rows = this.db.prepare(
       "SELECT seq, payload_json FROM events WHERE room_id = ? AND seq < ? AND type = 'message' " +
-      "AND json_extract(payload_json, '$.assignment.recipient') IS NOT NULL ORDER BY seq DESC LIMIT 51"
-    ).all(roomId, before);
-    const more = rows.length > 50;
+      "AND json_extract(payload_json, '$.assignment.recipient') IS NOT NULL ORDER BY seq DESC LIMIT ?"
+    ).all(roomId, before,pageSize+1);
+    const more = rows.length > pageSize;
     if (more) rows.pop();
     const progress = this.db.prepare(
       "SELECT * FROM messages WHERE room_id = ? AND reply_to = ? AND from_member_id = ? " +
@@ -1488,7 +1515,9 @@ export class ChannelStore {
         ...(group && {group}), ...(rule?.parent && {parentSeq:rule.parent}),
         ...(queuedEntry && {ticket:queuedEntry.ticket,enqueuedAt:queuedEntry.created}),
         ...(review && {review}),
-        ...(rule && {permission:this.permissions.state(rule),unresolved:this.permissions.unresolved(rule.seq)}),
+        ...(rule && {permission:this.permissions.state(rule),unresolved:this.permissions.unresolved(rule.seq),
+          routing:this.timeouts.info(rule.seq),
+          ...this.continuity.publicState(rule,updates.at(-1)?.kind??'pending')}),
         queued: !updates.length && this.queued.has(message.id) };
     });
     return { tasks, before: more ? tasks.at(-1)!.seq : null,
@@ -1652,9 +1681,9 @@ export class ChannelStore {
     if(task!==undefined&&!parent)throw new InputError('Task unavailable in this room.');
     const rows=this.db.prepare(`SELECT seq,created_at,actor_handle,target_handle,payload_json FROM events
       WHERE room_id=? AND seq>? AND seq<=? AND (type='message' OR
-        (type='room_updated' AND json_extract(payload_json,'$.authorizedTask') IS NOT NULL))
+        (type='room_updated' AND COALESCE(json_extract(payload_json,'$.authorizedTask'),json_extract(payload_json,'$.taskChange')) IS NOT NULL))
         AND (? IS NULL OR seq=? OR json_extract(payload_json,'$.message.replyTo')=?
-          OR json_extract(payload_json,'$.authorizedTask')=?)
+          OR COALESCE(json_extract(payload_json,'$.authorizedTask'),json_extract(payload_json,'$.taskChange'))=?)
       ORDER BY seq LIMIT 101`).all(room,after,latest,task??null,task??null,parent?.id??null,task??null);
     const ref=this.db.prepare(`SELECT seq FROM events WHERE room_id=? AND type='message'
       AND json_extract(payload_json,'$.assignment.recipient') IS NOT NULL
@@ -1662,10 +1691,11 @@ export class ChannelStore {
     const items=rows.slice(0,100).map(r=>{
       const p=JSON.parse(String(r.payload_json)), msg:Message|undefined=p.message;
       const seq=Number(r.seq);
-      const taskSeq=msg?.kind==='assignment' ? seq : p.authorizedTask ??
+      const taskSeq=msg?.kind==='assignment' ? seq : p.authorizedTask ?? p.taskChange ??
         (msg?.replyTo ? ref.get(room,msg.replyTo)?.seq : undefined);
       return {seq,at:r.created_at,from:r.actor_handle,to:r.target_handle,
-        kind:msg?.kind??'task_authorized',body:msg?redactCredentials(msg.body):'已获许可，等待执行',
+        kind:msg?.kind??(p.taskChange?'task_'+p.change:'task_authorized'),
+        body:msg?redactCredentials(msg.body):p.taskChange?redactCredentials(p.summary):'已获许可，等待执行',
         ...(taskSeq && {task:Number(taskSeq)})};
     });
     return {roomId:room,readOnly:true,untrusted:true,items,hasMore:rows.length>100,
@@ -1697,6 +1727,7 @@ export class ChannelStore {
       includeReceipts?: boolean;
       includePlanReceipts?: boolean;
       includeTaskPermissions?: boolean;
+      includeTaskChanges?: boolean;
       syncIntake?: boolean;
       includeOwnResponses?: boolean;
       includeDialogReplies?: boolean;
@@ -1750,6 +1781,8 @@ export class ChannelStore {
         if (planChange(ev)) return true;
         if (options.syncIntake && ev.type === 'room_updated' && ev.payload.memberId === member.id &&
             typeof ev.payload.acceptsTasks === 'boolean') return true;
+        if (options.includeTaskChanges && ev.type==='room_updated' && ev.payload.recipient===member.id &&
+            Number.isSafeInteger(ev.payload.taskChange)) return true;
         if (options.includeTaskPermissions && ev.type==='room_updated' && ev.payload.recipient===member.id &&
             Number.isSafeInteger(ev.payload.authorizedTask)) return true;
         // A listener can retract one of its own pending notifications as
@@ -1899,7 +1932,7 @@ export class ChannelStore {
   agentOverview(roomId: string, agent?: string, snapshot?: BoardSnapshot, viewer?:string) {
     if (snapshot && snapshot.room.id !== roomId) throw new InputError('Room mismatch.');
     return agentWork(this.db, roomId, snapshot?.members ?? this.displayMembers(roomId,viewer),
-      snapshot?.activeClaims ?? this.listActiveClaims(roomId), this.queued, agent);
+      snapshot?.activeClaims ?? this.listActiveClaims(roomId), this.queued, agent,this.permissions);
   }
 
   agentBrief(member: Member, query: BriefQuery = {}) {

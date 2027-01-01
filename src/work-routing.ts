@@ -125,6 +125,10 @@ export class WorkRouting {
   // A resume and its receipt are serialized with any other dispatch by
   // intake.atomic. A missing or withdrawn offer allows only a solo resume.
   requireResumeSeat(room: string, receiver: string, seq: number) {
+    requireAccess(this.hasResumeSeat(room,receiver,seq), 'task_capacity_busy',409);
+  }
+
+  hasResumeSeat(room: string, receiver: string, seq: number) {
     const now = Date.now();
     const lease = this.leases.get(receiver);
     const capacity = lease && lease.roomId === room &&
@@ -132,7 +136,7 @@ export class WorkRouting {
       ? lease.offer.availableSlots : 1;
     const held = this.db.prepare(`SELECT COUNT(*) n FROM task_permissions t
       WHERE t.room=? AND t.receiver=? AND t.seq<>? AND ${occupied}`).get(room, receiver, seq, now)!;
-    requireAccess(Number(held.n) < capacity, 'task_capacity_busy', 409);
+    return Number(held.n) < capacity;
   }
 
   // A cheap upper bound for a whole queue pass. A full room should not
@@ -213,10 +217,11 @@ export class WorkRouting {
   }
 
   // Selection and permission creation share a single immediate transaction.
-  choose(sender: Member, q: Requirements, g: Goal) {
+  choose(sender: Member, q: Requirements, g: Goal, exclude?:string) {
     const prior = this.priorReceiver(sender,q,g.repo);
     const eligible = [];
     for (const candidate of this.candidates(sender, q)) {
+      if(candidate.id===exclude)continue;
       try {
         const permission = this.store.permissions.prepare(sender, candidate.id, g.repo, g.task, g.files, g.parent);
         eligible.push({ ...candidate, ready: permission.state === 'allowed', related: prior === candidate.id });

@@ -46,7 +46,7 @@ export async function fakeTurnHost(t: TestContext, home: string, thread: string)
             continue;
           }
           hooks.refresh?.();
-          const skills = ['concord-task','concord-it-progress'].map(name => ({
+          const skills = ['concord-task','concord-it-progress','concord-observe'].map(name => ({
             name, enabled: !flag('disabled-skill'),
             path: join(realpathSync(home),'.codex','skills',name,flag('wrong-skill') ? 'other.md' : 'SKILL.md'),
           }));
