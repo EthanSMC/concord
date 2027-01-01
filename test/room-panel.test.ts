@@ -66,7 +66,7 @@ test('room entry hides the drawer and chat has a direct return to tasks',()=>{
   const document={querySelectorAll:(s:string)=>s==='[data-view]'?panes:panes.map(p=>$(p.id+'Button')),
     querySelector:()=>({textContent:'Chat'})};
   const testView=new Function('$','document',[
-    "let activePane='tasksView',currentRoom='r',taskRequest=0,pendingLatest=false;",
+    "let activePane='tasksView',currentRoom='r',taskRequest=0,pendingLatest=false;const state={};",
     "let loads=0,reads=0;const narrow={matches:false},roomWorkspace={renderLog(){}},showPeople=v=>$('people').hidden=!v;",
     "const stopTaskMotion=()=>{},markRead=()=>reads++,loadTasks=()=>loads++,renderMessages=()=>{},renderWork=()=>{};",
     section('function updateViewHeading()', 'function searchMessages('),
@@ -141,7 +141,7 @@ test('first task paint waits for every page and cannot replace a newly selected 
 test('viewing tasks preserves unread messages from the directory and marks them only in visible chat',()=>{
   const board={room:{id:'r'},currentMember:{id:'reader'},messages:[{id:'m',seq:45,fromMemberId:'sender'}]};
   const saved=new Map([['rail:r','44']]);
-  const storage={getItem:(k:string)=>saved.get(k)??null,setItem:(k:string,v:string)=>saved.set(k,v)};
+  const storage={getItem:(k:string)=>saved.get(k)??null,setItem:(k:string,v:string)=>saved.set(k,v),removeItem:(k:string)=>saved.delete(k)};
   const testRead=new Function('localStorage','state',[
     "let activePane='tasksView',inboxId='',readThrough=0,notifiedThrough=0;",
     "const document={hidden:false,hasFocus:()=>true,querySelector:()=>null},narrow={matches:false};",
@@ -155,11 +155,98 @@ test('viewing tasks preserves unread messages from the directory and marks them 
   ].join('\n'))(storage,{board});
   testRead.read();testRead.read();
   assert.equal(testRead.cursor(),44);
+  assert.equal(saved.get('observed:r:reader'),'44');
   assert.equal(saved.get('rail:r'),'44');
   assert(!saved.has('read:r:reader'));
   testRead.chat();
   assert.equal(saved.get('read:r:reader'),'45');
   assert.equal(saved.get('rail:r'),'45');
+});
+
+test('single-room tasks remember the first observation across reloads, separately from reading chat',()=>{
+  const saved=new Map<string,string>();
+  const storage={getItem:(k:string)=>saved.get(k)??null,setItem:(k:string,v:string)=>saved.set(k,v),removeItem:(k:string)=>saved.delete(k)};
+  const page=new Function('localStorage','state',[
+    "let activePane='tasksView',inboxId='',readThrough=0,notifiedThrough=0,focused=true;",
+    "const document={hidden:false,hasFocus:()=>focused,querySelector:()=>null},narrow={matches:false};",
+    "const $=id=>({hidden:true,value:'',style:{display:'flex'},scrollHeight:80,clientHeight:80,scrollTop:0});",
+    "const hasDirectory=()=>false,updateUnread=()=>{},updateNotifyButton=()=>{},mine=()=>false,notificationsOn=()=>false;",
+    "const mentionedMe=()=>false,mentionsEveryone=()=>false,parseMentions=()=>[],isRelease=()=>false,t=a=>a,showToast=()=>{};",
+    section('function inboxKey(board)','function mine(message)'),
+    section('function readingLatest()', 'function updateUnread()'),
+    section('function markRead()', 'function notificationsOn()'),
+    section('function receiveMessages(board)', "window.addEventListener('storage'"),
+    "return {refresh:()=>receiveMessages(state.board),chat:focus=>{focused=focus;activePane='chatView';markRead()},unread:()=>pendingMessages(state.board,readThrough).length};",
+  ].join('\n'));
+  const board={room:{id:'r'},currentMember:{id:'single'},members:[],messages:[{id:'m',seq:44}]};
+  const first=page(storage,{board});
+  first.refresh();
+  assert.equal(first.unread(),0);
+  board.messages.push({id:'later',seq:45});
+  first.refresh();
+  assert.equal(first.unread(),1);
+  const reload=page(storage,{board});
+  reload.refresh();
+  assert.equal(reload.unread(),1);
+  const other=page(storage,{board:{...board,currentMember:{id:'another'}}});
+  other.refresh();
+  assert.equal(other.unread(),0);
+  assert(!saved.has('read:r:single'));
+  reload.chat(false);
+  assert(!saved.has('read:r:single'));
+  reload.chat(true);
+  assert.equal(saved.get('read:r:single'),'45');
+  assert(!saved.has('observed:r:single'));
+  assert.equal(reload.unread(),0);
+});
+
+test('an older paginated refresh never moves the inbox after switching rooms or replacing a snapshot',async()=>{
+  const board=(id:string,seq:number)=>({room:{id},messages:[],role:'admin',latestSeq:seq,recentEvents:[]});
+  for(const back of [false,true]){
+    const prior=board('a',1),old=board('a',2),replacement=board(back?'a':'b',8);
+    const state={board:prior,key:'key-a'};
+    let finish!:()=>void;
+    const wait=new Promise<void>(r=>{finish=r});
+    const load=new Function('state','api','loadTasks',[
+      "let boardRequest=0,lastBoardRequest=0,activePane='tasksView',inbox='a-1';",
+      "const renderBoard=()=>{},inboxKey=b=>b.room.id,taskOpenInChat=()=>false,receiveMessages=b=>inbox=b.room.id+'-'+b.latestSeq;",
+      section('async function loadBoard(', 'function scheduleRefresh()'),
+      "return {loadBoard,inbox:()=>inbox};",
+    ].join('\n'))(state,async()=>old,()=>wait);
+    const pending=load.loadBoard(null,true);
+    await Promise.resolve();
+    assert.equal(state.board,old);
+    state.key=back?'key-a':'key-b';
+    await load.loadBoard(replacement);
+    assert.equal(load.inbox(),replacement.room.id+'-8');
+    finish();await pending;
+    assert.equal(load.inbox(),replacement.room.id+'-8');
+    assert.equal(state.board,replacement);
+  }
+});
+
+test('opening a historical task source suppresses jumps to the latest chat while paging',async()=>{
+  const state={key:'k',board:{room:{id:'r'},historyBefore:40,messages:[{id:'new'}]}};
+  const feed={scrollTop:0,scrollHeight:500,clientHeight:200,querySelectorAll:()=>[{
+    dataset:{msg:'old'},scrollIntoView(){feed.scrollTop=10},querySelector:()=>null}]};
+  const $=(id:string)=>id==='messageFeed'?feed:{hidden:id==='railScrim',style:{display:'flex'},value:'',classList:{contains:()=>false}};
+  let finish!:(p:any)=>void;
+  const result=new Promise(r=>{finish=r});
+  const target=new Function('state','$','api',[
+    "let activePane='tasksView',read=0,taskRequest=0;const document={hidden:false,hasFocus:()=>true,querySelector:()=>null},narrow={matches:false};",
+    "const markRead=()=>{if(readingLatest())read++},renderMessages=()=>latest(),closeDialog=()=>markRead();",
+    "const switchView=pane=>{activePane=pane;renderMessages();markRead()},showToast=()=>{},t=en=>en,requestAnimationFrame=cb=>cb();",
+    section('function readingLatest()', 'function pendingMessages('),
+    section('let pendingLatest = false;', 'let loadingHistory = false;'),
+    section('async function locateMessage(', "let workFilter = 'all'"),
+    "return {locateMessage,read:()=>read,latest};",
+  ].join('\n'))(state,$,()=>result);
+  const jump=target.locateMessage('old',false);
+  assert.equal(feed.scrollTop,0);
+  assert.equal(target.read(),0);
+  finish({messages:[{id:'old'}],historyBefore:null});await jump;
+  assert.equal(feed.scrollTop,10);
+  assert.equal(target.read(),0);
 });
 
 test('new client has no HTTP listener, shortcut, pairing capability or client-side credential in its upgrade handoff',async()=>{

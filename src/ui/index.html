@@ -3541,6 +3541,9 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
              ev.type==='member_revoked' || (ev.type==='room_updated' && ev.actorHandle==='admin') ||
              ['assignment', 'task_accepted', 'task_declined', 'task_working', 'task_blocked', 'task_done'].includes(ev.payload?.message?.kind))))) {
           await loadTasks(taskOpenInChat() ? taskFocus : undefined);
+          // Pagination can outlive both a room switch and a more recent
+          // board from the same room. Never restore the superseded inbox.
+          if (key !== state.key || revision !== lastBoardRequest || data !== state.board) return;
         }
         receiveMessages(data);
       }
@@ -3720,6 +3723,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           } else if (narrow.matches) showPeople(false);
         }
         activePane = pane;
+        if (pane !== 'chatView') state.messageJump = null;
         updateViewHeading();
         if (pane !== 'chatView') $('backToWork').hidden = true;
         document.querySelectorAll('[data-view]').forEach((el) => (el.hidden = el.id !== pane));
@@ -3850,7 +3854,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       }
       function readingLatest() {
         const feed = $('messageFeed');
-        return !document.hidden && document.hasFocus() && activePane === 'chatView' &&
+        return !state.messageJump && !document.hidden && document.hasFocus() && activePane === 'chatView' && feed.clientHeight > 0 &&
           $('app').style.display !== 'none' && !document.querySelector('.modal-backdrop.open') &&
           !(narrow.matches && !$('people').hidden) && !$('searchInput').value.trim() &&
           $('railScrim').hidden && feed.scrollHeight - feed.clientHeight - feed.scrollTop < 60;
@@ -3881,9 +3885,10 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         if (!state.board || inboxKey(state.board) !== inboxId || !readingLatest()) return;
         const seq = state.board.messages.at(-1)?.seq || 0;
         if (hasDirectory() && seq) localStorage.setItem(readKey(state.board.room.id), String(seq));
-        if (seq > readThrough) {
+        if (seq > readThrough || (seq && seq === readThrough && localStorage.getItem('read:' + inboxId) === null)) {
           readThrough = seq;
           localStorage.setItem('read:' + inboxId, String(seq));
+          localStorage.removeItem('observed:' + inboxId);
         }
         $('jumpLatest').hidden = true;
         updateUnread();
@@ -3925,10 +3930,12 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         if (inboxId !== id) {
           inboxId = id;
           const saved = localStorage.getItem('read:' + id);
-          // A new assignment may have arrived since the room list was read.
-          // Opening Tasks must preserve that unread marker until Chat is read.
+          // A single-room visitor may never have opened Chat or the directory.
+          // Remember the first observed position without recording a read.
           const seen = hasDirectory() ? localStorage.getItem(readKey(board.room.id)) : null;
-          readThrough = Number(saved ?? seen ?? last);
+          const observed = localStorage.getItem('observed:' + id);
+          readThrough = Number(saved ?? observed ?? seen ?? last);
+          if (saved === null && observed === null) localStorage.setItem('observed:' + id, String(readThrough));
           notifiedThrough = last;
           updateNotifyButton();
         }
@@ -3974,6 +3981,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       document.addEventListener('visibilitychange', markRead);
       let pendingLatest = false;
       function latest() {
+        if (state.messageJump) return;
         const feed = $('messageFeed');
         pendingLatest = activePane !== 'chatView' || !feed.clientHeight;
         if (pendingLatest) return;
@@ -5182,15 +5190,19 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       $('backToWork').onclick = () => switchView('agentsView');
       async function locateMessage(id, fromWork) {
         const key = state.key;
-        if ($('taskDetailModal').classList.contains('open')) closeDialog($('taskDetailModal'));
-        $('searchInput').value = '';
-        switchView('chatView');
-        $('backToWork').hidden = !fromWork;
+        const jump = {};
+        state.messageJump = jump;
+        pendingLatest = false;
+        const current = () => state.messageJump === jump && key === state.key && activePane === 'chatView';
         try {
+          if ($('taskDetailModal').classList.contains('open')) closeDialog($('taskDetailModal'));
+          $('searchInput').value = '';
+          switchView('chatView');
+          $('backToWork').hidden = !fromWork;
           while (state.board.historyBefore && !state.board.messages.some(m => m.id === id)) {
             const before = state.board.historyBefore;
             const page = await api('/api/messages?before=' + before);
-            if (key !== state.key || activePane !== 'chatView' || before !== state.board.historyBefore) return;
+            if (!current() || before !== state.board?.historyBefore) return;
             state.board.messages = page.messages.concat(state.board.messages);
             state.board.historyBefore = page.historyBefore;
           }
@@ -5200,7 +5212,13 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           el?.scrollIntoView({block:'center'});
           el.animate?.([{background:'var(--wash)'},{background:'transparent'}],{duration:1500});
           el?.querySelector('.task-jump')?.focus({preventScroll:true});
-        } catch { showToast(t('Could not load earlier messages.', '无法加载历史消息。')); }
+        } catch {
+          if (current()) showToast(t('Could not load earlier messages.', '无法加载历史消息。'));
+        } finally {
+          // Let the browser deliver the programmatic scroll before enabling
+          // bottom-of-chat reads. A later jump owns its own guard.
+          requestAnimationFrame(()=>{ if (state.messageJump === jump) state.messageJump=null; });
+        }
       };
       let workFilter = 'all', workSignature = '';
       const workState = {
@@ -6197,6 +6215,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       };
       $('jumpLatest').onclick = latest;
       $('messageFeed').onscroll = () => {
+        if (state.messageJump) return;
         const f = $('messageFeed');
         if (f.scrollHeight - f.scrollTop - f.clientHeight < 60) {
           $('jumpLatest').hidden = true;
