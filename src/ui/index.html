@@ -3956,11 +3956,12 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             // Keep messages, handles and private room names off the lock screen.
             const alert = new Notification('Concord', { body: text, tag: 'concord-' + id });
             alert.onclick = () => {
+              if (!state.board || inboxKey(state.board) !== id) { alert.close(); return; }
               window.focus();
               showPeople(!narrow.matches);
               switchView('chatView');
               if (!$('searchBar').hidden) searchMessages(false);
-              latest();
+              goToLatest();
               alert.close();
             };
           } catch {
@@ -3980,6 +3981,12 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       window.addEventListener('focus', markRead);
       document.addEventListener('visibilitychange', markRead);
       let pendingLatest = false;
+      // An explicit choice supersedes a pending lookup. Automatic refreshes
+      // still use latest() and cannot interrupt a jump into message history.
+      function goToLatest() {
+        state.messageJump = null;
+        latest();
+      }
       function latest() {
         if (state.messageJump) return;
         const feed = $('messageFeed');
@@ -6205,6 +6212,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       };
       narrow.addEventListener('change', () => showPeople(!!state.board && !narrow.matches && activePane!=='tasksView'));
       $('findBtn').onclick = () => {
+        state.messageJump = null;
         if (activePane !== 'chatView') switchView('chatView');
         searchMessages($('searchBar').hidden);
       };
@@ -6213,7 +6221,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         feedSignature = '';
         renderMessages();
       };
-      $('jumpLatest').onclick = latest;
+      $('jumpLatest').onclick = goToLatest;
       $('messageFeed').onscroll = () => {
         if (state.messageJump) return;
         const f = $('messageFeed');

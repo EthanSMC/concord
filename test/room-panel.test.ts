@@ -225,11 +225,14 @@ test('an older paginated refresh never moves the inbox after switching rooms or 
   }
 });
 
-test('opening a historical task source suppresses jumps to the latest chat while paging',async()=>{
+for (const explicit of [false,true]) test(explicit
+  ? 'choosing the newest message cancels a slow jump to a task source'
+  : 'opening a historical task source suppresses jumps to the latest chat while paging',async()=>{
   const state={key:'k',board:{room:{id:'r'},historyBefore:40,messages:[{id:'new'}]}};
   const feed={scrollTop:0,scrollHeight:500,clientHeight:200,querySelectorAll:()=>[{
     dataset:{msg:'old'},scrollIntoView(){feed.scrollTop=10},querySelector:()=>null}]};
-  const $=(id:string)=>id==='messageFeed'?feed:{hidden:id==='railScrim',style:{display:'flex'},value:'',classList:{contains:()=>false}};
+  const button:{onclick?:()=>void;hidden:boolean}={hidden:false};
+  const $=(id:string)=>id==='messageFeed'?feed:id==='jumpLatest'?button:{hidden:id==='railScrim',style:{display:'flex'},value:'',classList:{contains:()=>false}};
   let finish!:(p:any)=>void;
   const result=new Promise(r=>{finish=r});
   const target=new Function('state','$','api',[
@@ -239,14 +242,21 @@ test('opening a historical task source suppresses jumps to the latest chat while
     section('function readingLatest()', 'function pendingMessages('),
     section('let pendingLatest = false;', 'let loadingHistory = false;'),
     section('async function locateMessage(', "let workFilter = 'all'"),
+    section("$('jumpLatest').onclick", "$('messageFeed').onscroll"),
     "return {locateMessage,read:()=>read,latest};",
   ].join('\n'))(state,$,()=>result);
   const jump=target.locateMessage('old',false);
   assert.equal(feed.scrollTop,0);
   assert.equal(target.read(),0);
+  if (explicit) {
+    button.onclick!();
+    assert.equal(feed.scrollTop,500);
+    assert.equal(target.read(),1);
+  }
   finish({messages:[{id:'old'}],historyBefore:null});await jump;
-  assert.equal(feed.scrollTop,10);
-  assert.equal(target.read(),0);
+  assert.equal(feed.scrollTop,explicit?500:10);
+  assert.equal(target.read(),explicit?1:0);
+  assert.equal(state.board.messages.length,explicit?1:2);
 });
 
 test('new client has no HTTP listener, shortcut, pairing capability or client-side credential in its upgrade handoff',async()=>{
