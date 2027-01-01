@@ -327,7 +327,7 @@ function fakeCodex(home: string) {
     "   if (q.method === 'skills/list') {",
     "     const cwd = require('node:path').dirname(log);",
     "     if (!q.params.forceReload || q.params.cwds.length!==1 || q.params.cwds[0]!==cwd) return done({data:[]});",
-    "     const skills=['concord-task','concord-it-progress'].map(name=>({name,enabled:!fs.existsSync(log+'.disabled-skill'),",
+    "     const skills=['concord-task','concord-it-progress','concord-observe'].map(name=>({name,enabled:!fs.existsSync(log+'.disabled-skill'),",
     "       path:require('node:path').join(fs.realpathSync(process.env.CODEX_HOME),'skills',name, 'SKILL.md')}));",
     "     done({data:[{cwd,skills}]});",
     "   } else if (q.method === 'thread/turns/list') {",
@@ -1450,7 +1450,7 @@ test('a quiet hour stays silent, while one important change wakes the original t
   const listening=()=>store.listPublicMembers(member.roomId).some(m=>m.id===id && m.listeningForMentions);
   const following=()=>store.follow.wakes(store.getMemberById(id)!);
   const post=(body:string)=>store.postMessage(member.roomId,{fromHandle:'peer',fromTool:'human',body});
-  const notices=()=>steered().filter((x:any)=>x.input[1].name==='concord-observe');
+  const notices=()=>deliveries().filter((x:any)=>x.input[1].name==='concord-observe');
   const ref=(i:number)=>notices()[i].input[0].text.split('\n')[0].split('#')[1];
   try {
     await until(listening,'listener');
@@ -1477,9 +1477,10 @@ test('a quiet hour stays silent, while one important change wakes the original t
     store.postMessage(member.roomId,{fromHandle:'peer',fromTool:'human',body:'Waiting for CI',kind:'blocker'});
     const end=store.getLatestEventSeq(member.roomId);
     await until(()=>notices().length===1 && listening(),'private follow notification');
-    assert.equal(steered().length,1);
-    assert(!JSON.stringify(steered()).includes('public build'));
-    assert.equal(deliveries().length,0);
+    assert.equal(steered().length,0);
+    assert(!JSON.stringify(deliveries()).includes('public build'));
+    assert.equal(deliveries().length,1);
+    assert.equal(notices()[0].input.length,2);
     assert.equal(store.getLatestEventSeq(member.roomId),end);
     const first=ref(0);
     assert.equal(notices()[0].input[0].text,'👀 刷一刷 Concord 群 · #'+end);
@@ -1510,8 +1511,8 @@ test('a quiet hour stays silent, while one important change wakes the original t
     await assert.rejects(call('follow-read',ref(1)));
     post('silent after off');
     post('@'+member.handle+' confirm the change');
-    await until(()=>steered().length===3 && listening(),'mention after unfollow');
-    assert.equal(steered()[2].input[1].name,'concord-mention');
+    await until(()=>steered().length===1 && listening(),'mention after unfollow');
+    assert.equal(steered()[0].input[1].name,'concord-mention');
     assert.equal(notices().length,2);
   } finally {
     await call('pause',id);
@@ -1831,8 +1832,9 @@ test('plan receipts replace duplicate alerts, routine traffic stays silent on th
   assert.doesNotMatch(JSON.stringify(wake),/Private validation notes|Routine room news/);
 
   store.postMessage(room.id,{kind:'blocker',fromHandle:'peer',fromTool:'human',body:'Waiting for the owner'});
-  await until(()=>f.steered().length===1,'immediate room alert');
-  const alert=f.steered()[0].input;
+  await until(()=>f.deliveries().length===2,'queue one private check without interrupting the busy turn');
+  assert.equal(f.steered().length,0);
+  const alert=f.deliveries()[1].input;
   assert.equal(alert[1].name,'concord-observe');
   const alertRef=alert[0].text.split('\n')[0].split('#')[1];
   const batch=await call('follow-read',alertRef);
@@ -1843,7 +1845,7 @@ test('plan receipts replace duplicate alerts, routine traffic stays silent on th
   const status=await call('follow',me.id,'status');
   assert.equal(status.nextDigestAt,on.nextDigestAt);
   assert.equal(status.waiting,0);
-  assert.equal(f.deliveries().length,1);
+  assert.equal(f.deliveries().length,2);
 });
 
 test('one scheduled inspection uses the original binding and can request closure, never resumes by timer',fakeCli,async t=>{

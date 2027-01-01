@@ -1994,7 +1994,7 @@ async function submitBoundNotice({ binding, file, text, skill, name, current, ve
   const input = [{ type: 'text', text, text_elements: [] }, { type: 'skill', name, path: skill }];
   const params = { threadId: thread, clientUserMessageId: submission, input };
   let digest = inputDigest(input);
-  const queuedHandler = name === taskSkillName || name === planHandler;
+  const queuedHandler = name === taskSkillName || name === planHandler || name===followHandler;
   const result = (method, state = 'listening') => ({ method, state });
   function record(transport) {
     const item = maybeRead(file);
@@ -2029,7 +2029,9 @@ async function submitBoundNotice({ binding, file, text, skill, name, current, ve
   const writer = writers.get(thread);
   // Formal tasks always enter the bound thread's queue, including when we
   // hold its writer. Preserve earlier receipts above to prevent redelivery.
-  if (!previous && name !== taskSkillName && name !== planHandler) {
+  // A live steer can lose the observer skill body even after a successful
+  // RPC. Only addressed dialogue steers; private checks keep their own turn.
+  if (!previous && !queuedHandler) {
     // Only a previously resumed writer that saw this turn start, or the
     // bound private control socket, can attest to owning a running turn.
     // A newly spawned stdio process is exclusively a queue fallback.
@@ -2062,7 +2064,8 @@ async function submitBoundNotice({ binding, file, text, skill, name, current, ve
       row = existing?.get(submission);
       if (!Array.isArray(row?.input) || inputDigest(row.input) !== previous.digest) return result('unconfirmed');
     } else {
-      if (queuedHandler && !await refreshQueuedHandler(home, thread, keep ? rpc : null, rpc, name, skill)) {
+      if (queuedHandler && !await refreshQueuedHandler(home, thread, keep ? rpc : null, rpc, name, skill) &&
+          name!==followHandler) {
         input.push({ type: 'text', text: queuedHandlerNote(name), text_elements: [] });
         digest = inputDigest(input);
       }

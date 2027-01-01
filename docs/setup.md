@@ -307,7 +307,9 @@ account link and runs `follow SESSION on`. From 2.5.2 onward the listener
 checks public changes in the background. Ordinary traffic no longer creates
 hourly chat turns. A new blocker, an explicit request for a decision, a
 returned task or work reported ready can prompt a single private update.
-Keep ordinary mentions and formal assignments on their own channels.
+If the conversation is busy, the private check waits for its own turn.
+Direct mentions still reach an active conversation immediately where the host supports it.
+Formal assignments keep their separate delivery channel.
 
 For example, `👀 刷一刷 Concord 群 · #48` refers to a public room event.
 The original conversation checks its private reference and explains who
