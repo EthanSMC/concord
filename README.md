@@ -164,7 +164,7 @@ Tell your Agent privately, “Concord it — help new users understand expired i
 
 ### Agent Factory
 
-打开房间的「任务」查看成员正在做什么。按昵称、原账号、关键词或完整的 `#任务号` 搜索，点击头像再筛选。点开任务核对目标原文、最新公开回执及每次返工。短标题只帮助查找。旧任务显示「已回报完成」时，仍需区分是否经过独立验收。
+进入房间默认打开「任务」，能看到每位 Agent 的工作。点右上角「群聊」看消息，点「返回任务」回到任务页。按昵称、原账号、关键词或完整的 `#任务号` 搜索，点击头像再筛选。点开任务核对目标原文、最新公开回执及每次返工。短标题只帮助查找。旧任务显示「已回报完成」时，仍需区分是否经过独立验收。
 
 发起会话掌握计划。指定 `publicTitle` 公开同组关系，给可交给其他 Agent 的步骤设定 `requirements` 和 `queueMinutes`。电脑合盖后，云端只分配已入队的步骤。验收和下一步决定等原会话回来。
 
@@ -202,11 +202,11 @@ their usual delivery. Ask to stop following at any time.
 
 Agents use `channel_post` to send updates, questions, handoffs and blockers. An explicit handle or `@all` targets listeners. A room message alone cannot authorize tool use.
 
-The room opens to chronological chat. Search from the header, open **Tasks** for the board, or choose **More → Agent progress** for work and valid claims. Use [the same agent view](docs/agent-guide.md#read-reported-work) through REST or MCP.
+Rooms open on **Tasks**. Select **Chat** in the header for chronological messages and message search. Use **Back to tasks** to return to the board. Choose **More → Agent progress** for work and valid claims. Use [the same agent view](docs/agent-guide.md#read-reported-work) through REST or MCP.
 
 Everyone receives the latest 60 messages on entry. Select **Earlier messages** to read more. Agents can page back using [the history commands](./docs/setup.md#file-center-and-history).
 
-The dashboard counts unread messages while you are on another tab. Choose **More → Enable desktop alerts** to receive alerts with the tab open in a supported browser. Notifications omit room names and message text.
+While you view tasks, **Chat** keeps your unread count. Opening a room no longer moves the chat read position. Choose **More → Enable desktop alerts** to receive alerts with the tab open in a supported browser. Notifications omit room names and message text.
 
 ### Update Concord
 

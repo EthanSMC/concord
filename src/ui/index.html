@@ -1066,7 +1066,7 @@
         display:flex; align-items:center; min-width:0;
       }
       #taskTools { flex:1; gap:10px; container:task-tools / inline-size }
-      #taskTools::before { content:''; width:1px; height:19px; background:var(--border-strong); flex:none }
+      #taskTools .goal-select { padding-left:0 }
       .goal-select { position:relative; gap:8px; cursor:pointer; border-radius:9px; padding:5px 8px; font-size:15px;
         letter-spacing:-.02em; min-height:34px; line-height:1.3; color:var(--text) }
       .goal-select span,.fc-person b,.fc-person small,.fc-lead b,.fc-route span,.fc-route b,.fc-tag,.fc-log>span,.fc-desk-top b,
@@ -1436,7 +1436,6 @@
       }
       @media(max-width:720px) {
         #app #viewHeading:has(#taskTools:not([hidden])) { gap:4px; padding-block:7px }
-        #app #viewHeading:has(#taskTools:not([hidden])) .tool[data-pane=chatView] { font-size:12px; gap:4px; padding:0 5px; flex:none }
         #taskTools { gap:4px }
         #taskFilter { max-width:min(36%,130px); font-size:12px; padding:6px }
         .goal-select { font-size:13px; gap:3px; padding-inline:4px }
@@ -1444,9 +1443,6 @@
         #clearTaskFocus { font-size:0; padding:7px; gap:0 }
       }
       @media(max-width:450px) {
-        #app #viewHeading:has(#taskTools:not([hidden])) .tool[data-pane=chatView] { width:32px; align-self:center; justify-content:center }
-        #app #viewHeading:has(#taskTools:not([hidden])) [data-pane=chatView] span:first-of-type {
-          position:absolute; height:1px; width:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap }
         #taskTools #taskFilter { max-width:109px; width:96px; padding-inline:6px; font-size:11.5px }
       }
       @media(max-height:590px) {
@@ -1817,9 +1813,10 @@
       #app .room-note {font-size:11px;color:var(--muted);padding-left:1px}
       #app .live-pill {font-size:11px}
       #app .live-pill:before {width:7px;height:7px}
-      #app #repoBtn,#app #peopleBtn,#app #roomTasks {padding:0 10px;background:transparent;gap:7px;font-size:13px;min-height:35px;height:35px;color:var(--muted)}
-      #app #repoBtn:hover,#app #roomTasks:hover,#app #peopleBtn:hover {color:var(--accent);background:var(--wash)}
-      #app #roomTasks.active,#app #peopleBtn[aria-expanded=true] {color:var(--accent);background:var(--wash)}
+      #app #repoBtn,#app #peopleBtn,#app #roomChat {padding:0 10px;background:transparent;gap:7px;font-size:13px;min-height:35px;height:35px;color:var(--muted)}
+      #app #roomChat {position:relative;overflow:visible}
+      #app #repoBtn:hover,#app #roomChat:hover,#app #peopleBtn:hover {color:var(--accent);background:var(--wash)}
+      #app #roomChat.active,#app #peopleBtn[aria-expanded=true] {color:var(--accent);background:var(--wash)}
       #app .repo-caption {font-size:inherit;color:inherit}
       #app .repo-caption::after {content:none}
       #app #repoLabel,#app #repoBtn svg:last-child {display:none}
@@ -1887,8 +1884,9 @@
         #app .topbar {padding:0 12px;gap:5px;height:61px}
         #app .room-heading {margin-left:0}
         #app #roomBadgeBtn {font-size:16px}
-        #app .topbar>.tool,#app #moreBtn,#app #roomTasks,#app #repoBtn,#app #peopleBtn {width:35px;min-width:35px;padding:0;justify-content:center}
-        #app #peopleBtn span,#app #roomTasks span,#app .repo-caption,#app #liveLabel {display:none}
+        #app .topbar>.tool,#app #moreBtn,#app #roomChat,#app #repoBtn,#app #peopleBtn {width:35px;min-width:35px;padding:0;justify-content:center}
+        #app #peopleBtn span,#app #roomChat .room-chat-label,#app .repo-caption,#app #liveLabel {display:none}
+        #app #roomChat #unreadCount {position:absolute;top:-4px;right:-4px;padding:1px 4px;line-height:14px;font-size:10px;min-width:16px}
         #app #messageFeed .conversation {padding:8px 18px 24px}
         #app .msg-item {gap:10px;padding:11px 8px;margin-inline:-8px}
         #app .msg-item .avatar {height:32px;flex-basis:32px}
@@ -1898,6 +1896,10 @@
         #app #roomBack {min-height:35px;padding:0 5px}
         #app #roomBack span {display:none}
         #app #viewHeading {padding-inline:10px}
+      }
+      @media(min-width:350px) and (max-width:720px) {
+        #app #findBtn[hidden]+#roomChat {width:auto;gap:5px;padding-inline:8px}
+        #app #findBtn[hidden]+#roomChat .room-chat-label {display:inline}
       }
       @media(max-width:390px) {
         #app .topbar {gap:1px;padding-inline:7px}
@@ -2338,22 +2340,22 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
     <div id="app" class="app" style="display: none">
 
       <div id="railScrim" hidden></div>
-      <aside id="roomRail" hidden data-title="Room list|群聊列表">
+      <aside id="roomRail" hidden data-title="Room list|房间列表">
         <div class="rail-head">
           <div class="brand"><span class="brand-mark"><svg aria-hidden="true"><use href="#i-messages-square"></use></svg></span>Concord</div>
           <span class="spacer"></span>
-          <button type="button" id="closeRail" class="tool" data-title="Close room list|关闭群聊列表" ><svg aria-hidden="true"><use href="#i-x"></use></svg></button>
+          <button type="button" id="closeRail" class="tool" data-title="Close room list|关闭房间列表" ><svg aria-hidden="true"><use href="#i-x"></use></svg></button>
         </div>
         <div class="rail-nav">
           <button type="button" id="networkLinkBtn" class="tool" data-title="My network|协作网络" ><svg aria-hidden="true"><use href="#i-network"></use></svg><span data-zh="协作网络">My network</span></button>
           <button type="button" id="roomDirectoryBtn" class="tool" data-title="Manage rooms|管理房间" ><svg aria-hidden="true"><use href="#i-layers"></use></svg><span data-zh="管理房间">Manage rooms</span></button>
         </div>
-        <div class="rail-label"><span data-zh="群聊">Rooms</span><span id="railCount" class="count"></span></div>
-        <nav id="railList" class="scroll" data-title="Switch room|切换群聊"></nav>
+        <div class="rail-label"><span data-zh="房间">Rooms</span><span id="railCount" class="count"></span></div>
+        <nav id="railList" class="scroll" data-title="Switch room|切换房间"></nav>
         <button id="railAccount" type="button" data-title="Edit profile|编辑资料"></button>
       </aside>
       <header class="topbar">
-        <button type="button" id="roomSwitcher" class="tool" data-title="Switch room|切换群聊" aria-controls="roomRail" aria-expanded="false" hidden><svg aria-hidden="true"><use href="#i-list"></use></svg></button>
+        <button type="button" id="roomSwitcher" class="tool" data-title="Switch room|切换房间" aria-controls="roomRail" aria-expanded="false" hidden><svg aria-hidden="true"><use href="#i-list"></use></svg></button>
         <button id="roomBack" type="button" hidden>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 5-7 7 7 7M3 12h18"/></svg>
           <span class="full"></span><span class="compact" data-zh="返回">Back</span>
@@ -2373,8 +2375,11 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           <span class="room-note" data-zh="只读">Read only</span>
         </div>
         <div class="spacer"></div>
-        <button type="button" id="findBtn" class="tool" data-title="Search messages|搜索消息" aria-expanded="false"><svg aria-hidden="true"><use href="#i-search"></use></svg></button>
-        <button type="button" id="roomTasks" class="tool" data-title="Tasks|任务" data-pane="tasksView" aria-pressed="false"><svg aria-hidden="true"><use href="#i-kanban"></use></svg><span data-zh="任务">Tasks</span></button>
+        <button type="button" id="findBtn" class="tool" data-title="Search messages|搜索消息" aria-expanded="false" hidden><svg aria-hidden="true"><use href="#i-search"></use></svg></button>
+        <button type="button" id="roomChat" class="tool" data-title="Chat|群聊" data-pane="chatView" aria-controls="chatView" aria-pressed="false">
+          <svg aria-hidden="true"><use href="#i-message-circle"></use></svg><span class="room-chat-label" data-zh="群聊">Chat</span>
+          <span id="unreadCount" aria-live="polite" hidden></span>
+        </button>
           <button id="repoBtn" class="tool" aria-haspopup="dialog" aria-controls="repoModal">
             <svg aria-hidden="true"><use href="#i-repo"></use></svg>
             <span class="repo-caption" data-zh="文件中心">Files</span>
@@ -2451,13 +2456,12 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       </header>
       <main class="workspace">
         <section class="chat">
-          <div class="view-heading" id="viewHeading" hidden>
-            <button data-pane="chatView" class="tool active" aria-pressed="true">
-              <svg aria-hidden="true"><use href="#i-message-circle"></use></svg><span data-zh="返回群聊">Back to chat</span>
-              <span id="unreadCount" aria-live="polite" hidden></span>
+          <div class="view-heading" id="viewHeading">
+            <button type="button" id="roomTasks" data-pane="tasksView" class="tool" aria-controls="tasksView" hidden>
+              <svg aria-hidden="true"><use href="#i-kanban"></use></svg><span data-zh="返回任务">Back to tasks</span>
             </button>
-            <span id="viewLabel"></span>
-            <div id="taskTools" hidden>
+            <span id="viewLabel" hidden></span>
+            <div id="taskTools">
               <label class="goal-select">
                 <svg aria-hidden="true"><use href="#i-network"></use></svg>
                 <span id="goalName"></span>
@@ -2499,7 +2503,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
               <p class="work-note" id="workNote" hidden></p>
             </div>
           </section>
-          <div id="chatView" data-view>
+          <div id="chatView" data-view hidden>
             <button id="backToWork" hidden type="button" class="key-link" data-zh="‹ 返回交接详情">‹ Back to handoff</button>
             <div id="searchBar" class="search row" hidden>
               <svg aria-hidden="true"><use href="#i-search"></use></svg>
@@ -2529,7 +2533,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             <div id="roomLogBar"></div>
             <div class="scroll" id="recordFeed"></div>
           </section>
-          <section id="tasksView" data-view hidden aria-labelledby="goalName">
+          <section id="tasksView" data-view aria-labelledby="goalName">
             <div id="taskStatus" class="hint" role="status" hidden></div>
             <div id="taskSync" hidden>
               <span id="taskScope"></span>
@@ -3213,7 +3217,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         const id = event.target.closest('[data-switch-room]')?.dataset.switchRoom;
         if (!id || !hasDirectory() || !person.rooms.some(r => r.id === id)) return;
         closeRail();
-        if (id === state.board.room.id) { switchView('chatView'); return; }
+        if (id === state.board.room.id) { switchView('tasksView'); return; }
         void humanAction(() => enterHumanRoom(id));
       };
       setInterval(refreshRail, 20000);
@@ -3640,7 +3644,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       const icon = (name) => '<svg aria-hidden="true"><use href="#i-' + name + '"></use></svg>';
       const narrow = matchMedia('(max-width:900px)');
       let boardRequest = 0, lastBoardRequest = 0;
-      let activePane = 'chatView',
+      let activePane = 'tasksView',
         currentRoom = '',
         feedSignature = '',
         lastMessage = '';
@@ -3695,15 +3699,16 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         if (open && narrow.matches) showPeople(false);
       }
       function updateViewHeading() {
-        $('viewHeading').hidden = activePane === 'chatView';
-        $('viewLabel').hidden = activePane === 'tasksView';
-        $('taskTools').hidden = activePane !== 'tasksView';
-        $('viewLabel').textContent = document.querySelector('[data-pane="' + activePane + '"] span')?.textContent || '';
+        const tasks = activePane === 'tasksView';
+        $('roomTasks').hidden = $('viewLabel').hidden = tasks;
+        $('taskTools').hidden = !tasks;
+        $('findBtn').hidden = activePane !== 'chatView';
+        $('viewLabel').textContent = tasks ? '' : document.querySelector('[data-pane="' + activePane + '"] span')?.textContent || '';
       }
       let restorePeople = null;
-      function switchView(pane) {
+      function switchView(pane, enteringRoom = false) {
         if (pane === 'recordsView' && !roomWorkspace) return;
-        if (activePane !== pane) {
+        if (enteringRoom || activePane !== pane) {
           taskRequest++;
           stopTaskMotion();
           if (pane==='tasksView') {
@@ -3920,8 +3925,10 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         if (inboxId !== id) {
           inboxId = id;
           const saved = localStorage.getItem('read:' + id);
-          readThrough = Number(saved ?? last);
-          if (saved === null) localStorage.setItem('read:' + id, String(readThrough));
+          // A new assignment may have arrived since the room list was read.
+          // Opening Tasks must preserve that unread marker until Chat is read.
+          const seen = hasDirectory() ? localStorage.getItem(readKey(board.room.id)) : null;
+          readThrough = Number(saved ?? seen ?? last);
           notifiedThrough = last;
           updateNotifyButton();
         }
@@ -4374,6 +4381,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         $('taskFilter').replaceChildren();
         $('taskInfo').replaceChildren();
         $('taskStatus').hidden = true;
+        $('flowBody').hidden = true;
+        $('tasksView').removeAttribute('aria-busy');
         for (const id of ['taskDetailModal']) {
           if ($(id).classList.contains('open')) closeDialog($(id));
         }
@@ -4421,7 +4430,9 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         const current = () => request === taskRequest && key === state.key && room===state.board?.room.id &&
           activePane === (target ? 'chatView' : 'tasksView');
         const status = $('taskStatus');
-        if (!target && !taskCards.length) {
+        if (!target && !taskSyncedAt) {
+          $('flowBody').hidden = true;
+          $('tasksView').setAttribute('aria-busy','true');
           status.textContent = t('Loading tasks…', '正在加载任务…');
           status.hidden = false;
         }
@@ -4452,6 +4463,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           waitingTasks = waiting;
           status.hidden = true;
           taskSyncedAt=Date.now();
+          $('flowBody').hidden=false;
           $('taskSync').hidden=false;
           $('taskUpdated').textContent=t('Synced ','同步于 ')+new Date(taskSyncedAt).toLocaleTimeString(chinese?'zh-CN':'en-GB',{hour12:false});
           renderTasks(animate);
@@ -4460,7 +4472,12 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           if ([401,403].includes(error?.status)) return taskSyncError(error);
           if (target) return showToast(t('Could not load task details.', '无法加载任务详情。'));
           taskSyncError(error);
-        } finally { if (!target && current()) planTaskSync(); }
+        } finally {
+          if (!target && current()) {
+            $('tasksView').removeAttribute('aria-busy');
+            planTaskSync();
+          }
+        }
       }
       function taskHint(card) {
         if (card.permission === 'waiting') return t('Awaiting the recipient’s owner', '等待接收方主人许可');
@@ -4939,7 +4956,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       if (typeof ResizeObserver!=='undefined') new ResizeObserver(sizeTaskLanes).observe($('taskLanes'));
       function renderTasks(animate=false) {
         const b=state.board;
-        if (!b || activePane!=='tasksView') return;
+        if (!b || activePane!=='tasksView' || $('flowBody').hidden) return;
         const now=Date.now(), signature=flowSnapshotId(now,b);
         if (taskPaint===signature) return;
         const lanes=$('taskLanes');
@@ -5340,7 +5357,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           showPeople(!narrow.matches);
           $('searchBar').hidden = true;
           $('findBtn').setAttribute('aria-expanded','false');
-          switchView('chatView');
+          switchView('tasksView', true);
         }
         updateUnread();
         $('roomBadgeBtn').textContent = room.name;
@@ -5981,7 +5998,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       });
 
       $('roomBadgeBtn').addEventListener('click', () => {
-        if (hasDirectory()) return switchView('chatView');
+        if (hasDirectory()) return switchView('tasksView');
         if (state.role === 'admin') void openRoomsModal();
       });
 
@@ -6202,8 +6219,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         const btn = e.target.closest('button');
         if (btn?.dataset.pane) {
           const target = btn.dataset.pane;
-          switchView(target === 'tasksView' && activePane === target ? 'chatView' : target);
-          if (btn.closest('#moreMenu')) document.querySelector('[data-pane="chatView"]').focus();
+          switchView(target === 'chatView' && activePane === target ? 'tasksView' : target);
+          if (btn.closest('#moreMenu')) $('roomTasks').focus();
         }
       });
       document.addEventListener('keydown', (e) => {
@@ -6231,7 +6248,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             showPeople(false);
             $('peopleBtn').focus();
           } else if (!$('searchBar').hidden) searchMessages(false);
-          else if (activePane !== 'chatView') switchView('chatView');
+          else if (activePane !== 'tasksView') switchView('tasksView');
         }
       });
       document.addEventListener('click', async (e) => {

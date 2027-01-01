@@ -871,7 +871,7 @@ function createRoomWorkspace(network) {
   $('recordSearch').oninput = renderLog;
   $('recordBack').onclick = () => switchView('agentsView');
   function inspectMember(id) {
-    // Chat opens before the progress panel has built its first roster.
+    // Tasks can open before the progress panel has built its first roster.
     if (!state.board) return;
     render(state.board);
     if (!active?.people.has(id)) return;

@@ -33,10 +33,19 @@ test('a busy event stream cannot postpone board refresh, and a delayed board ski
   assert.deepEqual(api.pendingMessages(board, 1).map((m: any) => m.id), ['pending', 'other']);
 });
 
-test('the room opens on chronological chat and keeps observation and administration without a composer', () => {
+test('rooms open on tasks and keep one-click read-only chat, progress and administration', () => {
   new Function(html.split('<script>')[1].split('</script>')[0]);
-  assert.match(html,/data-pane="chatView" class="tool active"/);
-  assert.match(html,/let activePane = 'chatView'/);
+  const top = section('<header class="topbar">','</header>');
+  assert.match(top,/id="roomChat"[^>]+data-pane="chatView"/);
+  assert.match(top,/id="roomChat"[^>]*>[\s\S]*?id="unreadCount"/);
+  assert.doesNotMatch(top,/data-pane="tasksView"/);
+  assert.match(html,/id="roomTasks" data-pane="tasksView"[^>]*hidden>/);
+  assert.match(html,/let activePane = 'tasksView'/);
+  assert.match(html,/<section id="tasksView" data-view aria-labelledby="goalName">/);
+  assert.match(html,/<div id="chatView" data-view hidden>/);
+  assert.match(section('function renderBoard()', 'updateUnread();'),/switchView\('tasksView', true\)/);
+  assert.match(section("$('railList').onclick", 'setInterval(refreshRail'),/switchView\('tasksView'\)/);
+  assert.match(section("$('roomBadgeBtn').addEventListener", "$('inviteBtn').addEventListener"),/switchView\('tasksView'\)/);
   assert.doesNotMatch(html,/last-room:/);
   assert.match(section('async function afterSignIn()', 'async function openHumanGate'), /else humanHome\(\)/);
   for (const id of ['workSearch','workFilters','workRows','messageFeed','searchInput','tasksView','decisionsView',
@@ -46,6 +55,111 @@ test('the room opens on chronological chat and keeps observation and administrat
   const uses = [...html.matchAll(/\$\('([^']+)'\)/g)].map(m=>m[1]);
   const declared = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1]));
   assert.deepEqual([...new Set(uses.filter(id=>!declared.has(id)))], []);
+});
+
+test('room entry hides the drawer and chat has a direct return to tasks',()=>{
+  const ids:Record<string,any>={};
+  const $=(id:string)=>ids[id]??={id,hidden:true,textContent:'',value:'',dataset:{},classList:{toggle(){}},
+    setAttribute(name:string,v:string){this[name]=v}};
+  const panes=['chatView','tasksView','agentsView','recordsView'].map($);
+  for(const pane of panes) $(pane.id+'Button').dataset.pane=pane.id;
+  const document={querySelectorAll:(s:string)=>s==='[data-view]'?panes:panes.map(p=>$(p.id+'Button')),
+    querySelector:()=>({textContent:'Chat'})};
+  const testView=new Function('$','document',[
+    "let activePane='tasksView',currentRoom='r',taskRequest=0,pendingLatest=false;",
+    "let loads=0,reads=0;const narrow={matches:false},roomWorkspace={renderLog(){}},showPeople=v=>$('people').hidden=!v;",
+    "const stopTaskMotion=()=>{},markRead=()=>reads++,loadTasks=()=>loads++,renderMessages=()=>{},renderWork=()=>{};",
+    section('function updateViewHeading()', 'function searchMessages('),
+    "return {switchView,counts:()=>({loads,reads})};",
+  ].join('\n'))($,document);
+  for(const from of ['tasksView','recordsView','chatView']) {
+    testView.switchView(from);
+    $('people').hidden=false;
+    const before=testView.counts();
+    testView.switchView('tasksView',true);
+    assert.deepEqual(testView.counts(),{...before,loads:before.loads+1});
+    assert($('people').hidden && $('chatView').hidden && $('roomTasks').hidden);
+    assert(!$('tasksView').hidden && !$('taskTools').hidden && $('findBtn').hidden);
+    testView.switchView('chatView');
+    assert(!$('chatView').hidden && !$('roomTasks').hidden && !$('findBtn').hidden);
+    assert($('tasksView').hidden && $('taskTools').hidden);
+    assert.equal(testView.counts().reads,before.reads+1);
+    testView.switchView('tasksView');
+    assert(!$('tasksView').hidden && $('chatView').hidden);
+  }
+  const enter=section('async function enterHumanRoom(', 'async function afterSignIn(');
+  assert.match(enter,/roomWorkspace\?\.inspectMember\(focus.memberId\)/);
+  assert.match(enter,/roomWorkspace\?\.goTo\(/);
+  assert.match(section("$('taskInChat').onclick", "let workFilter"),/switchView\('chatView'\)/);
+});
+
+test('first task paint waits for every page and cannot replace a newly selected view',async()=>{
+  function fixture(){
+    const nodes:Record<string,any>={};
+    const $=(id:string)=>nodes[id]??={hidden:false,textContent:'',classList:{contains:()=>false},
+      setAttribute(k:string,v:string){this[k]=v},removeAttribute(k:string){delete this[k]}};
+    const replies:Array<(v:unknown)=>void>=[];
+    const api=()=>new Promise(r=>replies.push(r));
+    const ui=new Function('$','api',[
+      "const t=(en,zh)=>zh,state={key:'one',board:{room:{id:'r'}}},chinese=true;",
+      "let taskRequest=0,taskCards=[],waitingTasks=[],activePane='tasksView',taskSyncedAt=0,taskPaint='',painted=-1;",
+      "const renderTasks=()=>{painted=taskCards.length},planTaskSync=()=>{},taskSyncError=e=>{throw e};",
+      section('async function loadTasks(target)','function taskHint(card)'),
+      "return {loadTasks,leave:()=>{activePane='chatView';taskRequest++},count:()=>painted};",
+    ].join('\n'))($,api);
+    return {ui,$,replies};
+  }
+  const {ui,$,replies}=fixture();
+  const loading=ui.loadTasks();
+  assert.equal($('tasksView')['aria-busy'],'true');
+  assert.equal($('flowBody').hidden,true);
+  assert.equal($('taskStatus').textContent,'正在加载任务…');
+  replies.shift()!({tasks:[{seq:2,message:{roomId:'r'}}],before:2});
+  await Promise.resolve();
+  assert.equal(ui.count(),-1);
+  assert.equal($('flowBody').hidden,true);
+  replies.shift()!({tasks:[{seq:1,message:{roomId:'r'}}],before:null});
+  await loading;
+  assert.equal(ui.count(),2);
+  assert.equal($('flowBody').hidden,false);
+  assert.equal($('tasksView')['aria-busy'],undefined);
+  const refresh=ui.loadTasks();
+  assert.equal($('flowBody').hidden,false);
+  ui.leave();
+  replies.shift()!({tasks:[],before:null});
+  await refresh;
+  assert.equal(ui.count(),2);
+  const empty=fixture();
+  const pending=empty.ui.loadTasks();
+  assert.equal(empty.ui.count(),-1);
+  empty.replies.shift()!({tasks:[],before:null});
+  await pending;
+  assert.equal(empty.ui.count(),0);
+  assert.equal(empty.$('flowBody').hidden,false);
+});
+
+test('viewing tasks preserves unread messages from the directory and marks them only in visible chat',()=>{
+  const board={room:{id:'r'},currentMember:{id:'reader'},messages:[{id:'m',seq:45,fromMemberId:'sender'}]};
+  const saved=new Map([['rail:r','44']]);
+  const storage={getItem:(k:string)=>saved.get(k)??null,setItem:(k:string,v:string)=>saved.set(k,v)};
+  const testRead=new Function('localStorage','state',[
+    "let activePane='tasksView',inboxId='',readThrough=0,notifiedThrough=0;",
+    "const document={hidden:false,hasFocus:()=>true,querySelector:()=>null},narrow={matches:false};",
+    "const $=id=>({hidden:true,value:'',style:{display:'flex'},scrollHeight:32,clientHeight:32,scrollTop:0});",
+    "const readKey=id=>'rail:'+id,hasDirectory=()=>true,updateUnread=()=>{},updateNotifyButton=()=>{},mine=()=>false;",
+    section('function inboxKey(board)','function mine(message)'),
+    section('function readingLatest()', 'function updateUnread()'),
+    section('function markRead()', 'function notificationsOn()'),
+    section('function receiveMessages(board)', "window.addEventListener('storage'"),
+    "return {read:()=>receiveMessages(state.board),chat:()=>{activePane='chatView';markRead()},cursor:()=>readThrough};",
+  ].join('\n'))(storage,{board});
+  testRead.read();testRead.read();
+  assert.equal(testRead.cursor(),44);
+  assert.equal(saved.get('rail:r'),'44');
+  assert(!saved.has('read:r:reader'));
+  testRead.chat();
+  assert.equal(saved.get('read:r:reader'),'45');
+  assert.equal(saved.get('rail:r'),'45');
 });
 
 test('new client has no HTTP listener, shortcut, pairing capability or client-side credential in its upgrade handoff',async()=>{
