@@ -156,7 +156,9 @@ export async function boot(source, url, room, joinToken, role, cli, duration = 5
     const config =
       'model = "gpt-5.4"\nmodel_provider = "fixture"\n[model_providers.fixture]\nname="Offline QA"\nbase_url="http://127.0.0.1:' +
       mock.address().port +
-      '/v1"\nwire_api="responses"\nrequires_openai_auth=false\n[analytics]\nenabled=false\n';
+      '/v1"\nwire_api="responses"\nrequires_openai_auth=false\n[analytics]\nenabled=false\n[features]\nplugins=false\n';
+    // Keep external plugin discovery out of the disposable offline profile.
+    // Native local skills, actual task input and real queue assertions remain required.
     fs.writeFileSync(join(control, 'config.toml'), config, { mode: 0o600 });
     process.chdir(work);
     const version = execFileSync(cli, ['--version'], { env, encoding: 'utf8' }).trim();
