@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -253,4 +254,67 @@ test('REST, standalone and MCP use one room target, without transferring permiss
   const same=await connect(a,thread,['assign',lead.session,alias,'Verify','--request-id','one-task']);
   assert.equal(same.receipt.recipientId,worker.id);
   assert.equal(store.taskPage(a.id).tasks.length,1);
+});
+
+test('fresh invitation after revocation proves the original session but never reuses the retired membership',async t=>{
+  const {store,a,api,connect}=await live(t);
+  const thread=randomUUID();
+  const before=await connect(a,thread);
+  const old=store.getMemberById(before.session)!;
+  assert(store.revokeMember(a.id,old.id));
+  await assert.rejects(connect(a,thread,['connect','codex']));
+  assert.equal(store.listPublicMembers(a.id).length,0);
+  const again=await connect(a,thread);
+  assert.notEqual(again.session,before.session);
+  assert.equal(again.card.nickname,before.card.nickname);
+  assert.equal(again.card.agentId,before.card.agentId);
+  assert.equal(again.listener.state,'paused');
+  assert.equal(store.intake.allowed(a.id,again.session),false);
+  assert.equal((await api(old.token,'board')).status,401);
+  assert.equal((await connect(a,thread)).session,again.session);
+  const g=await connect(a,thread,['guide','codex']);
+  assert.equal(g.session,again.session);
+});
+
+test('migrating an old task and chat preserves the signed-in member, exact receipts and old references',t=>{
+  const root=mkdtempSync(join(tmpdir(),'identity-upgrade-'));
+  const file=join(root,'old.db');
+  let store=new ChannelStore(file,undefined,true);
+  t.after(()=>{store.close();rmSync(root,{recursive:true,force:true});});
+  const room=store.createRoom('Original');
+  const from=store.createMember(room.id,{owner:'owner',agentTool:'codex'});
+  const to=store.createMember(room.id,{owner:'worker',agentTool:'dsh'});
+  controller(store,to).except();
+  const message=store.postMessage(room.id,{fromMemberId:from.id,fromTool:'codex',fromHandle:from.handle,body:'@'+to.handle+' ok?'});
+  const task={to:to.handle,task:'Check history',requestId:'migrated'};
+  const old=submitTask(store,from,task);
+  assert('seq' in old);
+  const n=store.getLatestEventSeq(room.id);
+  store.close();
+  // Remove the new projection and embedded snapshots in this disposable database.
+  const db=new DatabaseSync(file);
+  db.exec("DROP TRIGGER release_public_name; DROP TABLE message_requests; DROP TABLE public_message_addresses; DROP TABLE pending_destinations; DROP TABLE named_destinations; DROP TABLE public_enrollments; DROP TABLE public_members; DROP TABLE public_agents;");
+  db.exec("UPDATE events SET payload_json=json_remove(payload_json,'$.message.addresses','$.mentionMemberIds') WHERE type='message'");
+  const previousEvents=db.prepare('SELECT payload_json FROM events ORDER BY seq').all();
+  db.close();
+  store=new ChannelStore(file,undefined,true);
+  const face=store.directory.describe(to.id)!;
+  assert.equal(store.getMemberByToken(to.token)?.id,to.id);
+  assert.equal(store.listMessages(room.id).find(m=>m.id===message.id)?.addresses?.recipients[0].agentId,face.agentId);
+  assert.equal(store.taskPage(room.id).tasks[0].message.addresses?.recipients[0].memberId,to.id);
+  assert.equal((submitTask(store,from,task) as any).seq,old.seq);
+  assert.equal(store.getLatestEventSeq(room.id),n);
+  store.close();
+  const verify=new DatabaseSync(file,{readOnly:true});
+  assert.deepEqual(verify.prepare('SELECT payload_json FROM events ORDER BY seq').all(),previousEvents);
+  assert.deepEqual(verify.prepare('pragma foreign_key_check').all(),[]);
+  verify.close();
+  store=new ChannelStore(file,undefined,true);
+  assert.deepEqual(store.directory.describe(to.id),face);
+  store.revokeMember(room.id,to.id);
+  const replacement=store.createMember(room.id,{owner:'new',agentTool:'codex',
+    enrollment:{key:randomUUID(),base:String(face.nickname),nonce:hex(),until:Date.now()+60000}});
+  controller(store,replacement).except();
+  assert.throws(()=>submitTask(store,from,{...task,to:face.nickname,requestId:'after-upgrade'}),RecipientChanged);
+  assert.equal(store.taskPage(room.id).tasks[0].message.addresses?.recipients[0].agentId,face.agentId);
 });

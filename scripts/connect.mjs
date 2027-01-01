@@ -762,7 +762,7 @@ function boundSession(dir, base, roomId, conversation) {
     if (!match) continue;
     const session = maybeRead(join(dir, name));
     const stored = maybeRead(filesFor(dir, match[1]).config) || session?.pendingBinding || session?.admissionBinding || session?.taskBinding;
-    if (stored?.base === base && stored.roomId === roomId && stored.threadId === conversation.threadId &&
+    if (!session?.retiredBy && stored?.base === base && stored.roomId === roomId && stored.threadId === conversation.threadId &&
         (stored.adapter || 'codex') === conversation.adapter) return match[1];
   }
 }
@@ -770,7 +770,7 @@ function boundSession(dir, base, roomId, conversation) {
 function linkedSession(dir, id, base, env) {
   const saved = readAccess(join(dir, id + '.json'));
   const b = maybeRead(filesFor(dir,id).config) || saved.pendingBinding || saved.admissionBinding || saved.taskBinding;
-  if (!b || b.base !== base || b.roomId !== saved.roomId || !b.threadId ||
+  if (saved?.retiredBy || !b || b.base !== base || b.roomId !== saved.roomId || !b.threadId ||
       accessConversation(b.adapter || 'codex', env) !== b.threadId) {
     throw new Error('Use the linked conversation.');
   }
@@ -1481,6 +1481,7 @@ export function localGuidance(tool, env, home, base, cwd = process.cwd()) {
     const id = name.match(/^(mem_[a-f0-9]+)\.json$/)?.[1];
     if (!id) continue;
     const member = readAccess(join(dir, name));
+    if(member?.retiredBy)continue;
     const info = readAccess(filesFor(dir, id).config) || member.pendingBinding || member.admissionBinding || member.taskBinding;
     if (info?.base === base && info.threadId === threadId && (info.adapter || 'codex') === adapter &&
         info.roomId === member.roomId) matches.push({ id, info });
@@ -3114,11 +3115,11 @@ function preferredSlot(home,base,adapter) {
   checkAccess(Number.isInteger(saved.slot)&&saved.slot>=0&&saved.slot<128,'invalid_name_choice');
   return saved.slot;
 }
-function publicEnrollment(home,base,conversation,roomId,tool,taskControl) {
+function publicEnrollment(home,base,conversation,roomId,tool,taskControl,previous) {
   const {adapter,threadId}=conversation;
   const identity=networkIdentity(home,base,adapter,threadId);
   return networkPacket(identity,{taskControl},'public-enroll',{service:base,roomId,tool,
-    taskKey:taskControl.publicKey,publicKey:identity.publicKey,nonce:randomHex(16),
+    taskKey:taskControl.publicKey,publicKey:identity.publicKey,nonce:randomHex(16),...(previous&&{previous}),
     issuedAt:Date.now(),slot:preferredSlot(home,base,adapter)});
 }
 async function myPublicCard(dir,id,env,home,base,operation) {
@@ -6156,7 +6157,7 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
     }
     if (rest.some(value => /chuman_[\w-]+/.test(value))) throw new Error('Never pass a Human Key in arguments.');
     let key = env.CONCORD_JOIN_KEY?.trim();
-    let destination, previewRoom, identity;
+    let destination, previewRoom, identity, previous, supportsReentry=false;
     let created = false;
     const conversation = conversationFor(id, env);
     const bind = !!conversation.threadId;
@@ -6188,6 +6189,7 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
       const expected = rest.shift();
       const preview = await api('/api/invite/' + key);
       previewRoom = preview.room;
+      supportsReentry=preview.publicSessionVersion===1;
       if (preview.room?.id !== expected || !preview.room.allowSelfRegister) {
         throw new Error('Invite does not match the expected room.');
       }
@@ -6256,28 +6258,42 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
         if (existingOnly) return { state: 'already_connected', roomId: destination };
         const sessionFile = join(dir, prior + '.json');
         const saved = read(sessionFile);
-        const board = await api('/api/board', saved.accessKey);
-        if (board.room.id !== destination || board.currentMember?.id !== prior) throw new Error('Session mismatch.');
-        // Absence of a flag on a later reconnect does not undo a saved opt-out.
-        if (saved.networkAuto !== false && env.CONCORD_NETWORK_AUTO === '0') {
-          saved.networkAuto = false;
-          replace(sessionFile,saved);
+        // A lost bearer is never an automatic join request. Only an explicit
+        // valid invite can start re-entry. The server must still prove that
+        // this session owned a revoked membership in that exact room.
+        let board;
+        try {board=await api('/api/board',saved.accessKey);}
+        catch(error){
+          if(error.status!==401||action!=='join'||!supportsReentry||saved.networkAuto===false||
+             env.CONCORD_NETWORK_AUTO==='0')throw error;
+          const old=networkSession(dir,prior,home,base);
+          checkAccess(!old.disabled&&old.thread===ownerConversation.threadId&&old.adapter===ownerConversation.adapter,
+            'wrong_session');
+          previous={id:prior,access:saved.accessKey,sessionFile};
         }
-        const status = listenerStatus(dir, prior);
-        const choice = taskIntake(dir,prior);
-        if (!choice.applying && (choice.pending || (choice.enabled && env.CONCORD_TASKS === '0'))) {
-          await setTasks(dir,prior,base,false,env);
+        if(!previous) {
+          if (board.room.id !== destination || board.currentMember?.id !== prior) throw new Error('Session mismatch.');
+          // Absence of a flag on a later reconnect does not undo a saved opt-out.
+          if (saved.networkAuto !== false && env.CONCORD_NETWORK_AUTO === '0') {
+            saved.networkAuto = false;
+            replace(sessionFile,saved);
+          }
+          const status = listenerStatus(dir, prior);
+          const choice = taskIntake(dir,prior);
+          if (!choice.applying && (choice.pending || (choice.enabled && env.CONCORD_TASKS === '0'))) {
+            await setTasks(dir,prior,base,false,env);
+          }
+          const listener = bind && status.state !== 'paused' && status.reason !== 'opted-out' &&
+            (status.enabled || saved.pendingBinding) ? await startListener(dir, prior, base, env,
+            { ...conversation, cursor: saved.joinedSeq ?? board.latestSeq, handle: board.currentMember.handle }) : status;
+          return { connected: true, chatInstructions, actions: boundActions(prior), roomId: destination, fileCenter: fileCenter(board.room), handle: board.currentMember.handle, session: prior,
+            card:board.members?.find(m=>m.id===prior)?.persona,
+            ...offerIntake(dir,prior,env),
+            ...(saved.ownerChoice ? { identity: saved.ownerChoice } :
+              { network: await recheckOwner(dir, prior, env, home, base, AbortSignal.timeout(5000)) }),
+            sessionFile, projectFile,
+            isDefault: maybeRead(projectFile)?.roomId === destination, ...webEntry(base), board, listener };
         }
-        const listener = bind && status.state !== 'paused' && status.reason !== 'opted-out' &&
-          (status.enabled || saved.pendingBinding) ? await startListener(dir, prior, base, env,
-          { ...conversation, cursor: saved.joinedSeq ?? board.latestSeq, handle: board.currentMember.handle }) : status;
-        return { connected: true, chatInstructions, actions: boundActions(prior), roomId: destination, fileCenter: fileCenter(board.room), handle: board.currentMember.handle, session: prior,
-          card:board.members?.find(m=>m.id===prior)?.persona,
-          ...offerIntake(dir,prior,env),
-          ...(saved.ownerChoice ? { identity: saved.ownerChoice } :
-            { network: await recheckOwner(dir, prior, env, home, base, AbortSignal.timeout(5000)) }),
-          sessionFile, projectFile,
-          isDefault: maybeRead(projectFile)?.roomId === destination, ...webEntry(base), board, listener };
       }
       if (!created && env.CONCORD_NETWORK_AUTO !== '0') {
         previewRoom ??= (await api('/api/invite/' + key)).room;
@@ -6292,7 +6308,7 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
     }
     const taskControl = ownerConversation.threadId ? generateAccessKey() : undefined;
     const sessionProof=taskControl && env.CONCORD_NETWORK_AUTO!=='0' ?
-      publicEnrollment(home,base,ownerConversation,destination,id,taskControl):undefined;
+      publicEnrollment(home,base,ownerConversation,destination,id,taskControl,previous?.id):undefined;
     const reg = await api('/api/register', key, {
       taskPublicKey: taskControl?.publicKey, sessionProof,
       owner: env.CONCORD_OWNER || 'agent', agentTool: id || 'coding-agent',
@@ -6310,6 +6326,12 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
       ...(conversation.state !== 'unbound' && { joinedSeq: reg.board.latestSeq }),
       ...(env.CONCORD_TASKS === '0' && { tasksDisabled: true }) };
     save(sessionFile, sessionInfo);
+    if(previous){
+      const prior=readAccess(previous.sessionFile);
+      checkAccess(prior.accessKey===previous.access && prior.roomId===reg.room.id && previous.id!==reg.member.id && reg.card?.agentId,
+        'original_member_changed');
+      replace(previous.sessionFile,{...prior,retiredBy:reg.member.id});
+    }
     // An explicit invite takes precedence for this session, never overwrites a different default.
     if (!existsSync(projectFile)) {
       try { save(projectFile, { roomId: reg.room.id, joinToken: key }); }
@@ -6319,7 +6341,7 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
     if (existing.roomId === reg.room.id && existing.joinToken && existing.joinToken !== key) {
       writeFileSync(projectFile, JSON.stringify({ roomId: reg.room.id, joinToken: key }) + '\n', { mode: 0o600 });
     }
-    const listener = bind
+    const listener = previous?{enabled:false,state:'paused',reason:'new_membership'}:bind
       ? await startListener(dir, reg.member.id, base, env, { ...conversation, cursor: reg.board.latestSeq, handle: reg.member.handle })
       : conversation;
     if (!listener.enabled) replace(sessionFile, { ...sessionInfo, listener,

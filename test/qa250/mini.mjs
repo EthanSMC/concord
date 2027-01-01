@@ -61,6 +61,9 @@ try {
       if(route==='register'&&req.headers.authorization==='Bearer '+shadowInvite)route='mirror';
       const expected=route==='register'?invite:route==='mirror'?shadowInvite:route==='sample'?shadowTokens[0]:session;
       if(!expected||req.headers.authorization!=='Bearer '+expected)return reject();
+      // This profile has no human account or private-room subscription.
+      // Never forward an unrelated signed follow poll to the test relay.
+      if(!route && u.pathname==='/api/agent/follow' && req.method==='POST')return reject();
       if (!route) {
         console.log('Unsupported route');
         return reject();

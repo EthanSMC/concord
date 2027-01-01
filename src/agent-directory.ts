@@ -16,6 +16,7 @@ const signed = {
 };
 const enrollment = z.strictObject({
   ...signed, tool: z.string().min(1).max(80), taskKey: intakeKey,
+  previous:z.string().regex(/^mem_[a-f0-9]{12}$/).optional(),
   slot: z.number().int().min(0).max(127), nonce:z.string().regex(/^[a-f0-9]{32}$/),
 });
 const binding = z.strictObject({
@@ -25,7 +26,7 @@ const binding = z.strictObject({
   device:z.string().max(64).regex(/^[\p{L}\p{M}\p{N} _'’()\-]*$/u)
     .refine(s=>s===s.trim() && !/(?:^|[\s_-])(?:cjoin|cc|cnet|chuman|cadm|clogin|cbrowser|sk|ghp|github_pat)[_-]/i.test(s)).optional(),
 });
-export type Enrollment = { key:string; base:string; nonce:string; until:number };
+export type Enrollment = { key:string; base:string; nonce:string; until:number; previous?:string };
 export type PublicAddress = { agentId:string; memberId:string; nickname:string; portrait:number; handle:string; tool:string };
 export type NamedMember = {id:string; handle:string; agentTool:string; persona?:AgentPersona};
 
@@ -44,13 +45,14 @@ export function readEnrollment(value:unknown,service:string,room:string,tool:str
   requireAccess(Math.abs(Date.now()-fields.issuedAt)<=60000,'stale_session_proof',410);
   checkSignature('public-enroll',fields,fields.publicKey,signature);
   checkSignature('public-enroll-device',fields,fields.taskKey,deviceSignature);
-  return {key:fields.publicKey,base:personaFor(fields.slot).nickname,nonce:fields.nonce,until:fields.issuedAt+60000};
+  return {key:fields.publicKey,base:personaFor(fields.slot).nickname,nonce:fields.nonce,until:fields.issuedAt+60000,previous:fields.previous};
 }
 
 export class AgentDirectory {
   constructor(private readonly db:DatabaseSync) {
     db.exec('BEGIN IMMEDIATE');
     try {
+      const upgrade=!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='public_members'").get();
       db.exec(`
         CREATE TABLE IF NOT EXISTS public_agents(
           id TEXT PRIMARY KEY, proof_key TEXT UNIQUE, portrait INTEGER NOT NULL UNIQUE,
@@ -107,8 +109,43 @@ export class AgentDirectory {
         const duplicate=key && this.alreadyMember(String(r.member),key);
         this.add(String(r.member),duplicate?undefined:key);
       }
+      if(upgrade)this.seedAddresses();
       db.exec('COMMIT');
     } catch(e) {db.exec('ROLLBACK'); throw e;}
+  }
+
+  private seedAddresses() {
+    // Preserve old event bodies verbatim. Project history only from recorded
+    // membership IDs or an exact, non-reusable legacy address in that room.
+    const records=this.db.prepare(`SELECT m.id,m.room_id,m.handle,m.agent_tool,a.id AS agent,
+      a.last_name,a.portrait FROM members m JOIN public_members p ON p.member=m.id JOIN public_agents a ON a.id=p.agent`).all();
+    const index=new Map<string,PublicAddress>();
+    for(const r of records) {
+      const addr={agentId:String(r.agent),memberId:String(r.id),nickname:String(r.last_name),
+        portrait:Number(r.portrait),handle:String(r.handle),tool:String(r.agent_tool)};
+      index.set(r.room_id+'#'+r.id,addr);
+      index.set(r.room_id+'@'+r.handle,addr);
+    }
+    const save=this.db.prepare('INSERT OR IGNORE INTO public_message_addresses VALUES(?,?)');
+    const history=this.db.prepare(`SELECT m.id,m.room_id,m.from_member_id,m.to_handle,m.kind,
+        json_extract(e.payload_json,'$.mentions') AS mentions,
+        json_extract(e.payload_json,'$.assignment.recipient') AS recipient FROM messages m
+        LEFT JOIN events e ON e.room_id=m.room_id AND e.type='message' AND json_extract(e.payload_json,'$.message.id')=m.id
+        WHERE m.kind!='system' ORDER BY m.seq`);
+    for(const row of history.iterate()){
+      const room=String(row.room_id);
+      const sender=index.get(room+'#'+row.from_member_id);
+      const to=index.get(room+(row.recipient?'#'+row.recipient:'@'+row.to_handle));
+      const recipients=new Set<PublicAddress>();
+      if(to)recipients.add(to);
+      const labels=typeof row.mentions==='string'?JSON.parse(row.mentions):[];
+      if(Array.isArray(labels))for(const label of labels){
+        const other=index.get(room+'@'+label);
+        if(other&&label!=='all')recipients.add(other);
+      }
+      if(sender||recipients.size)save.run(row.id,JSON.stringify({sender,recipients:[...recipients]}));
+      if(sender&&to&&row.kind==='assignment'&&to.memberId===row.recipient)this.remember(sender.memberId,to);
+    }
   }
 
   private alreadyMember(member:string,key:string) {
@@ -137,6 +174,11 @@ export class AgentDirectory {
   // single-use and cannot be replayed to recover another session's bearer.
   enroll(member:string, proof?:Enrollment) {
     if(proof){
+      if(proof.previous)requireAccess(this.db.prepare(`SELECT 1 FROM members old
+        JOIN members current ON old.room_id=current.room_id AND old.agent_tool=current.agent_tool
+        JOIN public_members p ON p.member=old.id JOIN public_agents a ON p.agent=a.id
+        WHERE current.id=? AND old.id=? AND old.revoked_at IS NOT NULL AND a.proof_key=?`)
+        .get(member,proof.previous,proof.key),'reentry_not_verified',409);
       this.db.prepare('DELETE FROM public_enrollments WHERE until<?').run(Date.now());
       requireAccess(proof.until>=Date.now() && this.db.prepare('INSERT OR IGNORE INTO public_enrollments VALUES(?,?)')
         .run(proof.nonce,proof.until).changes,'session_proof_used',409);

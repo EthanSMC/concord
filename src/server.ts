@@ -486,6 +486,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             repoUrl: publicRepoUrl(room.repoUrl),
             allowSelfRegister: room.allowSelfRegister,
           },
+          publicSessionVersion: 1,
           activeSessionsCount: members.filter((m) => m.status !== 'offline').length,
           activeClaimsCount: activeClaims.length,
         });

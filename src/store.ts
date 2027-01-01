@@ -1475,6 +1475,7 @@ export class ChannelStore {
       const { message, assignment } = JSON.parse(String(row.payload_json)) as {
         message: Message; assignment: { recipient: string };
       };
+      if(!message.addresses)message.addresses=this.savedAddresses(message.id);
       const updates = progress.all(roomId, message.id, assignment.recipient).map(r => this.mapMessage(r));
       const rule=this.permissions.row(Number(row.seq));
       const review=this.reviews.get(Number(row.seq));
@@ -2018,10 +2019,15 @@ export class ChannelStore {
     };
   }
 
+  private savedAddresses(id:string):Message['addresses'] {
+    const row=this.db.prepare('SELECT snapshot FROM public_message_addresses WHERE message=?').get(id);
+    return row?JSON.parse(String(row.snapshot)):undefined;
+  }
+
   private mapMessage(row: Record<string, unknown>): Message {
-    const address=this.db.prepare('SELECT snapshot FROM public_message_addresses WHERE message=?').get(String(row.id));
+    const addresses=this.savedAddresses(String(row.id));
     return {
-      ...(address && {addresses:JSON.parse(String(address.snapshot))}),
+      ...(addresses && {addresses}),
       seq: Number(row.seq),
       id: String(row.id),
       roomId: String(row.room_id),

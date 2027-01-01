@@ -560,3 +560,24 @@ test('a named delayed plan never follows a recycled name from the board',async t
   assert.equal((await dispatch(planId,first.id)).steps[0].state,'refused');
   assert.equal(store.taskPage(room.id).tasks.length,0);
 });
+
+test('a changed target pauses a new plan until the dispatching Agent confirms exactly that new member',async t=>{
+  const {plan,invoke,dispatch,store,room,worker,a,first}=await setup(t);
+  const alias=String(store.directory.describe(worker.id)?.nickname);
+  assignTask(store,a,{to:alias,task:'Previous check',requestId:'prior-check'});
+  store.revokeMember(room.id,worker.id);
+  const m=store.createMember(room.id,{owner:'other',agentTool:'codex',
+    enrollment:{key:randomUUID(),nonce:randomUUID(),base:alias,until:Date.now()+60000}});
+  controller(store,m).except();
+  const {planId}=await plan([{...first,to:alias}]);
+  const result=await dispatch(planId);
+  assert.equal(result.steps[0].state,'recipient_changed');
+  assert.equal(result.steps[0].recipient.memberId,m.id);
+  assert.equal((await dispatch(planId)).steps[0].state,'recipient_changed');
+  await assert.rejects(invoke(['dispatch',planId,first.id,'--confirm-recipient',worker.id]));
+  assert.equal(store.taskPage(room.id).tasks.length,1);
+  const ok=await invoke(['dispatch',planId,first.id,'--confirm-recipient',m.id]);
+  assert.equal(ok.steps[0].state,'pending');
+  assert.equal(store.taskPage(room.id).tasks.length,2);
+  assert.equal(store.taskPage(room.id).tasks[0].recipientId,m.id);
+});
