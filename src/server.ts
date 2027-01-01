@@ -541,7 +541,8 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
 
         try {
           const enrollment=body.sessionProof===undefined?undefined:
-            readEnrollment(body.sessionProof,expectedOrigin,room.id,body.agentTool,body.taskPublicKey);
+            readEnrollment(body.sessionProof,expectedOrigin,room.id,body.agentTool,body.taskPublicKey,
+              credential===room.joinToken?credential:undefined);
           const { member } = store.registerAgent(room.id, {
             owner: body.owner, enrollment, taskPublicKey:body.taskPublicKey,
             agentTool: body.agentTool,

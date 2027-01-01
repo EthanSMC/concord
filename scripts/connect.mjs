@@ -109,6 +109,9 @@ function makeApi(base, signal) {
           throw Object.assign(new Error('Concord HTTP 409. '+reason.error+'. '+conflict[reason.error]),{status:409});
         }
       }
+      if(res.status===401 && path==='/api/register' && body?.sessionProof?.previous) {
+        throw Object.assign(new Error('Concord HTTP 401. Verify the original session and use an invitation issued after removal.'),{status:401});
+      }
       if (res.status === 409 && path === '/api/agent/delegate') {
         const reason = await res.json().catch(() => ({}));
         if(reason.error==='recipient_changed' && reason.sent===false && reason.requestId===body?.requestId &&
@@ -3115,11 +3118,12 @@ function preferredSlot(home,base,adapter) {
   checkAccess(Number.isInteger(saved.slot)&&saved.slot>=0&&saved.slot<128,'invalid_name_choice');
   return saved.slot;
 }
-function publicEnrollment(home,base,conversation,roomId,tool,taskControl,previous) {
+function publicEnrollment(home,base,conversation,roomId,tool,taskControl,previous,invite) {
   const {adapter,threadId}=conversation;
   const identity=networkIdentity(home,base,adapter,threadId);
   return networkPacket(identity,{taskControl},'public-enroll',{service:base,roomId,tool,
-    taskKey:taskControl.publicKey,publicKey:identity.publicKey,nonce:randomHex(16),...(previous&&{previous}),
+    taskKey:taskControl.publicKey,publicKey:identity.publicKey,nonce:randomHex(16),
+    ...(previous&&{previous,invitation:createHash('sha256').update(invite).digest('hex')}),
     issuedAt:Date.now(),slot:preferredSlot(home,base,adapter)});
 }
 async function myPublicCard(dir,id,env,home,base,operation) {
@@ -6308,7 +6312,7 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
     }
     const taskControl = ownerConversation.threadId ? generateAccessKey() : undefined;
     const sessionProof=taskControl && env.CONCORD_NETWORK_AUTO!=='0' ?
-      publicEnrollment(home,base,ownerConversation,destination,id,taskControl,previous?.id):undefined;
+      publicEnrollment(home,base,ownerConversation,destination,id,taskControl,previous?.id,key):undefined;
     const reg = await api('/api/register', key, {
       taskPublicKey: taskControl?.publicKey, sessionProof,
       owner: env.CONCORD_OWNER || 'agent', agentTool: id || 'coding-agent',

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
@@ -20,8 +20,9 @@ function local(t:TestContext) {
   const a=store.createRoom('Development'),b=store.createRoom('Publishing');
   // Internal fixture for already verified clients. Network tests below exercise
   // the wire signatures with the unmodified standalone client.
-  const add=(room=a,key=randomUUID(),base='Orbit',owner='agent')=>{
-    const enrollment={key,base,nonce:hex(),until:Date.now()+60000};
+  const add=(room=a,key=randomUUID(),base='Orbit',owner='agent',prior?:string)=>{
+    const enrollment={key,base,nonce:hex(),until:Date.now()+60000,
+      ...(prior&&{previous:prior,invitation:createHash('sha256').update(room.joinToken).digest('hex')})};
     return store.createMember(room.id,{owner,agentTool:'codex',enrollment});
   };
   const face=(m:{id:string})=>store.directory.describe(m.id)!;
@@ -125,7 +126,8 @@ test('global collision suffixes, opt-outs, same-session re-entry and the last li
   assert.notEqual(face(fresh).agentId,original.agentId);
   assert.notEqual(face(fresh).portrait,original.portrait);
   assert.equal(face(z).nickname,'Orbit-2');
-  const again=add(a,key);
+  assert.throws(()=>add(a,key),/new_invitation_required/);
+  const again=add(store.rotateJoinToken(a.id)!,key,'Orbit','agent',x.id);
   assert.equal(face(again).agentId,original.agentId);
   assert.equal(face(again).portrait,original.portrait);
   assert.equal(face(again).nickname,'Orbit-5');
@@ -140,7 +142,7 @@ test('explicit deny follows the proven sender in this room only, without transfe
   controller(store,old).mode('full_access',[from]);
   controller(store,other).except();
   store.revokeMember(a.id,from.id);
-  const rejoin=add(a,proof),second=add(b,proof);
+  const rejoin=add(store.rotateJoinToken(a.id)!,proof,'Orbit','agent',from.id),second=add(b,proof);
   assert(!store.intake.permits(a.id,to.id,rejoin.id));
   assert(!store.intake.permits(a.id,old.id,rejoin.id));
   assert(store.intake.permits(b.id,other.id,second.id));
@@ -264,15 +266,20 @@ test('fresh invitation after revocation proves the original session but never re
   assert(store.revokeMember(a.id,old.id));
   await assert.rejects(connect(a,thread,['connect','codex']));
   assert.equal(store.listPublicMembers(a.id).length,0);
-  const again=await connect(a,thread);
+  await assert.rejects(connect(a,thread),/401/);
+  assert.equal(store.listPublicMembers(a.id).length,0);
+  store.rotateJoinToken(store.createRoom('Other').id);
+  await assert.rejects(connect(a,thread),/401/);
+  const next=store.rotateJoinToken(a.id)!;
+  const again=await connect(next,thread);
   assert.notEqual(again.session,before.session);
   assert.equal(again.card.nickname,before.card.nickname);
   assert.equal(again.card.agentId,before.card.agentId);
   assert.equal(again.listener.state,'paused');
   assert.equal(store.intake.allowed(a.id,again.session),false);
   assert.equal((await api(old.token,'board')).status,401);
-  assert.equal((await connect(a,thread)).session,again.session);
-  const g=await connect(a,thread,['guide','codex']);
+  assert.equal((await connect(next,thread)).session,again.session);
+  const g=await connect(next,thread,['guide','codex']);
   assert.equal(g.session,again.session);
 });
 

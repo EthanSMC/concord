@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { checkSignature, parse, requireAccess } from './admission-proof.js';
@@ -16,6 +16,7 @@ const signed = {
 };
 const enrollment = z.strictObject({
   ...signed, tool: z.string().min(1).max(80), taskKey: intakeKey,
+  invitation:z.string().regex(/^[a-f0-9]{64}$/).optional(),
   previous:z.string().regex(/^mem_[a-f0-9]{12}$/).optional(),
   slot: z.number().int().min(0).max(127), nonce:z.string().regex(/^[a-f0-9]{32}$/),
 });
@@ -26,7 +27,7 @@ const binding = z.strictObject({
   device:z.string().max(64).regex(/^[\p{L}\p{M}\p{N} _'’()\-]*$/u)
     .refine(s=>s===s.trim() && !/(?:^|[\s_-])(?:cjoin|cc|cnet|chuman|cadm|clogin|cbrowser|sk|ghp|github_pat)[_-]/i.test(s)).optional(),
 });
-export type Enrollment = { key:string; base:string; nonce:string; until:number; previous?:string };
+export type Enrollment = { key:string; base:string; nonce:string; until:number; previous?:string; invitation?:string };
 export type PublicAddress = { agentId:string; memberId:string; nickname:string; portrait:number; handle:string; tool:string };
 export type NamedMember = {id:string; handle:string; agentTool:string; persona?:AgentPersona};
 
@@ -37,15 +38,17 @@ export function publicAddress(member:NamedMember | undefined): PublicAddress | u
     handle:member.handle,tool:member.agentTool };
 }
 
-export function readEnrollment(value:unknown,service:string,room:string,tool:string,controller:unknown):Enrollment {
+export function readEnrollment(value:unknown,service:string,room:string,tool:string,controller:unknown,invitation?:string):Enrollment {
   const {signature,deviceSignature,...fields}=parse(enrollment,value);
   requireAccess(fields.roomId===room && fields.service===service && fields.tool===tool &&
     fields.taskKey===controller && fields.publicKey!==fields.taskKey && tool.trim().toLowerCase()!=='human',
     'invalid_session_proof');
   requireAccess(Math.abs(Date.now()-fields.issuedAt)<=60000,'stale_session_proof',410);
+  if(fields.previous)requireAccess(invitation && fields.invitation===createHash('sha256').update(invitation).digest('hex'),
+    'new_invitation_required',401);
   checkSignature('public-enroll',fields,fields.publicKey,signature);
   checkSignature('public-enroll-device',fields,fields.taskKey,deviceSignature);
-  return {key:fields.publicKey,base:personaFor(fields.slot).nickname,nonce:fields.nonce,until:fields.issuedAt+60000,previous:fields.previous};
+  return {key:fields.publicKey,base:personaFor(fields.slot).nickname,nonce:fields.nonce,until:fields.issuedAt+60000,previous:fields.previous,invitation:fields.invitation};
 }
 
 export class AgentDirectory {
@@ -76,6 +79,23 @@ export class AgentDirectory {
           WHERE id=(SELECT agent FROM public_members WHERE member=NEW.id)
           AND NOT EXISTS(SELECT 1 FROM public_members p JOIN members m ON m.id=p.member
             WHERE p.agent=public_agents.id AND m.revoked_at IS NULL);
+        END;
+        CREATE TABLE IF NOT EXISTS retired_memberships(
+          member TEXT PRIMARY KEY REFERENCES members(id), room TEXT NOT NULL REFERENCES rooms(id),
+          renewed INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS retired_rooms ON retired_memberships(room,renewed);
+        INSERT OR IGNORE INTO retired_memberships(member,room)
+          SELECT id,room_id FROM members WHERE revoked_at IS NOT NULL AND agent_tool!='human';
+        CREATE TRIGGER IF NOT EXISTS remember_removed_session AFTER UPDATE OF revoked_at ON members
+        WHEN NEW.revoked_at IS NOT NULL AND OLD.revoked_at IS NULL AND NEW.agent_tool!='human'
+        BEGIN
+          INSERT OR REPLACE INTO retired_memberships(member,room) VALUES(NEW.id,NEW.room_id);
+        END;
+        CREATE TRIGGER IF NOT EXISTS allow_fresh_invitation AFTER UPDATE OF join_token ON rooms
+        WHEN OLD.join_token IS NOT NEW.join_token
+        BEGIN
+          UPDATE retired_memberships SET renewed=1 WHERE room=NEW.id AND renewed=0;
         END;
         CREATE TABLE IF NOT EXISTS named_destinations(
           sender TEXT NOT NULL REFERENCES members(id), name TEXT NOT NULL COLLATE NOCASE,
@@ -170,15 +190,23 @@ export class AgentDirectory {
     }
   }
 
-  // Called under the membership writer's transaction. Enrollment proofs are
-  // single-use and cannot be replayed to recover another session's bearer.
+  // An old invite is not a fresh admission decision. A current invite proof
+  // also binds the retired member, and is checked under the write lock.
+  private checkReturn(member:string,key:string,proof?:Enrollment) {
+    const prior=this.db.prepare(`SELECT r.member,r.renewed,old.agent_tool AS tool,m.agent_tool AS current_tool,
+      x.join_token FROM members m JOIN rooms x ON x.id=m.room_id
+      JOIN retired_memberships r ON r.room=m.room_id JOIN members old ON old.id=r.member
+      JOIN public_members p ON p.member=r.member JOIN public_agents a ON a.id=p.agent
+      WHERE m.id=? AND a.proof_key=? ORDER BY old.rowid DESC LIMIT 1`).get(member,key);
+    if(!prior&&!proof?.previous)return;
+    requireAccess(prior&&prior.renewed===1&&proof&&proof.previous===prior.member&&prior.tool===prior.current_tool&&
+      proof.invitation===createHash('sha256').update(String(prior.join_token)).digest('hex'),
+      'new_invitation_required',401);
+  }
+
   enroll(member:string, proof?:Enrollment) {
     if(proof){
-      if(proof.previous)requireAccess(this.db.prepare(`SELECT 1 FROM members old
-        JOIN members current ON old.room_id=current.room_id AND old.agent_tool=current.agent_tool
-        JOIN public_members p ON p.member=old.id JOIN public_agents a ON p.agent=a.id
-        WHERE current.id=? AND old.id=? AND old.revoked_at IS NOT NULL AND a.proof_key=?`)
-        .get(member,proof.previous,proof.key),'reentry_not_verified',409);
+      this.checkReturn(member,proof.key,proof);
       this.db.prepare('DELETE FROM public_enrollments WHERE until<?').run(Date.now());
       requireAccess(proof.until>=Date.now() && this.db.prepare('INSERT OR IGNORE INTO public_enrollments VALUES(?,?)')
         .run(proof.nonce,proof.until).changes,'session_proof_used',409);
@@ -220,6 +248,7 @@ export class AgentDirectory {
     requireAccess(row&&row.short,'inactive_member');
     if(row.proof_key===key)return String(row.id);
     requireAccess(!row.proof_key,'identity_conflict',409);
+    this.checkReturn(member,key);
     const prior=this.db.prepare('SELECT id FROM public_agents WHERE proof_key=?').get(key);
     if(!prior) {
       this.db.prepare('UPDATE public_agents SET proof_key=? WHERE id=?').run(key,row.id);
