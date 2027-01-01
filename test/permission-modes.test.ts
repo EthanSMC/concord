@@ -414,3 +414,41 @@ test('a blocked sender cannot route work through an eligible peer', t => {
   device.except([watcher]);
   assert.throws(() => store.permissions.check(mini, child.seq, 'check'));
 });
+
+test('MCP and REST agree on a specific pause, replacement evidence, sender identity, authority and closure',async t=>{
+  const { store, mini, mbp, room, watcher, send, device } = setup(t);
+  device.mode('full_access',[mbp]);
+  const server = createChannelServer({store,port:0});
+  const {url}=await server.start();
+  const peer=async(token:string)=>{
+    const client=new Client({name:'handoff',version:'1'});
+    await client.connect(new StreamableHTTPClientTransport(new URL(url+'/mcp'),{
+      requestInit:{headers:{Authorization:'Bearer '+token}}}));
+    return client;
+  };
+  const worker=await peer(mini.token), lead=await peer(mbp.token);
+  try{
+    const {seq}=send('review-cross-protocol');
+    const action=async(c:typeof worker,action:string,input={})=>{
+      const data=await c.callTool({name:'channel_task',arguments:{action,seq,...input}});
+      assert(!data.isError,data.content[0].text);
+      return JSON.parse(data.content[0].text);
+    };
+    const read=(token:string,view:string)=>fetch(url+'/api/agent/tasks/'+seq+'?view='+view,{
+      headers:{Authorization:'Bearer '+token}});
+    const pause=await action(worker,'block',{summary:'Waiting for the matching run',recheckMinutes:2});
+    assert(pause.recheck.dueAt>Date.now());
+    assert.equal((await read(watcher.token,'context')).status,404);
+    store.postMessage(room.id,{fromHandle:watcher.handle,fromMemberId:watcher.id,fromTool:watcher.agentTool,
+      body:'A parallel attempt passed.'});
+    const view=await action(worker,'context');
+    assert.equal(view.block,pause.block);
+    const evidence=view.recent.at(-1).event;
+    const closure=await action(worker,'request_close',{summary:'Verified the separate result',evidence,block:view.block});
+    const request=closure.closure.event;
+    assert.equal(closure.closure.state,'requested');
+    assert.equal((await (await read(mbp.token,'context')).json()).evidence.event,evidence);
+    assert.equal((await action(lead,'close',{request,summary:'Independently checked the result'})).permission,'closed');
+    assert.equal((await (await read(mini.token,'receipt')).json()).closure.state,'resolved');
+  }finally{await worker.close();await lead.close();await server.stop();}
+});

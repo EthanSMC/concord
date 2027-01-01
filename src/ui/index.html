@@ -4754,6 +4754,9 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       }
       function reviewLabel(card) {
         const review = card.review;
+        if(card.permission==='closed' && card.closure?.state==='resolved' && review)
+          return review.verdict==='passed'?t('Verified separately','已独立验收'):review.verdict==='failed'?
+            t('Review failed','独立验收未通过'):t('Independent review pending','待独立验收');
         if(card.permission==='closed'||card.closure?.state==='requested')return taskHint(card);
         if (!review) return '';
         if (card.status === 'task_done' && review.verdict === 'passed') return t('Verified','已验收');
@@ -5324,8 +5327,9 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             '由接收方主人在原私聊里决定。批准后由原 Agent 核对任务继续。');
         } else if(card.routing?.replacement)body=t('Closed after the original Agent was unreachable for 10 minutes. The new task needs its own review.',
           '原 Agent 连续 10 分钟没有联系，也没有接单。旧单已关闭，接替任务单独验收。');
-        else if(card.permission==='closed')body=(card.closure?.summary||'')+
-          t(' · Closure does not count as delivery or verification.',' · 关闭未计为交付或验收。');
+        else if(card.permission==='closed')body=(card.closure?.summary||'')+' · '+
+          (card.closure?.state==='resolved' && card.review?reviewLabel(card):
+           t('Closure does not count as delivery or verification.','关闭未计为交付或验收。'));
         else if(['cancelled','denied','stopped'].includes(card.permission))body=t('No automatic restart.','不会自动继续。');
         else if(card.unresolved)body=t(name+' needs to check the previous result before doing anything again.',
           '由 '+name+' 查明上一步是否已成功，核实前不重做。');

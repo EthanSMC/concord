@@ -207,7 +207,7 @@ export async function host(id, makePeer, ttl = 65000) {
     assert(view.seq===n && view.block===paused.block && view.canResume && view.role==='recipient');
     assert(view.recent.some(e=>e.event===evidence && e.body==='Independent result '+id));
     assert.equal((await p.call(['task-check',original])).allowed,false);
-    const pendingClose=await p.call(['task-request_close',retry,'--json'],{
+    const pendingClose=await p.call(['task-request-close',retry,'--json'],{
       block:view.block,evidence,summary:'Verified independent result'});
     assert.equal(pendingClose.closure.state,'requested');
     const closed=await p.call(['task-read',await receive('resolved')]);

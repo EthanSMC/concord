@@ -316,3 +316,32 @@ for(const named of [false,true])test('an unreachable '+(named?'named agent with 
   assert.equal(result.steps[0].state,'accepted');
   assert.equal(tasks().length,2);
 });
+
+test('closing a job never unlocks another step until the original sender verifies the independent evidence',async t=>{
+  const spec={...plan,autoFollow:true,steps:[...plan.steps,{...plan.steps[0],id:'later',needs:['copy']}]};
+  const {offer,dispatch,worker,sender,status,planId,tasks}=await setup(t,spec);
+  await offer();
+  const n=(await dispatch()).steps[0].seq;
+  const paused=await worker.invoke(['task',String(n),'block','--json'],{summary:'Blocked by a missing run'});
+  await sender.invoke(['post','Alternate run succeeded']);
+  const view=await worker.invoke(['task',String(n),'context']);
+  const request=await worker.invoke(['task',String(n),'request_close','--json'],{
+    block:paused.block,evidence:view.recent.at(-1).event,summary:'Checked matching target'});
+  const wait=await status();
+  assert.equal(wait.steps[0].state,'closure_requested');
+  assert(!wait.steps[1].seq);
+  await sender.invoke(['task',String(n),'close','--json'],{request:request.closure.event,summary:'Resolved independently'});
+  const current=await status();
+  assert.equal(current.steps[0].state,'review_required');
+  assert.equal(current.steps[0].closure.state,'resolved');
+  assert.equal(current.steps[1].state,'waiting_for_dependencies');
+  assert(!current.steps[1].seq);
+  assert.equal(tasks()[0].status,'task_blocked');
+  assert.equal(tasks()[0].review?.verdict,null);
+  const verified=await sender.invoke(['it','review',planId,'copy'],{receipt:current.steps[0].reviewToken,
+    pass:true,evidence:'Independent comparison of invalidated samples'});
+  assert.equal(verified.steps[1].state,'ready');
+  assert.equal(tasks()[0].permission,'closed');
+  assert.equal(tasks()[0].review?.verdict,'passed');
+  assert(!JSON.stringify(tasks()).includes('comparison of invalidated'));
+});

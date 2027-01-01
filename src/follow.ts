@@ -215,6 +215,17 @@ export class RoomFollow {
       const batch = this.db.prepare('SELECT * FROM follow_batches WHERE id=? AND person=? AND room=? AND reporter=?')
         .get(ref, person, room, id) as Claim | undefined;
       requireAccess(batch, 'not_available', 409);
+      if (smart && (action==='begin'||action==='read') &&
+          (batch.state==='reserved'||batch.state==='queued'||batch.state==='steered'||batch.state==='checking')) {
+        const task=this.db.prepare('SELECT task FROM follow_items WHERE batch=? AND seq=?').get(ref,batch.end)?.task;
+        if(task && batch.start===batch.end-1){
+          const item=this.store.observe(current,batch.start).items[0];
+          if(!item || item.seq!==batch.end || !this.signal(person,room,item)){
+            this.db.prepare('DELETE FROM follow_batches WHERE id=?').run(ref);
+            return {state:'superseded'};
+          }
+        }
+      }
       if (action === 'begin') {
         requireAccess(this.eligible(id, person, room, now) && batch.until > now &&
           ['reserved', 'checking'].includes(batch.state), 'not_available', 409);
@@ -310,7 +321,7 @@ export class RoomFollow {
       if(item.kind==='task_done' && this.store.reviews.get(task.seq)?.verdict)return;
       // The original assignee already knows what it just reported. For
       // shared ownership, prefer the actual sending conversation.
-      if(this.owner(member)?.person===person &&
+      if(this.store.network.controllingIdentity(person,room,member.id) &&
         this.store.network.controllingIdentity(person,room,task.sender)===undefined)return;
       return item.kind;
     }

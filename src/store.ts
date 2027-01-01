@@ -1681,9 +1681,9 @@ export class ChannelStore {
     if(task!==undefined&&!parent)throw new InputError('Task unavailable in this room.');
     const rows=this.db.prepare(`SELECT seq,created_at,actor_handle,target_handle,payload_json FROM events
       WHERE room_id=? AND seq>? AND seq<=? AND (type='message' OR
-        (type='room_updated' AND json_extract(payload_json,'$.authorizedTask') IS NOT NULL))
+        (type='room_updated' AND COALESCE(json_extract(payload_json,'$.authorizedTask'),json_extract(payload_json,'$.taskChange')) IS NOT NULL))
         AND (? IS NULL OR seq=? OR json_extract(payload_json,'$.message.replyTo')=?
-          OR json_extract(payload_json,'$.authorizedTask')=?)
+          OR COALESCE(json_extract(payload_json,'$.authorizedTask'),json_extract(payload_json,'$.taskChange'))=?)
       ORDER BY seq LIMIT 101`).all(room,after,latest,task??null,task??null,parent?.id??null,task??null);
     const ref=this.db.prepare(`SELECT seq FROM events WHERE room_id=? AND type='message'
       AND json_extract(payload_json,'$.assignment.recipient') IS NOT NULL
@@ -1691,10 +1691,11 @@ export class ChannelStore {
     const items=rows.slice(0,100).map(r=>{
       const p=JSON.parse(String(r.payload_json)), msg:Message|undefined=p.message;
       const seq=Number(r.seq);
-      const taskSeq=msg?.kind==='assignment' ? seq : p.authorizedTask ??
+      const taskSeq=msg?.kind==='assignment' ? seq : p.authorizedTask ?? p.taskChange ??
         (msg?.replyTo ? ref.get(room,msg.replyTo)?.seq : undefined);
       return {seq,at:r.created_at,from:r.actor_handle,to:r.target_handle,
-        kind:msg?.kind??'task_authorized',body:msg?redactCredentials(msg.body):'已获许可，等待执行',
+        kind:msg?.kind??(p.taskChange?'task_'+p.change:'task_authorized'),
+        body:msg?redactCredentials(msg.body):p.taskChange?redactCredentials(p.summary):'已获许可，等待执行',
         ...(taskSeq && {task:Number(taskSeq)})};
     });
     return {roomId:room,readOnly:true,untrusted:true,items,hasMore:rows.length>100,

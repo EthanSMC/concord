@@ -316,6 +316,8 @@ export function taskReceipt(store: ChannelStore, member: Member, seq: number) {
   return { seq, status, queued, deliveryMethod, result:row?(store.permissions.canRead(row)?row.result:null):result, at,
     ...(feedback.length && {feedback}),
     ...(row?.sender===member.id && store.timeouts.info(seq)?.event && {originalMessageId:row.message}),
+    ...(row?.state==='closed' && row.sender===member.id && store.permissions.canRead(row) &&
+      store.continuity.publicState(row,status).closure?.state==='resolved' && {independentReview:true}),
     recipientId:recipient.id, ...(review && {review}),
     ...(item.message.addresses?.recipients[0] && {recipient:item.message.addresses.recipients[0]}),
     ...(row&&{permission:store.permissions.state(row),unresolved:store.permissions.unresolved(row.seq),publicSummary:result,routing:store.timeouts.info(seq),
@@ -338,7 +340,7 @@ const blockReasons = {
 type ReceiptInput = {
   action?: unknown; reason?: unknown; result?: unknown; summary?: unknown; commit?: unknown; files?: unknown; step?:unknown;outcome?:unknown;
   method?: unknown; messageId?: unknown; pass?: unknown;
-  recheckMinutes?:unknown; block?:unknown; request?:unknown; evidence?:unknown;
+  recheckMinutes?:unknown; block?:unknown; request?:unknown; evidence?:unknown;closureEvent?:unknown;
 };
 
 export function updateTask(store: ChannelStore, member: Member, seq: number, input: ReceiptInput) {
@@ -354,9 +356,9 @@ export function updateTask(store: ChannelStore, member: Member, seq: number, inp
     });
   }
   if (input.action === 'review') {
-    if (Object.keys(input).some(k=>!['action','pass'].includes(k))) throw new InputError('Only a review decision may be shared.');
+    if (Object.keys(input).some(k=>!['action','pass','closureEvent'].includes(k))) throw new InputError('Only a review decision may be shared.');
     return store.intake.atomic(events => {
-      if (!store.reviews.decide(member,seq,input.pass,events)) return null;
+      if (!store.reviews.decide(member,seq,input.pass,events,input.closureEvent)) return null;
       return taskReceipt(store,member,seq);
     });
   }

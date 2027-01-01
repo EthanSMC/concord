@@ -57,9 +57,11 @@ function fixture(t: TestContext) {
     store.network.redeem(owner,{ticket,roomId:room.id,memberId:member.id},true);
     const signed = (action:string, revision=0, ref='', name=service, before?:number,after?:number) => proof('room-follow',{
       ...subject,service:name,issuedAt:Date.now(),action,revision,ref,...(before && {before}),...(after && {after})});
+    const recent=():any=>store.follow.handle(member,service,proof('room-follow',{
+      ...subject,service,issuedAt:Date.now(),action:'pull',revision:0,ref:'',brief:true}));
     const call = (action:string, revision=0, ref=''):any => store.follow.handle(member,service,signed(action,revision,ref));
     const read=(c:any,after?:number):any=>store.follow.handle(member,service,signed('read',c.revision,c.ref,service,undefined,after));
-    return { member, signed, call, read, pull:()=>call('pull'), step:(action:string, c:any)=>call(action,c.revision,c.ref) };
+    return { member, signed, call, read, recent,pull:()=>call('pull'), step:(action:string, c:any)=>call(action,c.revision,c.ref) };
   };
   const a=joinAgent('one'),b=joinAgent('two');
   const post=(body:string,kind:MessageKind='update')=>store.postMessage(room.id,{fromHandle:'other',fromTool:'human',body,kind});
@@ -510,4 +512,64 @@ test('an older uncertain delivery stays addressable beyond a page of receipts wi
   assert.equal(next.checking.length,3);
   assert.equal(next.checking.at(-1).ref,refs[0]);
   assert(!a.pull().ref);
+});
+
+test('brief follow never queues routine traffic, owned echoes, direct mentions or a pause that has already ended',t=>{
+  const {a,b,store,room,post}=fixture(t);
+  const worker=store.createMember(room.id,{owner:'independent',agentTool:'codex'});
+  controller(store,worker).mode('full_access',[a.member]);
+  a.call('on');
+  a.recent();b.recent();
+  for(let i=0;i<105;i++)post('ordinary '+i);
+  assert.equal(a.recent().pending,true);
+  assert.equal(a.recent().ref,undefined);
+  assert.equal(a.call('status').waiting,0);
+  store.postMessage(room.id,{fromMemberId:b.member.id,fromHandle:b.member.handle,fromTool:b.member.agentTool,
+    kind:'blocker',body:'Already reported in my conversation'});
+  store.postMessage(room.id,{fromMemberId:worker.id,fromHandle:worker.handle,fromTool:worker.agentTool,
+    kind:'blocker',body:'Direct contact',toHandle:a.member.handle});
+  assert(!a.recent().ref && !b.recent().ref);
+  const job=assignTask(store,a.member,{to:worker.handle,task:'Check CI'});
+  updateTask(store,worker,job.seq,{action:'block',summary:'Awaiting job'});
+  updateTask(store,worker,job.seq,{action:'start'});
+  assert.equal(a.recent().ref,undefined);
+  updateTask(store,worker,job.seq,{action:'block',summary:'Waiting for the server'});
+  const delayed=a.recent();
+  assert.equal(delayed.report,'brief');
+  assert(!b.recent().ref);
+  a.step('begin',delayed);
+  a.step('queued',delayed);
+  updateTask(store,worker,job.seq,{action:'start'});
+  assert.equal(a.read(delayed).state,'superseded');
+  updateTask(store,worker,job.seq,{action:'finish',summary:'Checked',result:'participant-only detail'});
+  const done=a.recent();
+  assert(done.ref && done.task===job.seq);
+  a.step('begin',done);
+  const page=a.read(done);
+  assert.equal(page.items.length,1);
+  assert.equal(page.items[0].body,'Checked');
+  assert.equal(a.step('reported',done).state,'reported');
+  assert(!a.recent().ref && !b.recent().ref);
+});
+
+test('a verified quiet subscription survives a restart and cannot be downgraded by a legacy pull', t=>{
+  const {a,b,post,restart}=fixture(t);
+  const advance=clock(t);
+  a.call('on');
+  post('legacy routine');
+  b.pull();
+  a.recent();
+  assert.equal(a.call('status').waiting,0);
+  restart();
+  advance(hour+1);
+  post('legacy timer');
+  assert(!b.pull().ref);
+  post('Owner decision needed','question');
+  const current=a.recent();
+  assert.equal(current.report,'brief');
+  a.step('begin',current);
+  assert.equal(a.read(current).items[0].body,'Owner decision needed');
+  a.step('reported',current);
+  post('Owner decision needed','question');
+  assert(!a.recent().ref);
 });

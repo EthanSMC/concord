@@ -202,3 +202,23 @@ test('first task cards can be opened while old pages load, but a split rework ch
   await again;
   assert.equal(painted.length,2);
 });
+
+test('a single handoff link reads just its room-scoped dashboard card, even behind many pages',async t=>{
+  const {room,store,crew,get}=await fixture(t);
+  const original=submitTask(store,crew[0],{to:crew[1].handle,task:'Check version',requestId:'first'});
+  assert(!('sent' in original));
+  updateTask(store,crew[1],original.seq,{action:'block',summary:'Offline',result:'private-log'});
+  for(let i=0;i<53;i++)submitTask(store,crew[0],{to:crew[1].handle,task:'Unrelated work '+i,requestId:'extra-'+i});
+  const path='tasks?view=dashboard&focus='+original.seq;
+  const focus=await get(path);
+  assert.equal(focus.status,200);
+  const page=await focus.json();
+  assert.equal(page.tasks.length,1);
+  assert.equal(page.tasks[0].message.roomId,room.id);
+  assert.equal(page.tasks[0].seq,original.seq);
+  assert.equal(page.tasks[0].updates.at(-1).body,'Offline');
+  assert.doesNotMatch(JSON.stringify(page),/private-log|Unrelated work/);
+  assert.equal((await get(path+'&before=12')).status,400);
+  assert.equal((await get('tasks?view=dashboard&focus=1.3')).status,400);
+  assert.equal((await get(path+'993')).status,404);
+});

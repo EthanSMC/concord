@@ -76,15 +76,18 @@ export class TaskReviews {
       .run(seq,root,previous ?? null,round,mode);
   }
 
-  decide(member: Member,seq: number,pass: unknown,events: ChannelEvent[]) {
+  decide(member: Member,seq: number,pass: unknown,events: ChannelEvent[],closureEvent?:unknown) {
     const job = this.store.permissions.row(seq);
     if (!job || job.room !== member.roomId || job.sender !== member.id || member.revokedAt ||
         this.store.getMemberByToken(member.token)?.id !== member.id) return null;
     const review = this.get(seq);
     // Completion receipts are terminal. A new artifact must have its own
     // assignment number; a delayed decision cannot reopen an earlier round.
-    if (typeof pass !== 'boolean' || !review || review.next !== null || job.state !== 'complete' ||
-        !job.result || !this.store.permissions.canRead(job) || this.store.permissions.unresolved(seq)) {
+    const closure=job.state==='closed'?this.store.continuity.publicState(job,'task_blocked').closure:null;
+    const eligible=closureEvent===undefined ? job.state==='complete' && !!job.result :
+      closure?.state==='resolved' && closureEvent===closure.event;
+    if (typeof pass !== 'boolean' || !review || review.next !== null || !eligible ||
+        !this.store.permissions.canRead(job) || this.store.permissions.unresolved(seq)) {
       throw new InputError('Review requires the current completed result.');
     }
     const verdict = pass ? 'passed' : 'failed';

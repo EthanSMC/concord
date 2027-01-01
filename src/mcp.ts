@@ -810,6 +810,7 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         seq: z.number().int().positive().safe(),
         action: z.enum(['status','read','accept','start','block','decline','finish','check','begin','resolve','cancel','review','context',
           'request_close','close','return','reassign']).default('status'),
+        closureEvent:z.number().int().positive().safe().optional().describe('For independent review of a result resolved elsewhere, use the verified closure event.'),
         recheckMinutes:z.number().int().min(1).max(1440).optional().describe('On a fresh block, ask the bound Codex listener for one read-only recheck.'),
         block:z.number().int().positive().safe().optional().describe('Current block event from context.'),
         evidence:z.number().int().positive().safe().optional().describe('A later event in this room. Reassignment requires a replacement task or agreed decision.'),
@@ -821,13 +822,13 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         access_key: accessKeyField,
       },
     },
-    async ({ seq, action, result, summary, step, outcome, access_key, pass, recheckMinutes,block,evidence,request }) => {
+    async ({ seq, action, result, summary, step, outcome, access_key, pass, recheckMinutes,block,evidence,request,closureEvent }) => {
       const actor = resolveWriter(access_key);
       if (!actor.ok) return { isError: true, content: [{ type: 'text', text: actor.error }] };
       try {
-        const dataFields=Object.fromEntries(Object.entries({result,summary,step,outcome,pass,recheckMinutes,block,evidence,request})
+        const dataFields=Object.fromEntries(Object.entries({result,summary,step,outcome,pass,recheckMinutes,block,evidence,request,closureEvent})
           .filter(([,v])=>v!==undefined));
-        if(action==='review'&&Object.keys(dataFields).some(k=>k!=='pass'))throw new Error('Only a review decision may be shared.');
+        if(action==='review'&&Object.keys(dataFields).some(k=>!['pass','closureEvent'].includes(k)))throw new Error('Only a review decision may be shared.');
         const data = action === 'status' ? taskReceipt(store, actor.member, seq)
           : action === 'read' ? assignedTask(store, actor.member, seq)
           : action === 'context' ? store.continuity.context(actor.member,seq)

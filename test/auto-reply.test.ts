@@ -1872,7 +1872,7 @@ test('one scheduled inspection uses the original binding and can request closure
   const view=await cmd('task-context',token);
   assert.equal(view.role,'recipient');
   assert(view.recent.some((r:any)=>r.event===evidence));
-  const ask=await json(['task-request_close',token,'--json'],{block:view.block,evidence,summary:'CI passed in a separate job'});
+  const ask=await json(['task-request-close',token,'--json'],{block:view.block,evidence,summary:'CI passed in a separate job'});
   assert.equal(ask.closure?.state,'requested');
   assert.equal(taskReceipt(store,peer,sent.seq)?.status,'task_blocked');
   assert.equal((await cmd('task-read',token)).status,'unavailable');
