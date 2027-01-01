@@ -528,3 +528,56 @@ test('private evidence, stale claims and lost review acknowledgements cannot aut
   assert.equal((await dispatch(id)).steps[1].state,'waiting_for_dependencies');
   assert.equal(store.taskPage(room.id).tasks.length,1);
 });
+
+test('a mixed case short name stays on its exact membership through automatic repair and review',async t=>{
+  const {plan,dispatch,status,finish,first,invoke,store,room,worker}=await setup(t);
+  const card=store.directory.describe(worker.id)!;
+  const {planId}=await plan([{...first,to:'@'+String(card.nickname).toUpperCase(),rework:true}]);
+  const start=(await dispatch(planId)).steps[0];
+  assert.equal(start.owner,worker.handle);
+  finish(start.seq,'sample');
+  const receipt=(await status(planId)).steps[0].reviewToken;
+  const next=await invoke(['review',planId,first.id],{receipt,pass:false,evidence:'Independently tested the invitation',
+    repair:{gap:'Access still works at exact expiry.',progress:true}});
+  assert.equal(next.steps[0].state,'pending',JSON.stringify(next));
+  assert.equal(next.steps[0].round,1);
+  assert.equal(next.steps[0].owner,worker.handle);
+  const tasks=store.taskPage(room.id).tasks;
+  assert.equal(tasks.length,2);
+  for(const r of tasks)assert.equal(r.message.addresses?.recipients[0].agentId,card.agentId);
+});
+
+test('a named delayed plan never follows a recycled name from the board',async t=>{
+  const {plan,dispatch,first,store,room,worker}=await setup(t);
+  const name=String(store.directory.describe(worker.id)!.nickname);
+  const {planId}=await plan([{...first,to:'@'+name}]);
+  store.revokeMember(room.id,worker.id);
+  const replacement=store.createMember(room.id,{owner:'different',agentTool:'codex',
+    enrollment:{key:randomUUID(),nonce:randomUUID(),base:name,until:Date.now()+60000}});
+  controller(store,replacement).except();
+  assert.equal(store.directory.describe(replacement.id)?.nickname,name);
+  assert.equal((await dispatch(planId)).steps[0].state,'refused');
+  assert.equal((await dispatch(planId,first.id)).steps[0].state,'refused');
+  assert.equal(store.taskPage(room.id).tasks.length,0);
+});
+
+test('a changed target pauses a new plan until the dispatching Agent confirms exactly that new member',async t=>{
+  const {plan,invoke,dispatch,store,room,worker,a,first}=await setup(t);
+  const alias=String(store.directory.describe(worker.id)?.nickname);
+  assignTask(store,a,{to:alias,task:'Previous check',requestId:'prior-check'});
+  store.revokeMember(room.id,worker.id);
+  const m=store.createMember(room.id,{owner:'other',agentTool:'codex',
+    enrollment:{key:randomUUID(),nonce:randomUUID(),base:alias,until:Date.now()+60000}});
+  controller(store,m).except();
+  const {planId}=await plan([{...first,to:alias}]);
+  const result=await dispatch(planId);
+  assert.equal(result.steps[0].state,'recipient_changed');
+  assert.equal(result.steps[0].recipient.memberId,m.id);
+  assert.equal((await dispatch(planId)).steps[0].state,'recipient_changed');
+  await assert.rejects(invoke(['dispatch',planId,first.id,'--confirm-recipient',worker.id]));
+  assert.equal(store.taskPage(room.id).tasks.length,1);
+  const ok=await invoke(['dispatch',planId,first.id,'--confirm-recipient',m.id]);
+  assert.equal(ok.steps[0].state,'pending');
+  assert.equal(store.taskPage(room.id).tasks.length,2);
+  assert.equal(store.taskPage(room.id).tasks[0].recipientId,m.id);
+});

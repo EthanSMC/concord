@@ -23,7 +23,7 @@ export async function boot(source, url, room, joinToken, role, cli, duration = 5
   const bytes = fs.readFileSync(source);
   assert.equal(hash(bytes), process.env.QA_CLIENT_SHA256);
   const { run, clientVersion } = await import(source.href);
-  assert.equal(clientVersion, '2.5.0');
+  assert.equal(clientVersion, '2.5.1');
   const original = process.cwd(),
     home = fs.mkdtempSync('/tmp/qa25-'),
     work = join(home, 'sample'),
@@ -156,7 +156,9 @@ export async function boot(source, url, room, joinToken, role, cli, duration = 5
     const config =
       'model = "gpt-5.4"\nmodel_provider = "fixture"\n[model_providers.fixture]\nname="Offline QA"\nbase_url="http://127.0.0.1:' +
       mock.address().port +
-      '/v1"\nwire_api="responses"\nrequires_openai_auth=false\n[analytics]\nenabled=false\n';
+      '/v1"\nwire_api="responses"\nrequires_openai_auth=false\n[analytics]\nenabled=false\n[features]\nplugins=false\n';
+    // Keep external plugin discovery out of the disposable offline profile.
+    // Native local skills, actual task input and real queue assertions remain required.
     fs.writeFileSync(join(control, 'config.toml'), config, { mode: 0o600 });
     process.chdir(work);
     const version = execFileSync(cli, ['--version'], { env, encoding: 'utf8' }).trim();
@@ -223,7 +225,7 @@ export async function boot(source, url, room, joinToken, role, cli, duration = 5
     );
     assert(hits.some((x) => x.kind === 'init'));
     const joined = await call(['join', 'codex', room, '--identity', 'later'], null, {
-      CONCORD_JOIN_KEY: joinToken,
+      CONCORD_JOIN_KEY: joinToken, CONCORD_NETWORK_AUTO:'1',
     });
     assert(joined.connected, 'join failed');
     mid = joined.session;
@@ -301,6 +303,7 @@ export async function boot(source, url, room, joinToken, role, cli, duration = 5
       env,
       id: mid,
       handle: joined.handle,
+      card: joined.card,
       dir,
       thread,
       rpc,

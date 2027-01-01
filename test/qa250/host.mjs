@@ -34,12 +34,14 @@ export async function host(id, makePeer, ttl = 65000) {
     );
     const worker = store.listPublicMembers(room.id).find((m) => m.handle === handle);
     assert(worker && worker.id !== p.id && worker.acceptsTasks, 'missing verified peer');
-    log('peer_ready', { model, topology: peer.kind });
+    assert(worker.persona?.agentId && worker.persona.agentId!==p.card.agentId);
+    const shortName='@'+worker.persona.nickname;
+    log('peer_ready', { model, topology: peer.kind, namedTarget:true });
     const { planId: plan } = await api(['plan'], {
       ownerRequest: 'Concord it test fixture ' + id + ' with automatic follow-up and bounded repair only',
       autoFollow: true,
       steps: [
-        { id: 'fix', goal: q.goal, accept: q.accept, to: handle, rework: true },
+        { id: 'fix', goal: q.goal, accept: q.accept, to: shortName, rework: true },
         { id: 'test', goal: q.second, accept: q.criterion, requirements:{profile:'qa.boundary'}, queueMinutes:5, needs: ['fix'] },
       ],
     });
@@ -188,6 +190,10 @@ export async function host(id, makePeer, ttl = 65000) {
     assert.equal(ack.trace, proofHash);
     assert.deepEqual(ack.seqs, seqs);
     assert.equal(ack.ok, true);
+    assert.equal(ack.identity,true);
+    assert.equal(peer.identityVerified,true);
+    for(const row of history)assert.equal(row.message.addresses.recipients[0].agentId,worker.persona.agentId);
+    log('identity_verified',{sameSession:true,scopeIsolated:true,numbered:true,recycled:true,oldMessagePinned:true,namedTasks:3});
     peer.verifyEffects(seqs);
     assert.equal(p.hits.filter((x) => x.kind === 'progress').length, 3);
     log('candidate_verified', {

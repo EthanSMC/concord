@@ -1,8 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 
-// The short names and artwork are display data only. Never look up a
-// recipient, prove ownership or join two memberships by either value.
-export type AgentPersona = { nickname: string; portrait: number; label?: string };
+// Public name resolution is performed in the room, separately from authorization.
+export type AgentPersona = { nickname: string; agentId?: string; device?: string; portrait: number; label?: string };
 
 // These names and syllable positions are fixed for existing installations.
 // The generated series uses at least six letters and never repeats the list.
@@ -46,8 +45,8 @@ export function personaFor(slot:number,label?:unknown):AgentPersona {
 
 // Allocate once at enrollment, including members created by older releases.
 // Human accounts, tokens, handles and the original device keys are untouched.
-// The first verified link pins the owner's own cross-room appearance. Every
-// peer still sees only that membership's independent room appearance.
+// The first verified link pins the owner's own cross-room appearance. The public directory
+// reuses this evidence without exposing the owner's private network id.
 export function installAgentPersonas(db:DatabaseSync, initial:readonly {member:string; portrait:number; label?:string}[] = []) {
   if (initial.length && db.prepare("SELECT 1 FROM sqlite_schema WHERE name='agent_personas'").get())
     throw Error('Appearances have already been assigned.');
@@ -92,17 +91,17 @@ export function installAgentPersonas(db:DatabaseSync, initial:readonly {member:s
   `);
 }
 
-// The caller supplies a verified viewer from the dashboard session only.
-// No anchor, underlying network ID, or other-room membership is projected.
-export function roomPersonas(db:DatabaseSync,room:string,viewer?:string) {
-  const rows=db.prepare(`
-    SELECT m.id,COALESCE(own.slot,p.slot) AS slot,l.label FROM members m
-    JOIN agent_personas p ON p.member=m.id
+// Only public identity fields are projected. The existing label stays room-scoped.
+export function publicPersona(row:Record<string,unknown>):AgentPersona {
+  return { nickname:String(row.nickname), portrait:Number(row.portrait), agentId:String(row.public_id),
+    ...(typeof row.device==='string' && row.device && {device:row.device}),
+    ...(typeof row.label==='string' && row.label && {label:row.label}) };
+}
+
+export function roomPersonas(db:DatabaseSync,room:string) {
+  const rows=db.prepare(`SELECT m.id, a.short AS nickname,a.id AS public_id,a.portrait,a.device,l.label
+    FROM members m JOIN public_members p ON p.member=m.id JOIN public_agents a ON a.id=p.agent
     LEFT JOIN agent_display_labels l ON l.member=m.id
-    LEFT JOIN network_members n ON n.member_id=m.id
-    LEFT JOIN network_identities i ON i.id=n.agent_id AND i.human_id=?
-    LEFT JOIN agent_personas own ON own.anchor=i.id
-    WHERE m.room_id=? AND m.revoked_at IS NULL AND m.agent_tool <> 'human'
-  `).all(viewer??null,room);
-  return new Map(rows.map(row=>[String(row.id),personaFor(Number(row.slot)-1,row.label)] as const));
+    WHERE m.room_id=? AND m.revoked_at IS NULL AND a.short IS NOT NULL AND m.agent_tool!='human'`).all(room);
+  return new Map(rows.map(row=>[String(row.id),publicPersona(row)]));
 }

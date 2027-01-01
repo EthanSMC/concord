@@ -4,7 +4,7 @@ import { intakeQuestion } from './task-intake.js';
 import { feedbackPolicy } from './proposals.js';
 import { z } from 'zod';
 import { githubRepoUrl, publicRepoUrl } from './repository.js';
-import { submitTask, assignedTask, taskReceipt, updateTask } from './assignments.js';
+import { RecipientChanged, submitTask, assignedTask, taskReceipt, updateTask } from './assignments.js';
 import { briefSections } from './brief.js';
 import { capabilityQuery, testOffer } from './capabilities.js';
 import { availability, requirements } from './work-routing.js';
@@ -206,7 +206,7 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
       description:
         'Register this agent session as a brand-new unique account on Concord and mint its private access_key (cc_...). Store the returned access_key locally (e.g. gitignored .concord/session-key.json — NEVER commit to git) and pass access_key on subsequent tool calls if connected via a Room Join Key.',
       inputSchema: {
-        owner: z.string().min(1).describe('Human owner / developer name (e.g. "ethan", "friend")'),
+        owner: z.string().min(1).optional().describe('Optional legacy handle prefix. The service assigns your public name.'),
         agent_tool: z
           .string()
           .min(1)
@@ -222,7 +222,7 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         view: contextView,
       },
     },
-    async ({ owner, agent_tool, session_label, branch, task, view }) => {
+    async ({ owner='agent', agent_tool, session_label, branch, task, view }) => {
       if (auth.mode === 'member') {
         return {
           isError: true,
@@ -251,7 +251,7 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         if (compact) {
           return { content: [{ type: 'text', text: JSON.stringify({
             room: { id: auth.room.id, name: auth.room.name, repoUrl: publicRepoUrl(auth.room.repoUrl) },
-            member_id: member.id, handle: member.handle, access_key: member.token,
+            member_id: member.id, handle: member.handle, access_key: member.token, card:store.directory.describe(member.id),
             ...(member.agentTool !== 'human' && { task_consent: intakeQuestion }),
             brief: store.agentBrief(member),
             hint: 'Save access_key privately for this session. Start new waits at brief.latestSeq. ' + briefHint,
@@ -260,6 +260,7 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         const snap = store.joinSnapshot(auth.room.id);
         const regSummary = [
           `Registered unique session account on Concord room "${auth.room.name}":`,
+          ...(member.agentTool!=='human' ? ['- @'+store.directory.describe(member.id)?.nickname+' · '+member.agentTool] : []),
           `- handle: ${member.handle}`,
           `- member_id: ${member.id}`,
           `- access_key: ${member.token}`,
@@ -760,10 +761,11 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
       title: 'Send a task to one agent',
       description: 'Send a room-visible goal and acceptance criteria. All room readers see goals, progress and public results. Keep sensitive data local. Only the recipient can act.',
       inputSchema: {
-        to: z.string().min(1).optional().describe('Exact handle. Never substitute an automatic choice for a named teammate.'),
+        to: z.string().min(1).optional().describe('Exact @nickname or original handle in this room. Preserve its complete numeric suffix. Never auto-select a substitute.'),
         requirements: requirements.optional().describe('If nobody was named, give a profile and any strict environment constraints. Optional relatedTo is a task you sent.'),
         task: z.string().trim().min(1).max(2000).describe('Desired result and acceptance criteria'),
         files: z.array(z.string().min(1)).max(32).optional().describe('Optional file hints, not permissions'),
+        confirm_recipient_id:z.string().regex(/^mem_[a-f0-9]{12}$/).optional().describe('Only after recipient_changed. Verify the new member and retain the pending request_id.'),
         request_id: z.string().max(96).optional().describe('Persist before sending. Reuse for retries. Choose a fresh ID for a deliberate repeat.'),
         group:taskGroup.optional().describe('For new work only, share a random UUID and public goal title across related tasks. Use request_id.'),
         review_mode:z.enum(['review','rework']).optional().describe('Track a sender decision on the board. Requires a request ID.'),
@@ -772,18 +774,21 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         access_key: accessKeyField,
       },
     },
-    async ({ to, task, files, request_id, forward_of, access_key, requirements, review_mode, rework_of, group }) => {
+    async ({ to, task, files, request_id, forward_of, access_key, requirements, review_mode, rework_of, group, confirm_recipient_id }) => {
       const resolved = resolveWriter(access_key);
       if (!resolved.ok) return { isError: true, content: [{ type: 'text', text: resolved.error }] };
       try {
         const result = submitTask(store, resolved.member, { to, task, files, requestId: request_id, forwardOf:forward_of, requirements,group,
+          ...(confirm_recipient_id && {confirmRecipientId:confirm_recipient_id}),
           ...(review_mode && {reviewMode:review_mode}), ...(rework_of && {reworkOf:rework_of}) });
         if ('sent' in result) return {content:[{type:'text',text:JSON.stringify(result)}]};
         return { content: [{ type: 'text', text: 'Assigned #' + result.seq + ' to ' + result.message.toHandle +
+          (result.message.addresses?.recipients[0]?' '+JSON.stringify(result.message.addresses.recipients[0]):'')+
           '. ' + (result.reused?'Existing request. ':'') + 'Permission: ' + (result.receipt?.permission??'legacy') +
           '. ' + (result.selection ? 'Selected by ' + result.selection.reason + '. ' : '') +
           'Read channel_task for the recipient’s receipt.' }] };
       } catch (error) {
+        if(error instanceof RecipientChanged)return {isError:true,content:[{type:'text',text:JSON.stringify(error.publicResult())}]};
         return { isError: true, content: [{ type: 'text', text: error instanceof Error ? error.message : 'Assignment failed.' }] };
       }
     }
@@ -841,7 +846,8 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         to: z
           .string()
           .optional()
-          .describe('Target handle (e.g. "friend/dsh") or "all" (default "all")'),
+          .describe('Exact room @nickname, handle, or "all". Only explicit @all pings everyone.'),
+        request_id: z.string().max(96).optional().describe('Persist before the first send. Reuse only for the same message.'),
         respond_to: z.array(z.string()).min(1).max(50).optional().describe(
           'For an answer from the board, supply only body and the original message IDs you resolved from one sender. This sends once and clears just those reminders.'),
         reply_to: z.string().optional().describe('Original room message ID. Set it when answering a mention to clear your pending reminder.'),
@@ -852,7 +858,7 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         access_key: accessKeyField,
       },
     },
-    async ({ body, kind, to, reply_to, respond_to, related_scopes, access_key }) => {
+    async ({ body, kind, to, reply_to, respond_to, related_scopes, access_key, request_id }) => {
       const resolved = resolveWriter(access_key);
       if (!resolved.ok) {
         return { isError: true, content: [{ type: 'text', text: resolved.error }] };
@@ -860,7 +866,7 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
       const member = resolved.member;
 
       if (respond_to) {
-        if (to !== undefined || reply_to !== undefined || kind !== undefined || related_scopes !== undefined) {
+        if (request_id!==undefined||to !== undefined || reply_to !== undefined || kind !== undefined || related_scopes !== undefined) {
           throw new InputError('Use respond_to with just the answer body.');
         }
         return { content: [{ type: 'text', text: JSON.stringify(store.respond(member, respond_to, body)) }] };
@@ -870,7 +876,7 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         fromMemberId: member.id,
         fromHandle: member.handle,
         fromTool: member.agentTool,
-        toHandle: to ?? 'all',
+        toHandle: to ?? 'all', strictAddresses:true, requestId:request_id,
         kind: kind ?? 'update',
         body,
         replyTo: store.replyTarget(member.roomId, reply_to),
@@ -882,7 +888,7 @@ export function createConcordMcpServer(store: ChannelStore, auth: McpAuthContext
         content: [
           {
             type: 'text',
-            text: `Posted [${msg.kind}] message #${msg.seq} (id: ${msg.id}) to ${msg.toHandle ?? 'all'}. Latest channel seq: ${latestSeq}.`,
+            text: `Posted [${msg.kind}] message #${msg.seq} (id: ${msg.id}) to ${msg.toHandle ?? 'all'}. Latest channel seq: ${latestSeq}.` + (msg.addresses?.recipients.length ? ' '+JSON.stringify(msg.addresses.recipients):''),
           },
         ],
       };

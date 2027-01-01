@@ -93,12 +93,37 @@ export async function worker(source, meta, ttl, stopped) {
     p.log('slot_withdrawn',{slots:0});
     await delay(500);
     assert.equal(p.hits.filter((h) => h.kind === 'task').length, 3);
+    // The same real worker thread enters another synthetic room. Two separate
+    // read-only, model-free threads on the same runtime exercise collisions.
+    const joinOther=thread=>p.call(['join','codex',meta.other,'--identity','later'],null,{
+      CONCORD_JOIN_KEY:meta.shadowInvite,CONCORD_LISTEN:'0',CONCORD_NETWORK_AUTO:'1',CODEX_THREAD_ID:thread,
+    });
+    const fresh=async()=> (await p.rpc('thread/start',{modelProvider:'fixture',model:'gpt-5.4',
+      cwd:p.work,ephemeral:false,approvalPolicy:'never',sandbox:'read-only'})).thread.id;
+    const self=await joinOther(p.thread);
+    assert(self.connected && self.session!==p.id && self.card.agentId===p.card.agentId);
+    assert.equal(self.card.nickname,p.card.nickname);
+    assert.equal(self.card.portrait,p.card.portrait);
+    const second=await joinOther(await fresh());
+    assert(second.connected && second.card.agentId!==self.card.agentId && second.card.portrait!==self.card.portrait);
+    assert(second.card.nickname.startsWith(self.card.nickname.split('-')[0]+'-'));
+    const body='@'+second.card.nickname+' Synthetic identity check';
+    const send=()=>p.call(['post',self.session,'--request-id','one-synthetic-ping',body]);
+    const first=await send();
+    assert.equal(first.message.addresses.recipients[0].memberId,second.session);
+    const third=await joinOther(await fresh());
+    assert.equal(third.card.nickname,second.card.nickname);
+    assert(third.card.agentId!==second.card.agentId && third.card.portrait!==second.card.portrait);
+    const replay=await send();
+    assert.equal(replay.message.id,first.message.id);
+    assert.equal(replay.message.addresses.recipients[0].agentId,second.card.agentId);
+    p.log('confirmed_public_identity',{sameSession:true,numbered:true,recycled:true,oldMessagePinned:true});
     const inputs = p.hits.filter((x) => x.kind === 'task');
     const record = {
       model,
       seqs,
       trace: hash(JSON.stringify(trace)),
-      ok: true,
+      ok: true, identity:true,
       bodies: inputs.map((x) => ({ native: x.native, verifiedNote: x.verifiedNote })),
     };
     p.log('peer_summary', record);

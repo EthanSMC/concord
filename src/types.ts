@@ -81,6 +81,7 @@ export interface Message {
   body: string;
   replyTo: string | null;
   queuedBy?: string[];
+  addresses?: import('./addressing.js').MessageAddresses;
   relatedScopes: string[];
   createdAt: string;
 }

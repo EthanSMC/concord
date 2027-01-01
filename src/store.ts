@@ -1,3 +1,4 @@
+import { messageAddresses } from './addressing.js';
 import { Humans, type Profile } from './humans.js';
 import { SessionProjects } from './session-projects.js';
 import { SessionDevices } from './session-devices.js';
@@ -15,6 +16,7 @@ import { TaskReviews } from './task-reviews.js';
 import { CapabilityDirectory } from './capabilities.js';
 import { WorkRouting } from './work-routing.js';
 import { WorkQueue } from './work-queue.js';
+import { AgentDirectory, type Enrollment } from './agent-directory.js';
 import { installAgentPersonas, roomPersonas } from './agent-personas.js';
 import { dashboardMessage, dashboardTitle, installTaskTitles } from './task-display.js';
 import { TaskGroups } from './task-groups.js';
@@ -110,6 +112,7 @@ export interface ReleaseResult {
 
 export class ChannelStore {
   private db: DatabaseSync;
+  readonly directory: AgentDirectory;
   readonly capabilities = new CapabilityDirectory(this);
   readonly workRouting: WorkRouting;
   readonly workQueue: WorkQueue;
@@ -182,6 +185,7 @@ export class ChannelStore {
     this.taskGroups = new TaskGroups(this.db);
     this.network = new AgentNetwork(this.db, this, this.queued);
     installAgentPersonas(this.db);
+    this.directory = new AgentDirectory(this.db);
     installTaskTitles(this.db);
     this.follow = new RoomFollow(this.db, this);
     this.sessionDevices = new SessionDevices(this.db, this);
@@ -523,9 +527,10 @@ export class ChannelStore {
 
   createMember(
     roomId: string,
-    input: { owner: string; agentTool: string; handle?: string },
+    input: { owner: string; agentTool: string; handle?: string; enrollment?:Enrollment },
     pending?: ChannelEvent[]
   ): Member {
+    if (!pending && !this.db.isTransaction) return this.intake.atomic(events=>this.createMember(roomId,input,events));
     this.admission.expire();
     if (this.hosted && Number(this.db.prepare('SELECT COUNT(*) AS n FROM members WHERE room_id = ? AND revoked_at IS NULL').get(roomId)?.n) >= 200) {
       throw new InputError('Room session limit reached. Revoke unused sessions first.');
@@ -547,7 +552,7 @@ export class ChannelStore {
     while (
       this.db
         .prepare(`SELECT 1 FROM members WHERE room_id = ? AND handle = ?`)
-        .get(roomId, handle)
+        .get(roomId, handle) || this.directory.reserved(handle)
     ) {
       handle = `${baseHandle}-${suffix++}`;
     }
@@ -588,6 +593,7 @@ export class ChannelStore {
         member.revokedAt
       );
 
+    if (agentTool !== 'human') this.directory.enroll(member.id,input.enrollment);
     this.recordEvent(roomId, 'member_created', member.handle, null, `Invited ${member.handle} (${member.agentTool})`, {
       memberId: member.id,
       handle: member.handle,
@@ -640,8 +646,11 @@ export class ChannelStore {
       handle?: string;
       branch?: string;
       task?: string;
-    }
+      enrollment?: Enrollment;
+      taskPublicKey?: string;
+    }, pending?:ChannelEvent[]
   ): { member: Member; created: boolean } {
+    if (!pending && !this.db.isTransaction) return this.intake.atomic(events=>this.registerAgent(roomId,input,events));
     const room = this.getRoom(roomId);
     if (!room) {
       throw new Error('Room not found');
@@ -659,15 +668,16 @@ export class ChannelStore {
     const member = this.createMember(roomId, {
       owner,
       agentTool,
-      handle: desiredHandle,
-    });
+      handle: desiredHandle, enrollment:input.enrollment,
+    },pending);
+    if(input.taskPublicKey)this.intake.bind(member,input.taskPublicKey);
 
     if (input.task?.trim() || input.branch?.trim()) {
       this.checkin(member, {
         task: input.task?.trim() || 'registered & ready',
         branch: input.branch,
         status: 'working',
-      });
+      },pending);
     } else {
       this.touchMember(member.id);
     }
@@ -694,9 +704,11 @@ export class ChannelStore {
 
   listPublicMembers(roomId: string): PublicMember[] {
     const open = this.intake.modesForRoom(roomId);
-    return this.listMembersWithTokens(roomId).map(({ token: _token, ...pub }) => ({
+    const members=this.listMembersWithTokens(roomId);
+    const cards=roomPersonas(this.db,roomId);
+    return members.map(({ token: _token, ...pub }) => ({
       ...pub, listening: this.waiting.has(pub.id), listeningForMentions: this.mentionWaits.has(pub.id),
-      ...(pub.agentTool !== 'human' && { acceptsTasks: open.has(pub.id),taskMode:open.get(pub.id)??'chat_only' as const }),
+      ...(pub.agentTool !== 'human' && { persona:cards.get(pub.id), acceptsTasks: open.has(pub.id),taskMode:open.get(pub.id)??'chat_only' as const }),
     }));
   }
 
@@ -755,7 +767,7 @@ export class ChannelStore {
       status?: PresenceStatus;
       finished?: boolean;
       availability?: unknown;
-    }
+    }, pending?: ChannelEvent[]
   ): PublicMember {
     const ts = nowIso();
     const status: PresenceStatus = input.status ?? 'working';
@@ -787,7 +799,7 @@ export class ChannelStore {
       member.handle,
       null,
       `${member.handle} checked in (${status}${branch ? ` on ${branch}` : ''}): ${task}`,
-      { branch, task, status, ...(status === 'offline' && input.finished && { finished: true }) }
+      { branch, task, status, ...(status === 'offline' && input.finished && { finished: true }) },pending
     );
 
     if (offer && !input.finished) this.workQueue.wake(member.roomId);
@@ -1113,6 +1125,8 @@ export class ChannelStore {
     // @all snapshots the room membership. Late joiners cannot replay old pings.
     const everyone = ev.payload.mentionAllMemberIds;
     if (Array.isArray(everyone)) return everyone.includes(member.id) ? msg : null;
+    const ids=ev.payload.mentionMemberIds;
+    if(Array.isArray(ids))return ids.includes(member.id)?msg:null;
     const mentions = Array.isArray(ev.payload.mentions) ? ev.payload.mentions : [];
     return member.handle !== 'all' && (ev.targetHandle === member.handle || mentions.includes(member.handle)) ? msg : null;
   }
@@ -1327,6 +1341,8 @@ export class ChannelStore {
       body: string;
       replyTo?: string | null;
       exactTargetOnly?: boolean;
+      strictAddresses?: boolean;
+      requestId?: unknown;
       answeredMentionIds?: string[];
       relatedScopes?: string[];
       assignment?: { recipient: string; repoUrl: string | null; byAdmin?: true; protocol?: 'receipt-v1' | 'signing-v1'; deliveryKey?: string };
@@ -1334,6 +1350,32 @@ export class ChannelStore {
     pending?: ChannelEvent[],
     touchSender = true
   ): Message & { notifiedAgents: number } {
+    // Resolve names, save their immutable recipients and journal the send under
+    // one writer. Emit after commit so listeners never observe rolled-back work.
+    if (!pending && !this.db.isTransaction) {
+      let queued:ChannelEvent[]=[];
+      const result=this.intake.atomic(events=>{
+        queued=events;
+        return this.postMessage(roomId,input,events,touchSender);
+      });
+      const live=queued.find(e=>(e.payload.message as Message|undefined)?.id===result.id);
+      return {...result,notifiedAgents:live?this.notified.get(live)?.size??0:0};
+    }
+    let request:string|undefined, intent:string|undefined;
+    if(input.requestId!==undefined) {
+      if (!input.fromMemberId||typeof input.requestId!=='string'||!/^[a-zA-Z0-9_-]{1,96}$/.test(input.requestId))
+        throw new InputError('Invalid message request ID.');
+      request=input.requestId;
+      intent=credentialHash(JSON.stringify([roomId,input.kind??'update',input.body,input.toHandle??'all',
+        input.replyTo??null,input.relatedScopes??[]]));
+      const prior=this.db.prepare('SELECT * FROM message_requests WHERE sender=? AND request=?').get(input.fromMemberId,request);
+      if(prior) {
+        if(prior.intent!==intent)throw new InputError('Request belongs to a different message.');
+        const row=this.db.prepare('SELECT * FROM messages WHERE room_id=? AND id=?').get(roomId,prior.message);
+        if(!row)throw new InputError('Verify the previous message.');
+        return {...this.mapMessage(row),notifiedAgents:0};
+      }
+    }
     if (input.fromMemberId && touchSender) {
       this.touchMember(input.fromMemberId);
     }
@@ -1343,24 +1385,11 @@ export class ChannelStore {
     if (/(?:chuman|clogin|cbrowser|cnet)_[\w-]{12,}|-----BEGIN .*PRIVATE KEY-----|\b(?:sk-|gh[pousr]_|github_pat_)[\w-]{16,}/i.test(input.body)) {
       throw new InputError('Remove private login credentials before posting.');
     }
-    // Keep the first addressee in the legacy field, route all exact mentions in
-    // the event payload. Do not match email addresses or partial handles.
-    const mentions = new Set<string>();
-    let mentionAllMemberIds: string[] | undefined;
-    if (!input.exactTargetOnly && !input.assignment && kind !== 'system' && /[@＠]/.test(body)) {
-      const members = this.listPublicMembers(roomId);
-      const known = new Set(members.map(m => m.handle));
-      for (const match of body.matchAll(/(?:^|[^a-zA-Z0-9._%+/@＠-])[@＠]([\p{L}\p{M}\p{N}._/-]+)/gu)) {
-        const name = match[1].normalize('NFC').toLowerCase().replace(/\.+$/, '');
-        if (name === 'all' || known.has(name)) mentions.add(name);
-      }
-      if (mentions.has('all') && !input.replyTo) {
-        mentionAllMemberIds = members.filter(m => m.id !== input.fromMemberId).map(m => m.id);
-      }
-    }
-    const explicit = input.toHandle?.trim();
-    const toHandle = mentions.has('all') ? 'all'
-      : explicit && explicit !== 'all' ? explicit : (mentions.values().next().value ?? explicit) || null;
+    if(input.toHandle!=null&&typeof input.toHandle!=='string')throw new InputError('Invalid address.');
+    const peers=input.fromMemberId||input.toHandle||/[@＠]/.test(body)?this.listPublicMembers(roomId):[];
+    const {mentions,ids,everyone:mentionAllMemberIds,addresses,toHandle}=messageAddresses(
+      peers,input.fromMemberId,body,input.toHandle?.trim(),!!input.strictAddresses,
+      !input.exactTargetOnly && !input.assignment && kind!=='system',!!input.replyTo);
     const replyTo = input.replyTo?.trim() || null;
     const relatedScopes = (input.relatedScopes ?? []).map((s) => normalizeScope(s));
     const createdAt = nowIso();
@@ -1387,6 +1416,7 @@ export class ChannelStore {
 
     const msg: Message = {
       seq: Number(result.lastInsertRowid),
+      ...(addresses && {addresses}),
       id,
       roomId,
       fromMemberId: input.fromMemberId ?? null,
@@ -1400,6 +1430,8 @@ export class ChannelStore {
       createdAt,
     };
 
+    if(addresses)this.db.prepare('INSERT INTO public_message_addresses VALUES(?,?)').run(id,JSON.stringify(addresses));
+    if(request&&intent)this.db.prepare('INSERT INTO message_requests VALUES(?,?,?,?)').run(input.fromMemberId!,request,intent,id);
     const targetLabel = toHandle && toHandle !== 'all' ? ` -> @${toHandle}` : '';
     const snippet = body.length > 110 ? `${body.slice(0, 107)}...` : body;
     const event = this.recordEvent(
@@ -1408,7 +1440,7 @@ export class ChannelStore {
       input.fromHandle,
       toHandle,
       `[${kind}] ${input.fromHandle}${targetLabel}: ${snippet}`,
-      { message: msg, mentions: [...mentions], ...(mentionAllMemberIds && { mentionAllMemberIds }),
+      { message: msg, mentions, mentionMemberIds:ids, ...(mentionAllMemberIds && { mentionAllMemberIds }),
         ...(input.answeredMentionIds && { answeredMentionIds: input.answeredMentionIds }),
         ...(input.assignment && { assignment: input.assignment }) }, pending
     );
@@ -1443,6 +1475,7 @@ export class ChannelStore {
       const { message, assignment } = JSON.parse(String(row.payload_json)) as {
         message: Message; assignment: { recipient: string };
       };
+      if(!message.addresses)message.addresses=this.savedAddresses(message.id);
       const updates = progress.all(roomId, message.id, assignment.recipient).map(r => this.mapMessage(r));
       const rule=this.permissions.row(Number(row.seq));
       const review=this.reviews.get(Number(row.seq));
@@ -1860,13 +1893,7 @@ export class ChannelStore {
   }
 
   private displayMembers(roomId: string, viewer?: string) {
-    const members = this.listPublicMembers(roomId);
-    const cards = roomPersonas(this.db, roomId, viewer);
-    for (const member of members) {
-      const card = cards.get(member.id);
-      if (card) member.persona = card;
-    }
-    return members;
+    return this.listPublicMembers(roomId);
   }
 
   agentOverview(roomId: string, agent?: string, snapshot?: BoardSnapshot, viewer?:string) {
@@ -1992,8 +2019,15 @@ export class ChannelStore {
     };
   }
 
+  private savedAddresses(id:string):Message['addresses'] {
+    const row=this.db.prepare('SELECT snapshot FROM public_message_addresses WHERE message=?').get(id);
+    return row?JSON.parse(String(row.snapshot)):undefined;
+  }
+
   private mapMessage(row: Record<string, unknown>): Message {
+    const addresses=this.savedAddresses(String(row.id));
     return {
+      ...(addresses && {addresses}),
       seq: Number(row.seq),
       id: String(row.id),
       roomId: String(row.room_id),

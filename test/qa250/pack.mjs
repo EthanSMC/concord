@@ -20,7 +20,7 @@ export function packCandidate(commit, read) {
     files.map((name) => [name, read(name === 'connect.mjs' ? 'scripts/connect.mjs' : 'test/qa250/' + name)]),
   );
   const source = contents['connect.mjs'];
-  if (version !== '2.5.0' || !source.includes("export const clientVersion = '2.5.0';"))
+  if (version !== '2.5.1' || !source.includes("export const clientVersion = '2.5.1';"))
     throw Error('Wrong client version');
   const payload = gzipSync(JSON.stringify({ commit, version, files: contents }), { level: 9 });
   const pins = {

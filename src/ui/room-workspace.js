@@ -74,7 +74,7 @@ function roomProgress(board, marks = new Map(), now = Date.now()) {
   for (const a of agents) {
     const control = allowed.get(a.id);
     const identity = marks.get(a.id);
-    const tool = { codex: 'Codex', claude: 'Claude', dsh: 'DSH', agy: 'Agy', opencode: 'OpenCode' }[a.tool] || a.tool;
+    const tool = { codex: 'Codex', claude: 'Claude', dsh: 'DeepSeek Harness', agy: 'Antigravity', opencode: 'OpenCode' }[a.tool] || a.tool;
     const member=cards.get(a.id);
     const persona=member?.handle===a.handle ? member?.persona : undefined;
     const name = persona?.nickname || identity?.name || a.handle;
@@ -322,8 +322,7 @@ function createRoomWorkspace(network) {
           '<span class="rw-person-id"><b>' +
           esc(a.caption) +
           '</b><small>' +
-          esc(a.label) +
-          ' · ' +
+          (a.persona?'':esc(a.label)+' · ') +
           contact(a) +
           '</small></span>' +
           tag(w) +
@@ -453,9 +452,9 @@ function createRoomWorkspace(network) {
       '<details><summary>' +
       t('Session & files', '会话与文件') +
       '</summary><p>' +
-      esc(a.handle) +
-      ' · ' +
-      esc(a.label) +
+      (a.persona?.device||a.persona?.label?esc(a.persona.device||a.persona.label)+' · ':'') +
+      '@'+esc(a.handle) +
+      (a.persona?.agentId?'<br><code>'+esc(a.persona.agentId)+'</code>':'') +
       '</p>' +
       (a.branch ? '<code>' + esc(a.branch) + '</code>' : '') +
       '<small>' +
@@ -871,7 +870,7 @@ function createRoomWorkspace(network) {
   $('recordSearch').oninput = renderLog;
   $('recordBack').onclick = () => switchView('agentsView');
   function inspectMember(id) {
-    // Chat opens before the progress panel has built its first roster.
+    // Tasks can open before the progress panel has built its first roster.
     if (!state.board) return;
     render(state.board);
     if (!active?.people.has(id)) return;

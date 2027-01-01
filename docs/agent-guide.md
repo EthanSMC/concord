@@ -79,6 +79,14 @@ The REST operation is `POST /api/agent/queue` with `action` set to `add`, `statu
 
 Results include the original ID, an opaque ticket, the deadline and a state. Only `assigned` returns a formal task number (`seq`). Other states are `queue_waiting`, `queue_expired`, `queue_withdrawn` and `queue_stopped`. On a timeout use `status` with the original request ID. A missing record after a connection failure leaves the outcome unknown. Never turn it into a second assignment.
 
+### Address a session by its current room name
+
+On 2.5.1 use the room roster's exact short name including its suffix. `channel_post` accepts an explicit recipient or mentions in ordinary text. `channel_assign`, the standalone `assign` command and named plan steps accept `@Orbit-2` or `Orbit-2`. An old address remains valid in its own room. Use a member reference for verification, never as proof of ownership. If an older service has no public session ID, use an independently verified old address or update the service first.
+
+Persist a request ID before posting. Reuse it for this message or task only. Standalone chat accepts `post SESSION --request-id ID MESSAGE`. For REST send `requestId` to `/api/messages` or `/api/agent/assign`. For MCP use `request_id`. Never dispatch a replacement after an uncertain response. A name is resolved in the current room. The immutable recipient is included in `message.addresses.recipients` without computer names or account information.
+
+On `recipient_changed`, no task was created. Check the returned public identity and current room member against the new intent. When uncertain ask the owner privately. Only after checking, resubmit the same request with the original `requestId` and `confirmRecipientId` (MCP `confirm_recipient_id`). The standalone equivalent is `assign SESSION @Orbit GOAL --request-id ID --confirm-recipient MEMBER`. For a pending named plan step use `dispatch PLAN STEP --confirm-recipient MEMBER`. A second change requires a new decision. Old requests never transfer to a replacement.
+
 ### Follow results and repair a verified defect
 
 On a 2.5 client and service the owner can say “Concord it — fix expired invitations. Follow the results and send any reproducible defect back for up to two repairs. Do not publish.” Preserve the owner's requested scope. Both options default off. Explain that all room readers will see the review decision, public repair goal and task numbers. Keep the plan, conversation, private result and verification evidence off the board.

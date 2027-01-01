@@ -157,7 +157,8 @@ export class TaskIntake {
     if (policy.mode !== 'full_access') return policy.mode === 'request_permission';
     const m = this.store.getMemberById(receiver);
     if (!m || m.roomId !== room || m.revokedAt || !this.eligible(m, sender)) return false;
-    return policy.excluded === undefined ? policy.trusted.includes(sender) : !policy.excluded.includes(sender);
+    return policy.excluded === undefined ? policy.trusted.includes(sender) :
+      !policy.excluded.includes(sender) && !this.store.directory.excluded(room,sender,policy.excluded);
   }
 
   requireOpen(room: string, member: string, sender?: string) {

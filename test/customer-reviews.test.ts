@@ -63,7 +63,10 @@ test('customer review register agrees with the ballots and only approved revisio
     'F67.owner', 'F68.room.2', 'F68.room.3', 'F83.receipt', 'F69.chat', 'F70.receipt', 'F69.chat.2', 'F70.receipt.2', 'F91.availability', 'F92.dispatch', 'F84.identity', 'F85.recovery', 'F86.discover', 'F88.live', 'F93.proposal', 'qa32.2', 'F90.observe.2', 'F87.admit', 'F94.delivery', 'external.chat.1', 'external.peer.1', 'F95.join', 'F96.dsh', 'F97.help',
     'F98.wake.A1', 'F99.rework.B1', 'F100.panel.C1', 'F98.refresh.1', 'F98.refresh.2', 'F101.relay.1',
     'F101.lookup.1', 'F101.resume.1', 'F101.delivery.2', 'F102.queue.1', 'F103.plan.1', 'F104.flow.1', 'F105.owner.1', 'F106.activity.1', 'F107.persona.1', 'F108.room.1', 'F109.history.1', 'F110.find.1', 'F111.title.1',
-    'F112.capacity.1', 'F109.history.2', 'F110.find.2', 'F111.title.2', 'F108.room.2']) {
+    'F112.capacity.1', 'F109.history.2', 'F110.find.2', 'F111.title.2', 'F108.room.2',
+    'F113.entry.1',
+    'F114.unread.1',
+    'F116.auto.1', 'F117.mention.1', 'F118.assign.1', 'F119.identity.4', 'F120.device.1', 'F121.reassignment.1', 'F122.target.1', 'F115.tool.2','F123.reentry.1']) {
     assert.ok(implemented.has(id), 'Missing release record for ' + id);
   }
 });

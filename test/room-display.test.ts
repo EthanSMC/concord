@@ -87,7 +87,8 @@ test('one-time room display import is scoped, atomic and leaves tasks, grants an
   const board=await get(lead.token,'/api/board?view=dashboard');
   const worker=board.members.find((m:any)=>m.id===exec.id);
   assert.equal(worker.handle,exec.handle);
-  assert.deepEqual(worker.persona,{label:'Desktop',nickname:'Pico',portrait:1});
+  assert.match(worker.persona.agentId,/^pub_[a-f0-9]{32}$/);
+  assert.deepEqual(worker.persona,{agentId:worker.persona.agentId,label:'Desktop',nickname:'Pico',portrait:1});
   assert.notDeepEqual(store.joinSnapshot(other.id).members[0].persona,worker.persona);
   assert.equal(store.joinSnapshot(other.id).members[0].persona?.label,undefined);
   assert.match(JSON.stringify(store.network.snapshot(observer.id,true)),/"label":"Desktop"/);

@@ -108,7 +108,9 @@ test('migration fills old Agent records without affecting humans, grants, messag
   assert.equal(store.getMemberByToken(m.token)?.handle,m.handle);
   assert.deepEqual(store.intake.status(m),permission);
   assert.deepEqual(store.listEventsSince(room.id,0,100),events);
-  assert.throws(()=>submitTask(store,a,{to:alias.nickname,task:'Do not resolve display names'}));
+  const named=submitTask(store,a,{to:'@'+alias.nickname,task:'Resolve this verified short name'});
+  assert.ok('seq' in named && store.permissions.row(named.seq)?.receiver===m.id);
+  assert.match(alias.agentId!,/^pub_[a-f0-9]{32}$/);
   const sent=submitTask(store,a,{to:m.handle,task:'Directed to the original address'});
   assert.ok('seq'in sent && store.permissions.row(sent.seq)?.receiver===m.id);
 });
@@ -139,11 +141,11 @@ test('network, room progress, messages, live tasks and REST share the same publi
     assert.ok(avatar(m.handle,m.agentTool,null,null,m).includes(crewMark(task)));
     assert.equal(crewMark(people.get(m.id)),crewMark(task));
     assert.deepEqual(report.agents.find((a:any)=>a.id===m.id).persona,m.persona);
-    assert.equal(Object.keys(m.persona).sort().join(','),'nickname,portrait');
+    assert.equal(Object.keys(m.persona).sort().join(','),'agentId,nickname,portrait');
     assert(!seen.has(task.name)); seen.add(task.name);
   }
   assert.equal(seen.size,12);
-  assert.equal(roster.get(crew[1].id).caption,'Pico · mini');
+  assert.equal(roster.get(crew[1].id).caption,'Pico · Codex');
   assert.ok(!JSON.stringify(view.order.map((a:any)=>a.persona)).includes(crew[0].token));
 });
 
@@ -161,7 +163,7 @@ test('actual hosted member-row renderer keeps the chat-only host controls after 
     const row=render(m,true,{board:{}});
     assert.match(row,/Pico/);
     assert.match(row,/fc-face/);
-    assert.ok(row.includes('@'+m.handle));
+    assert.ok(!row.includes('@'+m.handle));
     assert.equal(row.includes('native-member-manage'),agentTool!=='codex');
     assert.doesNotMatch(render(m,false,{board:{}}),/native-member-manage/);
   }
