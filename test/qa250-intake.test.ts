@@ -16,9 +16,9 @@ const run = '123456789abc',
   commit = 'a'.repeat(40);
 const read = (path: string) =>
   path === 'package.json'
-    ? '{"version":"2.5.0"}'
+    ? '{"version":"2.5.1"}'
     : path === 'scripts/connect.mjs'
-      ? "export const clientVersion = '2.5.0';"
+      ? "export const clientVersion = '2.5.1';"
       : 'synthetic source ' + path;
 const { pins, payload } = packCandidate(commit, read);
 function setup(t: TestContext) {

@@ -91,7 +91,7 @@ export async function receiveCandidate({
           /^[a-f0-9]{12}$/.test(run) &&
           typeof id.commit === 'string' &&
           /^[a-f0-9]{40}$/.test(id.commit) &&
-          expected.version === '2.5.0' &&
+          expected.version === '2.5.1' &&
           [id.manifestSha256, expected.clientSha256, expected.panelSha256, expected.payloadSha256].every(
             (s) => typeof s === 'string' && digest.test(s),
           ),
