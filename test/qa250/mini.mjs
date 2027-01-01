@@ -13,6 +13,10 @@ try {
   assert(/^room_[a-f0-9]{12}$/.test(meta.room) && /^mem_[a-f0-9]{12}$/.test(meta.lead));
   const invite = 'cjoin_' + randomBytes(24).toString('hex'),
     session = 'cc_' + randomBytes(24).toString('hex');
+  assert(/^room_[a-f0-9]{12}$/.test(meta.other)&&meta.other!==meta.room);
+  // Extra room credentials are local aliases only. No real bearer crosses the wire.
+  const shadowInvite='cjoin_'+randomBytes(24).toString('hex');
+  const shadowTokens=[];
   let counter = 0,
     stopping = false;
   const forward = coalesceDelivery(
@@ -39,18 +43,24 @@ try {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify({ room: meta.preview }));
       }
+      if(req.method==='GET'&&u.pathname==='/api/invite/'+shadowInvite) {
+        res.writeHead(200,{'Content-Type':'application/json'});
+        return res.end(JSON.stringify({room:{id:meta.other,name:'Card QA',allowSelfRegister:true}}));
+      }
       const match = u.pathname.match(/^\/api\/agent\/tasks\/([1-9][0-9]*)$/);
-      const route = match
+      let route = match
         ? 'task'
         : {
             '/api/board': 'board',
             '/api/register': 'register',
+            '/api/messages': 'sample',
             '/api/agent/task-intake': 'intake',
             '/api/agent/checkin': 'offer',
             '/api/agent/wait': 'wait',
           }[u.pathname];
-      if (req.headers.authorization !== 'Bearer ' + (route === 'register' ? invite : session))
-        return reject();
+      if(route==='register'&&req.headers.authorization==='Bearer '+shadowInvite)route='mirror';
+      const expected=route==='register'?invite:route==='mirror'?shadowInvite:route==='sample'?shadowTokens[0]:session;
+      if(!expected||req.headers.authorization!=='Bearer '+expected)return reject();
       if (!route) {
         console.log('Unsupported route');
         return reject();
@@ -63,7 +73,12 @@ try {
       const body = text ? JSON.parse(text) : undefined;
       delivery = route === 'task' && body?.action === 'delivery';
       if (delivery) assert.equal(req.method, 'POST');
-      if (route === 'register') assert(body.owner === 'worker' && body.agentTool === 'codex');
+      if (route === 'register'||route==='mirror') {
+        assert(body.owner==='worker'&&body.agentTool==='codex');
+        assert.equal(body.sessionProof?.service,'http://127.0.0.1:'+proxy.address().port);
+        assert.equal(body.sessionProof?.roomId,route==='register'?meta.room:meta.other);
+      }
+      if(route==='sample')assert(req.method==='POST'&&body.requestId==='one-synthetic-ping');
       if (route === 'offer') assert.deepEqual(body, body?.availability===null
         ? {task:'Regression finished',availability:null} : {
         task:'Boundary regression', availability:{profiles:['qa.boundary'], availableSlots:1},
@@ -78,6 +93,11 @@ try {
       if (route === 'register') {
         assert(data.room.id === meta.room && data.member.handle === 'worker/codex');
         data.accessKey = session;
+      }
+      if(route==='mirror'){
+        assert(data.room.id===meta.other&&shadowTokens.length<3);
+        data.accessKey='cc_'+randomBytes(24).toString('hex');
+        shadowTokens.push(data.accessKey);
       }
       // A timed-out local HTTP caller may have disconnected while another
       // caller still awaits the same verified delivery acknowledgement.
@@ -98,7 +118,7 @@ try {
   try {
     const summary = await worker(
       new URL('./connect.mjs', import.meta.url),
-      { id, invite, room: meta.room, lead: meta.lead, url: 'http://127.0.0.1:' + proxy.address().port },
+      { id, invite, other:meta.other, shadowInvite, room: meta.room, lead: meta.lead, url: 'http://127.0.0.1:' + proxy.address().port },
       ttl,
       pipe.stopped,
     );

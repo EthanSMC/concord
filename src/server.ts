@@ -7,10 +7,11 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { hostedLimiter, InputError, proposalSource } from './hosted.js';
 import { inviteGuide, inviteHtml, inviteText } from './invite.js';
 import { publicRepoUrl } from './repository.js';
-import { dispatchStatus, submitTask, assignedTask, taskReceipt, updateTask } from './assignments.js';
+import { RecipientChanged, dispatchStatus, submitTask, assignedTask, taskReceipt, updateTask } from './assignments.js';
 import { currentRelease } from './release.js';
 import { feedbackPolicy, type IssuePublisher } from './proposals.js';
 import { createConcordMcpServer, type McpAuthContext } from './mcp.js';
+import { readEnrollment } from './agent-directory.js';
 import { AdmissionError } from './admission-proof.js';
 import { DelegationError, exact } from './signing/protocol.js';
 import { withNativeHosts } from './ui/native-hosts.js';
@@ -501,6 +502,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
               agentTool?: string;
               handle?: string;
               sessionLabel?: string;
+              sessionProof?: unknown;
               taskPublicKey?: string;
               branch?: string;
               task?: string;
@@ -519,7 +521,8 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           return;
         }
 
-        if (!body?.owner?.trim() || !body?.agentTool?.trim()) {
+        if (body && body.owner===undefined && typeof body.agentTool==='string' && body.agentTool.trim().toLowerCase()!=='human') body.owner='agent';
+        if (typeof body?.owner!=='string' || !body.owner.trim() || typeof body?.agentTool!=='string' || !body.agentTool.trim()) {
           sendJson(res, 400, { error: 'owner and agentTool are required' });
           return;
         }
@@ -536,14 +539,15 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             : `${body.owner.trim()}/${body.agentTool.trim()}`;
 
         try {
+          const enrollment=body.sessionProof===undefined?undefined:
+            readEnrollment(body.sessionProof,expectedOrigin,room.id,body.agentTool,body.taskPublicKey);
           const { member } = store.registerAgent(room.id, {
-            owner: body.owner,
+            owner: body.owner, enrollment, taskPublicKey:body.taskPublicKey,
             agentTool: body.agentTool,
             handle: handleBase,
             branch: body.branch,
             task: body.task,
           });
-          if (body.taskPublicKey) store.intake.bind(member, body.taskPublicKey);
           const baseUrl = deriveBaseUrl(req, defaultPublicUrl);
           const { token, ...identity } = member;
           sendJson(res, 201, {
@@ -553,6 +557,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
               repoUrl: publicRepoUrl(room.repoUrl),
             },
             member: brief ? identity : member,
+            ...(member.agentTool!=='human' && {card:store.directory.describe(member.id)}),
             accessKey: token,
             ...(member.agentTool !== 'human' && {
               taskConsent: intakeQuestion,
@@ -565,6 +570,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             }),
           });
         } catch (err) {
+          if(err instanceof AdmissionError)return sendJson(res,err.status,{error:err.code});
           sendJson(res, 403, { error: err instanceof Error ? err.message : 'Registration failed' });
         }
         return;
@@ -742,6 +748,13 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         // Management rights do not include speaking or assigning as an agent.
         const writer = auth.role === 'member' && !auth.human && auth.member.agentTool !== 'human'
           ? auth.member : null;
+        if(pathname==='/api/agent/card' && (req.method==='GET'||req.method==='POST')) {
+          if(!writer||!extractBearer(req))return sendJson(res,403,{error:'full_agent_required'});
+          if(req.method==='GET')return sendJson(res,200,store.directory.describe(writer.id));
+          const data=await readJsonBody(req,2048);
+          const result=store.intake.atomic(()=>store.directory.bind(writer,expectedOrigin,data));
+          return sendJson(res,200,result);
+        }
         if (store.hosted && ['/api/agent/network-link', '/api/agent/network-resume', '/api/agent/network-recovery', '/api/agent/network-review'].includes(pathname)
             && req.method === 'POST') {
           if (!writer || !extractBearer(req)) return sendJson(res, 403, { error: 'full_agent_required' });
@@ -1360,6 +1373,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
                 body?: string;
                 kind?: MessageKind;
                 toHandle?: string;
+                requestId?: unknown;
                 replyTo?: string;
                 relatedScopes?: string[];
               }
@@ -1376,7 +1390,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             fromMemberId: writer.id,
             fromHandle: writer.handle,
             fromTool: writer.agentTool,
-            toHandle: body.toHandle ?? 'all',
+            toHandle: body.toHandle ?? 'all', strictAddresses:true, requestId:body.requestId,
             replyTo: store.replyTarget(auth.room.id, body.replyTo),
             kind,
             body: body.body,
@@ -1423,6 +1437,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
       res.end('Not Found');
     } catch (err) {
       if (!res.headersSent) {
+        if(err instanceof RecipientChanged)return sendJson(res,409,{error:'recipient_changed',...err.publicResult()});
         if (err instanceof AdmissionError || err instanceof DelegationError) {
           sendJson(res, err.status, { error: err.code });
         } else if (err instanceof InputError || err instanceof SyntaxError || err instanceof URIError || err instanceof TypeError) {

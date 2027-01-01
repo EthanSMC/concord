@@ -223,7 +223,7 @@ export async function boot(source, url, room, joinToken, role, cli, duration = 5
     );
     assert(hits.some((x) => x.kind === 'init'));
     const joined = await call(['join', 'codex', room, '--identity', 'later'], null, {
-      CONCORD_JOIN_KEY: joinToken,
+      CONCORD_JOIN_KEY: joinToken, CONCORD_NETWORK_AUTO:'1',
     });
     assert(joined.connected, 'join failed');
     mid = joined.session;
@@ -301,6 +301,7 @@ export async function boot(source, url, room, joinToken, role, cli, duration = 5
       env,
       id: mid,
       handle: joined.handle,
+      card: joined.card,
       dir,
       thread,
       rpc,

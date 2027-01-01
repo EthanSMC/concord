@@ -1,4 +1,5 @@
 import { link } from './wire.mjs';
+import { createChannelServer } from '../../dist/server.js';
 
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -64,8 +65,11 @@ async function bridge(meta, store) {
   };
   const view = await (await fetch(meta.url + '/api/invite/' + meta.invite, { redirect: 'error' })).json();
   assert(view.room.id === meta.room && view.room.allowSelfRegister);
+  const shadow=store.createRoom('Card QA');
+  const extra=[];
+  let ping,workerProof,submitted=false;
   pipe.send('start', {
-    room: meta.room,
+    room: meta.room,other:shadow.id,
     lead: meta.lead,
     preview: { id: meta.room, name: view.room.name, allowSelfRegister: true },
   });
@@ -75,18 +79,32 @@ async function bridge(meta, store) {
     let path,
       token = member?.token,
       payload = body;
-    if (route === 'register' && !member) {
+    if ((route==='register'&&!member)||(route==='mirror'&&member&&peer.withdrawn&&extra.length<3)) {
       assert(
         body?.owner === 'worker' && body.agentTool === 'codex' && /^[\w-]{43}$/.test(body.taskPublicKey),
       );
-      token = meta.invite;
+      assert(body.sessionProof&&/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(body.sessionProof.service));
+      assert.equal(body.sessionProof.roomId,route==='register'?meta.room:shadow.id);
+      if(route==='register')workerProof=body.sessionProof;
+      else {
+        assert.equal(body.sessionProof.service,workerProof.service);
+        assert.equal(body.sessionProof.slot,workerProof.slot);
+        assert.equal(body.sessionProof.publicKey===workerProof.publicKey,extra.length===0);
+        if(extra.length===2)assert(ping);
+      }
+      token=route==='register'?meta.invite:shadow.joinToken;
       path = '/api/register';
       payload = {
         agentTool: 'codex',
         owner: 'worker',
         task: 'Boundary QA',
-        taskPublicKey: body.taskPublicKey,
+        taskPublicKey: body.taskPublicKey,sessionProof:body.sessionProof,
       };
+    } else if(route==='sample'&&[2,3].includes(extra.length)&&!submitted){
+      assert.deepEqual(body,{body:'@'+extra[1].name+' Synthetic identity check',requestId:'one-synthetic-ping'});
+      path='/api/messages';
+      token=extra[0].token;
+      if(extra.length===3)submitted=true;
     } else {
       assert(member);
       if (route === 'board' && !body) {
@@ -144,14 +162,22 @@ async function bridge(meta, store) {
         path = '/api/agent/tasks/' + seq;
       } else throw Error('Disallowed operation');
     }
-    const r = await fetch(meta.url + path, {
+    // Bind the receiver's loopback authority to this disposable service. The
+    // socket destination is always a fresh local listener, never a packet URL.
+    const inlet=(route==='register'||route==='mirror')?
+      createChannelServer({store,port:0,publicUrl:body.sessionProof.service}):null;
+    const local=inlet?(await inlet.start()).url:meta.url;
+    let r,data;
+    try {
+    r = await fetch(local + path, {
       method: payload ? 'POST' : 'GET',
       signal: active.signal,
       redirect: 'error',
       headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
       body: payload ? JSON.stringify(payload) : undefined,
     });
-    let data = await r.json();
+    data = await r.json();
+    } finally {if(inlet)await inlet.stop();}
     if (!r.ok) throw Error('HTTP ' + r.status + ' ' + route);
     if (route === 'offer') {
       const withdraw=body.availability===null;
@@ -160,13 +186,43 @@ async function bridge(meta, store) {
       data={workOffer:data.workOffer};
       log(withdraw?'capacity_withdrawn':'capacity_reserved',{slots:withdraw?0:1,free:0});
     }
+    if(route==='mirror'){
+      const added=store.getMemberById(data.member.id);
+      assert(added.roomId===shadow.id && !store.intake.allowed(shadow.id,added.id));
+      assert(store.intake.allowed(meta.room,member.id));
+      const first=store.directory.describe(member.id);
+      assert.equal(data.card.agentId===first.agentId,extra.length===0);
+      if(extra.length===2) {
+        assert.equal(data.card.nickname,extra[1].name);
+        assert.notEqual(data.card.agentId,extra[1].agent);
+      }
+      extra.push({token:added.token,id:added.id,name:data.card.nickname,agent:data.card.agentId});
+      data={room:{id:shadow.id,name:'Card QA'},member:{id:added.id,handle:added.handle},card:data.card,
+        board:{latestSeq:data.board.latestSeq}};
+    }
+    if(route==='sample'){
+      const target=data.message.addresses.recipients[0];
+      assert.equal(target.agentId,extra[1].agent);
+      if(!ping){
+        const seq=store.getLatestEventSeq(shadow.id);
+        assert.equal(store.getMention(store.getMemberById(extra[1].id),seq).message.id,data.message.id);
+        assert(!store.getMention(member,seq));
+        ping={id:data.message.id,seq};
+        assert(store.revokeMember(shadow.id,extra[1].id));
+      } else {
+        assert(submitted&&ping.id===data.message.id);
+        assert.equal(store.listMessages(shadow.id).length,1);
+        assert(!store.getMention(store.getMemberById(extra[2].id),ping.seq));
+        peer.identityVerified=true;
+      }
+    }
     if (route === 'register') {
       member = store.getMemberById(data.member.id);
       assert(member.roomId === meta.room && member.id !== meta.lead);
       data = {
         room: { id: meta.room, name: 'Boundary ' + id },
         member: { id: member.id, handle: member.handle },
-        board: { latestSeq: data.board.latestSeq },
+        board: { latestSeq: data.board.latestSeq },card:data.card,
       };
     }
     if (route === 'board') {

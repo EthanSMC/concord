@@ -114,7 +114,7 @@ export class WorkQueue {
           if (prior.digest!==digest || prior.sender!==sender.id || prior.room!==room)
             throw new InputError('This request ID already belongs to a different task.');
         } else {
-          if (this.store.findAssignment(room,key)) throw new InputError('This request ID already belongs to a task.');
+          if (this.store.directory.pending(key)||this.store.findAssignment(room,key)) throw new InputError('This request ID already belongs to a task.');
           this.store.workRouting.priorReceiver(sender,job.requirements,repo);
           const counts = this.db.prepare(`SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE sender=?) AS own
             FROM work_queue WHERE room=? AND state='queue_waiting'`).get(sender.id,room)!;

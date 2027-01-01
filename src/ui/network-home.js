@@ -5,18 +5,24 @@ function networkModel(data) {
   const rooms = new Map(data.rooms.map(r => [r.id, r]));
   const tasks = new Map();
   const labels = new Map();
-  const tools = { codex: 'Codex', claude: 'Claude', agy: 'Agy', dsh: 'DSH', opencode: 'OpenCode' };
+  const tools = { codex:'Codex','codex-cli':'Codex','codex-cloud':'Codex','codex-desktop':'Codex',
+    claude:'Claude','claude-code':'Claude Code',agy:'Antigravity',antigravity:'Antigravity',
+    dsh:'DeepSeek Harness','deepseek-harness':'DeepSeek Harness',opencode:'OpenCode',dot:'Dot',grok:'Grok',cursor:'Cursor' };
   // Rows are newest-first. Preserve the explicit check-in on timestamp ties.
   const newer = (a, b) => (!a || b.at > a.at ? b : a);
   const byMember = new Map();
   const mine = data.agents.map(a => ({ ...a, mine: true }));
-  const others = (data.peers || [])
-    .filter(p => rooms.has(p.roomId))
-    .map(p => ({
-      id: 'peer:' + p.roomId + ':' + p.memberId,
-      mine: false,
-      sessions: [p],
-    }));
+  // Group only by the opaque, verified public identity. Each wire still
+  // resolves to a specific room membership. This never grants owner controls.
+  const contacts=new Map();
+  for(const p of data.peers||[]) {
+    if(!rooms.has(p.roomId))continue;
+    const key=p.persona?.agentId;
+    const id='peer:'+(/^pub_[a-f0-9]{32}$/.test(key||'')?key:p.roomId+':'+p.memberId);
+    if(!contacts.has(id))contacts.set(id,{id,mine:false,sessions:[]});
+    contacts.get(id).sessions.push(p);
+  }
+  const others=[...contacts.values()];
   for (const item of [...mine, ...others]) {
     const primary = item.sessions[0];
     if (!primary) continue;
@@ -101,7 +107,7 @@ function networkModel(data) {
     const name = a.persona?.label || (a.label === 'mbp' ? 'MBP' : a.label);
     const legacy = name + (labels.get(a.labelKey) > 1 ? ' · ' + a.id.slice(-5) : '');
     a.name = a.persona?.nickname || legacy;
-    a.caption = a.persona ? a.name + ' · ' + name : legacy;
+    a.caption = a.persona ? a.name + ' · ' + (a.tool||'—') : legacy;
     const offer = pending.get(a.id);
     if (
       offer &&
@@ -806,8 +812,7 @@ function createNetworkHome() {
         '<span><b>' +
         esc(a.caption) +
         '</b><small>' +
-        esc(a.tool) +
-        ' · ' +
+        (a.persona?'':esc(a.tool)+' · ') +
         live +
         '</small></span>' +
         markMine(a) +
@@ -1208,7 +1213,8 @@ function createNetworkHome() {
           '<div class="cn-session"><small class="cn-mini">' +
           esc(roomName(s.roomId)) +
           ' · @' +
-          esc(s.handle) +
+          esc(s.handle) + (s.persona?.label?' · '+esc(s.persona.label):'') +
+          (s.persona?.agentId?'<br>'+esc(s.persona.agentId):'') +
           '</small>' +
           (report || '') +
           (update || '') +
@@ -1234,8 +1240,7 @@ function createNetworkHome() {
       esc(a.caption) +
       markMine(a) +
       '</h2><span class="cn-mini">' +
-      esc(a.tool) +
-      ' · ' +
+      (a.persona?.device ? esc(a.persona.device)+' · ' : a.persona?'':esc(a.tool)+' · ') +
       (a.sessions.some(s => s.listening && !s.offline)
         ? t('Listening', '监听中')
         : a.offline

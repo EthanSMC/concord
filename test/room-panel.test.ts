@@ -363,7 +363,7 @@ test('messages remain chronological, with no repeated task results or injected m
     "let activePane='chatView',chinese=false,feedSignature='',lastMessage='';",
     "const t=(en,zh)=>en, icon=()=>'',isRelease=()=>false,mentionedMe=()=>false,clockTime=()=>'',avatar=()=>'',latest=()=>{};",
     section('function escapeHtml(str)','function showToast('),
-    section('function parseMentions(text, members)','function connectedListener('),
+    section('function parseMentions(text, members, addresses)','function connectedListener('),
     section('const validPersona =','function makeCrew('),
     section('function chatBody(item)','function groupClaims('),
     'renderMessages();',

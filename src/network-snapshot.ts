@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { workStaleMs } from './agent-work.js';
-import { personaFor, type AgentPersona } from './agent-personas.js';
+import { publicPersona, type AgentPersona } from './agent-personas.js';
 import { redactCredentials } from './brief.js';
 import type { Humans } from './humans.js';
 import type { TaskPermissions } from './task-permissions.js';
@@ -60,16 +60,15 @@ export function networkSnapshot(
       SELECT s.member_id, s.member_id FROM admission_setups s
         WHERE s.person_id=? AND NOT EXISTS(SELECT 1 FROM network_members l WHERE l.member_id=s.member_id)
     )
-    SELECT mine.agent, COALESCE(own.slot,personal.slot) AS portrait_slot,display.label,
+    SELECT mine.agent,a.short AS nickname,a.portrait,a.device,a.id AS public_id,display.label,
       m.id, m.room_id, m.handle, m.agent_tool, m.status, m.created_at, i.enabled, modes.mode, w.mode AS pending,
       e.created_at AS reported, json_extract(e.payload_json,'$.task') AS task,
       json_extract(e.payload_json,'$.status') AS status_at_report,
       json_extract(e.payload_json,'$.finished') AS finished,
       u.created_at AS updated, u.kind, u.body
     FROM members m LEFT JOIN mine ON m.id=mine.member
-    JOIN agent_personas personal ON personal.member=m.id
+    JOIN public_members pm ON pm.member=m.id JOIN public_agents a ON a.id=pm.agent AND a.short IS NOT NULL
     LEFT JOIN agent_display_labels display ON display.member=m.id
-    LEFT JOIN agent_personas own ON own.anchor=mine.agent
     LEFT JOIN task_intake i ON i.member_id=m.id AND i.room_id=m.room_id
     LEFT JOIN task_modes modes ON modes.member_id=m.id
     LEFT JOIN pending_web_modes w ON w.member_id=m.id
@@ -101,7 +100,7 @@ export function networkSnapshot(
           }
         : null;
     const contact = {
-      persona: personaFor(Number(row.portrait_slot)-1,row.label),
+      persona: publicPersona(row),
       memberId,
       roomId: String(row.room_id),
       handle: clean(row.handle),

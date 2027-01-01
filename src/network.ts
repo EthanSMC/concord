@@ -157,6 +157,7 @@ export class AgentNetwork {
     const existing = this.owner(memberId, key);
     requireAccess(!existing.person || existing.person === person, 'link_conflict', 409);
     if (!existing.linked) {
+      this.store.directory.link(memberId,key);
       const id = existing.agentId ?? 'agent_' + randomBytes(12).toString('hex');
       if (!existing.agentId) this.db.prepare('INSERT INTO network_identities VALUES(?,?,?)').run(id, key, person);
       this.db.prepare('INSERT INTO network_members VALUES(?,?)').run(memberId, id);
@@ -296,6 +297,9 @@ export class AgentNetwork {
         WHERE c.member_id=? AND b.consumed=0 UNION ALL SELECT 1 FROM network_deferred WHERE member_id=?`
         )
         .get(memberId, memberId);
+      // An older listener can prove its own public session without claiming a
+      // human account. A read-only review or deferred recovery never does so.
+      if(!pending && device && !batch && !excluded) this.store.directory.link(memberId,publicKey);
       // Retain the identity conflict guard after revocation, but do not use
       // a revoked source membership as proof for a previously unseen room.
       if (

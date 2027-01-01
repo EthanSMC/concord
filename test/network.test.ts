@@ -152,7 +152,7 @@ test('the same local agent groups across rooms, not across private threads or co
   assert.equal((await snapshot()).agents[0].sessions.length, 1);
 });
 
-test('an owner sees one stable persona across linked rooms, peers see independent room personas',async t=>{
+test('everyone sees one verified public session across shared rooms without learning the private owner identity',async t=>{
   const {store,room,command,api,owner,other,file}=await fixture(t);
   const a=room('First'), b=room('Second'), thread=randomUUID();
   const first=await command(a,thread), second=await command(b,thread), third=await command(b,randomUUID());
@@ -182,13 +182,15 @@ test('an owner sees one stable persona across linked rooms, peers see independen
   for(const s of combined.sessions)assert.deepEqual(s.persona,mine);
   const firstPublic=await read(other.id,a,first.session);
   const secondPublic=await read(other.id,b,second.session);
-  assert.notEqual(firstPublic.nickname,secondPublic.nickname);
-  assert.notEqual(firstPublic.portrait,secondPublic.portrait);
-  assert.notEqual(secondPublic.nickname,mine.nickname);
+  assert.deepEqual(firstPublic,secondPublic);
+  assert.deepEqual(secondPublic,mine);
+  assert.match(mine.agentId,/^pub_[a-f0-9]{32}$/);
+  assert.notEqual(mine.agentId,sibling.agentId);
+  assert.notEqual(mine.agentId,combined.id);
   const publicView=store.network.snapshot(other.id,true);
   assert.equal(publicView.agents.length,0);
-  assert.equal(new Set(publicView.peers!.map(s=>s.persona.nickname)).size,3);
-  assert.equal(new Set(publicView.peers!.map(s=>s.persona.portrait)).size,3);
+  assert.equal(new Set(publicView.peers!.map(s=>s.persona.nickname)).size,2);
+  assert.equal(new Set(publicView.peers!.map(s=>s.persona.portrait)).size,2);
   assert.ok(!JSON.stringify(publicView).includes(combined.id));
   assert.deepEqual(store.joinSnapshot(b.id).members.find(m=>m.id===second.session)?.persona,secondPublic);
   assert.equal((await api(owner+':'+b.id,'board')).status,401);

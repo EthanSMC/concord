@@ -3758,23 +3758,31 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       }
       // Use the same boundaries as the server. Match full handles, including
       // Unicode names and "owner/tool", without treating email as a mention.
-      function parseMentions(text, members) {
-        const handles = new Set(['all', ...members.map((m) => m.handle)]);
+      function parseMentions(text, members, addresses) {
+        const handles = new Map([['all','all'], ...members.map(m=>[m.handle,m.handle])]);
+        for(const r of addresses?.recipients||[]) {
+          handles.set(r.handle,r.handle);
+          handles.set(r.nickname.toLowerCase(),r.handle);
+        }
         const found = [];
         for (const match of text.matchAll(/(?:^|[^a-zA-Z0-9._%+/@＠-])([@＠][\p{L}\p{M}\p{N}._/-]+)/gu)) {
           const token = match[1].replace(/\.+$/, '');
           const handle = token.slice(1).normalize('NFC').toLowerCase();
           if (!handles.has(handle)) continue;
           const start = match.index + match[0].length - match[1].length;
-          found.push({ handle, start, end: start + token.length });
+          const ref=addresses?.recipients?.find(r=>r.handle===handles.get(handle));
+          const former=ref&&!members.some(m=>m.id===ref.memberId&&m.persona?.agentId===ref.agentId);
+          found.push({ handle:handles.get(handle), start, end:start+token.length,
+            ...(ref&&{caption:ref.nickname+' · '+ref.tool+' · '+ref.agentId,former}) });
         }
         return found;
       }
       function messageHtml(text, mentions) {
         let html = '', offset = 0;
-        for (const { start, end } of mentions) {
-          html += escapeHtml(text.slice(offset, start)) + '<span class="mention">' +
-            escapeHtml(text.slice(start, end)) + '</span>';
+        for (const { start, end, caption, former } of mentions) {
+          html += escapeHtml(text.slice(offset, start)) + '<span class="mention"'+
+            (caption?' title="'+escapeHtml(caption)+'"':'')+'>' + escapeHtml(text.slice(start, end)) +
+            (former?' · '+t('Left','已离开'):'')+'</span>';
           offset = end;
         }
         return html + escapeHtml(text.slice(offset));
@@ -3877,7 +3885,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         else if (!$('searchInput').value.trim()) {
           $('jumpLatest').hidden = false;
           $('jumpLatest').querySelector('span').textContent =
-            (unread.some((m) => mentionedMe(m, parseMentions(m.body, board.members))) ? '@ · ' : '') +
+            (unread.some((m) => mentionedMe(m, parseMentions(m.body, board.members, m.addresses))) ? '@ · ' : '') +
             t(unread.length + ' new', unread.length + ' 条新消息');
         }
       }
@@ -3944,7 +3952,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         if (readingLatest()) markRead();
         else updateUnread();
         if (!incoming.length) return;
-        const mentioned = incoming.some((m) => mentionedMe(m, parseMentions(m.body, board.members)));
+        const mentioned = incoming.some((m) => mentionedMe(m, parseMentions(m.body, board.members, m.addresses)));
         const release = incoming.some(isRelease);
         if (readingLatest() && !mentioned && !release) return;
         const text = release ? t('Concord has been updated', 'Concord 已更新，点击对话查看详情')
@@ -4096,7 +4104,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         const membersByHandle = new Map(b.members.map(m=>[m.handle,m]));
         const senderOf = m => {
           const member=membersById.get(m.fromMemberId);
-          return member && member.handle===m.fromHandle && member.agentTool===m.fromTool ? member : undefined;
+          const current=member && member.handle===m.fromHandle && member.agentTool===m.fromTool ? member : undefined;
+          return m.addresses?.sender?historicalMember(current,m.addresses.sender,m.fromMemberId,m.fromHandle):current;
         };
         const messages = b.messages.filter(
           (m) => !query || [m.fromHandle, chatBody(m), m.toHandle, b.profiles?.[m.fromMemberId || 'owner']?.name,
@@ -4135,7 +4144,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           }
           const card = m.fromTool === 'human' && b.profiles?.[m.fromMemberId || 'owner'];
           const author=senderOf(m);
-          const who = author?.persona ? personaTitle(author) : escapeHtml(m.fromHandle);
+          const who = author?.persona ? personaTitle(author)+(author.former?' · '+t('Left','已离开'):'') : escapeHtml(m.fromHandle);
           const source = m.replyTo && byId.get(m.replyTo);
           const taskId = m.kind === 'assignment' ? m.id : m.kind.startsWith('task_') ? m.replyTo : null;
           const body = chatBody(m);
@@ -4143,9 +4152,12 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             escapeHtml((agentCaption(senderOf(source))||source.fromHandle) + ' · ' + chatBody(source).slice(0, 100)) + '</div>' : '';
           previousId = m.id;
           const release = isRelease(m);
-          const mentions = release || taskId ? [] : parseMentions(body, b.members);
+          const recipient=m.addresses?.recipients?.find(r=>r.handle===m.toHandle);
+          const current=membersByHandle.get(m.toHandle);
+          const dest=recipient?historicalMember(current,recipient,recipient.memberId,m.toHandle):current;
+          const mentions = release || taskId ? [] : parseMentions(body, b.members, m.addresses);
           const to = m.toHandle && m.toHandle !== 'all' && !mentions.some((item) => item.handle === m.toHandle)
-            ? '<span class="mention" title="'+escapeHtml(agentCaption(membersByHandle.get(m.toHandle)))+'">@' + escapeHtml(m.toHandle) + '</span>' : '';
+            ? '<span class="mention" title="'+escapeHtml(agentCaption(dest))+'">@' + escapeHtml(dest?.persona?.nickname||m.toHandle)+(dest?.former?' · '+t('Left','已离开'):'')+'</span>' : '';
           const progress = progressByTask.get(m.id);
           const type = m.kind === 'assignment'
             ? t('Task · ', '任务 · ') + (progress ? kinds[progress.kind] : m.queuedBy?.length ? t('Queued', '已排队') : t('Pending', '待接单'))
@@ -4575,14 +4587,18 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         Number.isSafeInteger(p.portrait) && p.portrait>=0;
       const faceColor = n => faceColors[(n%16 + 5*(Math.floor(n/16)%16))%16];
       function originalIdentity(member) {
-        if (member.persona?.label) return member.persona.label;
-        if (member.previewLabel) return member.previewLabel;
-        const [name,toolPart] = member.handle.split('/');
         const tool=member.agentTool||member.tool;
-        const labels={codex:'Codex',dsh:'DSH',agy:'Agy',claude:'Claude',opencode:'OpenCode'};
-        if (toolPart!==tool) return member.handle;
-        if (name==='agent'||name===tool) return Object.hasOwn(labels,tool)?labels[tool]:tool;
-        return name==='mbp'?'MBP':name;
+        const labels={codex:'Codex','codex-cli':'Codex','codex-desktop':'Codex','codex-cloud':'Codex',
+          dsh:'DeepSeek Harness','deepseek-harness':'DeepSeek Harness',agy:'Antigravity',antigravity:'Antigravity',
+          claude:'Claude','claude-code':'Claude Code',opencode:'OpenCode',grok:'Grok',dot:'Dot',cursor:'Cursor'};
+        return Object.hasOwn(labels,tool)?labels[tool]:tool||t('Undeclared','未声明');
+      }
+      // Always use the immutable snapshot for history. A current profile is
+      // only a fallback for older messages whose original member still exists.
+      function historicalMember(current,ref,id,handle) {
+        if(!ref||ref.memberId!==id||ref.handle!==handle||!validPersona(ref))return current;
+        return {id,handle,agentTool:ref.tool,persona:ref,former:!current||current.id!==id||
+          (!!current.persona?.agentId && current.persona.agentId!==ref.agentId)};
       }
       function agentCaption(m) {
         return validPersona(m?.persona)?m.persona.nickname+' · '+originalIdentity(m):m?.handle;
@@ -4773,7 +4789,9 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             (!Number.isFinite(at) || now-at>=maxAge);
           if (stale && lane==='task_working') lane='uncertain';
           const owner=group?.ownerId||m.fromMemberId;
-          const from=flowLabel(m.fromHandle,crew,m.fromMemberId), to=flowLabel(m.toHandle,crew,card.recipientId);
+          const savedFrom=m.addresses?.sender, savedTo=m.addresses?.recipients?.[0];
+          const from=savedFrom?.nickname||flowLabel(m.fromHandle,crew,m.fromMemberId);
+          const to=savedTo?.nickname||flowLabel(m.toHandle,crew,card.recipientId);
           const next = card.unresolved ? t('Outcome unknown','上一步结果待核实')
             : card.permission==='waiting' ? t('Waiting for permission','等待主人许可')
             : stopped ? taskHint(card)
@@ -5075,11 +5093,12 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           '<span><b>'+escapeHtml(group.title)+'</b><small>'+t('Coordinated by ','调度 · ')+escapeHtml(agentCaption(owner)||group.ownerHandle)+
           '</small></span><span>'+t('View group','同组任务')+' ›</span></button>';
       }
-      function taskPerson(id,handle) {
-        const member=state.board.members.find(m=>m.id===id && m.handle===handle);
+      function taskPerson(id,handle,ref) {
+        const current=state.board.members.find(m=>m.id===id && m.handle===handle);
+        const member=ref?historicalMember(current,ref,id,handle):current;
         if (!member?.persona) return '@'+escapeHtml(handle);
         return '<span class="fc-card-person">'+crewMark(member)+'<span><b>'+personaTitle(member)+
-          '</b><small>@'+escapeHtml(handle)+'</small></span></span>';
+          '</b>'+(member.former?'<small>'+t('Left','已离开')+'</small>':'')+'</span></span>';
       }
       function showWaiting(q) {
         if (!q || q.roomId!==state.board?.room.id || q.deadline<=Date.now()) return;
@@ -5137,8 +5156,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           t('Summary · Open the redacted original','摘要 · 查看脱敏任务原文')+'</summary><p>'+escapeHtml(m.body)+'</p></details>'
           : '<h3>'+escapeHtml(m.body)+'</h3>';
         $('taskInfo').innerHTML = taskGroupLink(group) + handoff + '<div class="fc-card-pair"><span class="task-seq">#' +
-          escapeHtml(chain[0].seq) + '</span>' + taskPerson(m.fromMemberId,m.fromHandle) + '<i>→</i>' +
-          taskPerson(chain[0].recipientId,m.toHandle) + '</div>' + title +
+          escapeHtml(chain[0].seq) + '</span>' + taskPerson(m.fromMemberId,m.fromHandle,m.addresses?.sender) + '<i>→</i>' +
+          taskPerson(chain[0].recipientId,m.toHandle,m.addresses?.recipients?.[0]) + '</div>' + title +
           (warning && latest.status !== 'pending' ? '<p class="hint">' + escapeHtml(taskHint(latest)) + '</p>' : '') +
           (files.length ? '<div class="hint">' + t('File hints','相关文件提示') + '</div><code>' + escapeHtml(files.join('\n')) + '</code>' : '') +
           logs;
@@ -5438,7 +5457,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
                 ? (m.taskMode==='full_access'?t('Full Access','完全访问'):m.taskMode==='request_permission'?t('Asks its owner','按需询问主人'):
                   m.taskMode==='chat_only'?t('Chat only','只聊天'):m.acceptsTasks ? t('Accepting tasks', '可接单') : t('Tasks off', '不接单')) : '';
               const nativeFields=typeof nativeMemberFields==='function' ? nativeMemberFields(m,admin) : {};
-              const info = [(card || m.persona) && '@' + m.handle, card?.bio, status, reception, nativeFields.info]
+              const info = [card && '@' + m.handle, card?.bio, status, reception, nativeFields.info]
                 .filter(Boolean)
                 .map(escapeHtml)
                 .join(' · ');
