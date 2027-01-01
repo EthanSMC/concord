@@ -528,3 +528,35 @@ test('private evidence, stale claims and lost review acknowledgements cannot aut
   assert.equal((await dispatch(id)).steps[1].state,'waiting_for_dependencies');
   assert.equal(store.taskPage(room.id).tasks.length,1);
 });
+
+test('a mixed case short name stays on its exact membership through automatic repair and review',async t=>{
+  const {plan,dispatch,status,finish,first,invoke,store,room,worker}=await setup(t);
+  const card=store.directory.describe(worker.id)!;
+  const {planId}=await plan([{...first,to:'@'+String(card.nickname).toUpperCase(),rework:true}]);
+  const start=(await dispatch(planId)).steps[0];
+  assert.equal(start.owner,worker.handle);
+  finish(start.seq,'sample');
+  const receipt=(await status(planId)).steps[0].reviewToken;
+  const next=await invoke(['review',planId,first.id],{receipt,pass:false,evidence:'Independently tested the invitation',
+    repair:{gap:'Access still works at exact expiry.',progress:true}});
+  assert.equal(next.steps[0].state,'pending',JSON.stringify(next));
+  assert.equal(next.steps[0].round,1);
+  assert.equal(next.steps[0].owner,worker.handle);
+  const tasks=store.taskPage(room.id).tasks;
+  assert.equal(tasks.length,2);
+  for(const r of tasks)assert.equal(r.message.addresses?.recipients[0].agentId,card.agentId);
+});
+
+test('a named delayed plan never follows a recycled name from the board',async t=>{
+  const {plan,dispatch,first,store,room,worker}=await setup(t);
+  const name=String(store.directory.describe(worker.id)!.nickname);
+  const {planId}=await plan([{...first,to:'@'+name}]);
+  store.revokeMember(room.id,worker.id);
+  const replacement=store.createMember(room.id,{owner:'different',agentTool:'codex',
+    enrollment:{key:randomUUID(),nonce:randomUUID(),base:name,until:Date.now()+60000}});
+  controller(store,replacement).except();
+  assert.equal(store.directory.describe(replacement.id)?.nickname,name);
+  assert.equal((await dispatch(planId)).steps[0].state,'refused');
+  assert.equal((await dispatch(planId,first.id)).steps[0].state,'refused');
+  assert.equal(store.taskPage(room.id).tasks.length,0);
+});

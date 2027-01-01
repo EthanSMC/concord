@@ -5936,6 +5936,7 @@ async function concordIt(dir, id, args, env, home, base, input) {
       work.bindings[index] = {
         requestId:'it-'+inputDigest([scope,plan,step.id,round]),reviewMode:'rework',
         owner:binding.owner,recipientId:binding.recipientId,reworkOf:binding.seq,
+        ...(binding.boundHandle&&{boundHandle:binding.boundHandle,agentId:binding.agentId}),
         gap:review.gap,attempts:[...attempts,last],
       };
       await dispatchAttempt(index);
