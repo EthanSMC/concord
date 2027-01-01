@@ -10,10 +10,10 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
-// Optionally pass the pinned 2.5.0 client as argv[2] to exercise an upgrade.
+// Optionally pass the pinned 2.5.1 client as argv[2] to exercise an upgrade.
 const previousSource = process.argv[2] && fs.readFileSync(process.argv[2], 'utf8');
 if (previousSource !== undefined) assert.equal(createHash('sha256').update(previousSource).digest('hex'),
-  'a7ac84e5ed02dacaf657cf5de23cf6d89b2415128e9ee60ea7010499c07685e4');
+  'ddb3b4aaedcb4378bd74b5e0fc379f320d1ac8864dbbb2eaa783d71802a0adcd');
 const cli = process.env.CODEX_APP_RUNTIME_CLI_PATH;
 assert(cli && process.platform !== 'win32', 'Set CODEX_APP_RUNTIME_CLI_PATH on a Unix host');
 const source = fs.readFileSync(new URL('../scripts/connect.mjs', import.meta.url), 'utf8');

@@ -1162,6 +1162,22 @@ export class ChannelStore {
     return originals;
   }
 
+  // Preserve immutable @all and secondary targets on the light room view.
+  // A later member with a reused short name must never inherit a reminder.
+  inboxFlags(room:string,messages:Message[],viewer?:Member) {
+    const rows=this.db.prepare(`SELECT * FROM events WHERE room_id=? AND type='message'
+      AND json_extract(payload_json,'$.message.id') IN (SELECT value FROM json_each(?))`)
+      .all(room,JSON.stringify(messages.map(m=>m.id)));
+    const flags=new Map<string,{everyone?:true;addressed?:true}>();
+    for(const row of rows) {
+      const event=this.mapEvent(row), message=event.payload.message as Message;
+      const everyone=event.payload.mentionAllMemberIds;
+      if(Array.isArray(everyone)&&(!viewer||everyone.includes(viewer.id)))flags.set(message.id,{everyone:true});
+      else if(viewer&&this.addressedMessage(viewer,event))flags.set(message.id,{addressed:true});
+    }
+    return flags;
+  }
+
   boardMentions(member: Member, messages: Message[]) {
     return [...this.addressedOriginals(member, messages.map(m => m.id)).keys()]
       .filter(id => !this.mentionReply(member, id));
@@ -1457,14 +1473,14 @@ export class ChannelStore {
   // Page the assignments themselves. A result may be thousands of chat
   // messages newer than its parent. Only typed progress from its assignee
   // belongs to the card. Never expose the private execution record here.
-  taskPage(roomId: string, before = Number.MAX_SAFE_INTEGER, dashboard = false) {
+  taskPage(roomId: string, before = Number.MAX_SAFE_INTEGER, dashboard = false, pageSize:12|50 = 50) {
     // Event numbers are the task IDs used to match goals and receipts.
     // The message sequence is a separate cursor for the chat history.
     const rows = this.db.prepare(
       "SELECT seq, payload_json FROM events WHERE room_id = ? AND seq < ? AND type = 'message' " +
-      "AND json_extract(payload_json, '$.assignment.recipient') IS NOT NULL ORDER BY seq DESC LIMIT 51"
-    ).all(roomId, before);
-    const more = rows.length > 50;
+      "AND json_extract(payload_json, '$.assignment.recipient') IS NOT NULL ORDER BY seq DESC LIMIT ?"
+    ).all(roomId, before,pageSize+1);
+    const more = rows.length > pageSize;
     if (more) rows.pop();
     const progress = this.db.prepare(
       "SELECT * FROM messages WHERE room_id = ? AND reply_to = ? AND from_member_id = ? " +

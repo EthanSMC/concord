@@ -1178,10 +1178,13 @@
       .fc-person b,.fc-person small { max-width:100%; font-size:11.5px; font-weight:580 }
       .fc-person small { color:var(--dim); font:10.5px/1.35 var(--mono) }
       .fc-roster .fc-person b {overflow-wrap:anywhere;white-space:normal;text-overflow:clip}
-      .fc-roster .fc-person small {white-space:normal;overflow-wrap:anywhere;text-overflow:clip}
+      .fc-roster .fc-person small {white-space:normal;overflow-wrap:anywhere;text-overflow:clip;letter-spacing:-.25px;font-size:10px}
       .who-trigger {font:inherit;color:inherit;cursor:pointer;padding:0;background:none;border:0;align-self:flex-start}
       button.mention {cursor:pointer;border:0;font:inherit}
       button.mention:hover {text-decoration:underline}
+      #roomWait:not([hidden]) {position:fixed;inset:auto 0 max(20px,env(safe-area-inset-bottom));width:max-content;max-width:94vw;
+        margin-inline:auto;z-index:145;padding:10px 16px;border-radius:12px;background:var(--bg);color:var(--text);
+        border:1px solid var(--border);box-shadow:0 5px 15px #15194617;font-size:13px}
       .who-profile {display:flex;align-items:center;gap:15px;margin:12px 0 18px;overflow-wrap:anywhere}
       .who-profile .fc-face {width:56px;height:56px;flex:none}
       #whoInfo .hint,#whoInfo code {overflow-wrap:anywhere;white-space:normal}
@@ -2790,6 +2793,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       </div>
     </div>
 
+    <div id="roomWait" role="status" hidden></div>
     <div id="whoModal" class="modal-backdrop">
       <div class="modal" style="max-width:400px">
         <div class="modal-header">
@@ -3241,13 +3245,71 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       setInterval(refreshRail, 20000);
       window.addEventListener('focus', refreshRail);
 
+      function cancelRoomDetails() {
+        state.detailRequest?.abort();
+        state.detailRequest=null;
+        $('roomWait').hidden=true;
+      }
+      // A task screen is usable with the compact roster. Fetch heavier records
+      // only on demand. Each response still belongs to this exact visit and key.
+      async function withRoomDetails(view,done) {
+        if(!state.board)return;
+        if(!state.board.partial || (view==='chat'&&state.board.partial==='chat')) {
+          cancelRoomDetails();
+          return done();
+        }
+        cancelRoomDetails();
+        const room=state.board.room.id, key=state.key, visit=navigation;
+        const ctrl=state.detailRequest=new AbortController();
+        const current=()=>state.detailRequest===ctrl && visit===navigation && key===state.key && state.board?.room.id===room;
+        const status=$('roomWait');
+        status.hidden=false;
+        status.textContent=view==='chat'?t('Loading chat…','正在加载群聊…'):t('Loading room details…','正在加载房间详情…');
+        const timer=setTimeout(()=>ctrl.abort(),90000);
+        try {
+          const data=await api('/api/board?view='+view,{signal:ctrl.signal});
+          if(!current())return;
+          if(data.room?.id!==room || data.partial==='entry' || (data.partial && data.partial!==view))
+            throw Error('Room mismatch.');
+          if(data.latestSeq < state.board.latestSeq) {
+            // A newer compact refresh won. Do not overwrite an advanced inbox.
+            throw Error('Room changed while loading.');
+          }
+          await loadBoard(data);
+          if(!current())return;
+          state.detailRequest=null;
+          status.hidden=true;
+          done();
+        } catch(error) {
+          if(!current())return;
+          state.detailRequest=null;
+          if([401,403].includes(error?.status)) {
+            status.hidden=true;
+            taskSyncError(error);
+          } else {
+            status.textContent=t('Could not load details. ','详情加载失败。');
+            const retry=document.createElement('button');
+            retry.className='key-link';
+            retry.textContent=t('Retry','重试');
+            retry.onclick=()=>{if(visit===navigation&&key===state.key&&room===state.board?.room.id)void withRoomDetails(view,done)};
+            status.append(retry);
+          }
+        } finally {
+          clearTimeout(timer);
+          if(!state.detailRequest&&state.board?.room.id===room&&state.refreshDeferred) {
+            state.refreshDeferred=false;
+            scheduleRefresh();
+          }
+        }
+      }
       async function enterHumanRoom(roomId, push = true, handoff = null, focusAgent = false) {
+        cancelRoomDetails();
         const request = ++navigation;
         const who = person.id, key = who + ':' + roomId;
         let board;
         const loading = setTimeout(() => showToast(t('Opening room…','正在进入房间…')),350);
         try {
-          board = await humanRequest('board', 'GET', undefined, key);
+          board = await humanRequest('board?view=entry', 'GET', undefined, key);
         } catch (error) {
           if (person?.id===who && navigation === request) {
             showToast(error.status===403?t('Room access has ended.','你已没有这个房间的访问权限。'):
@@ -3282,10 +3344,11 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         const opened=await bootstrap(board);
         if (opened && state.board?.room.id===roomId) {
           void refreshRail();
-          if (focusAgent && focus?.memberId) roomWorkspace?.inspectMember(focus.memberId);
+          if(handoff||focusAgent&&focus?.memberId)await withRoomDetails('dashboard',()=>{
+            if (focusAgent && focus?.memberId) roomWorkspace?.inspectMember(focus.memberId);
+            if (handoff) roomWorkspace?.goTo(typeof handoff==='number'?'#'+handoff:handoff);
+          });
         }
-        if(opened && handoff && state.board?.room.id===roomId)roomWorkspace?.goTo(
-          typeof handoff==='number' ? '#'+handoff : handoff);
       }
       async function afterSignIn() {
         if (pendingInvite) {
@@ -3391,6 +3454,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         openHumanGate();
       };
       function leaveRoomView() {
+        cancelRoomDetails();
+        state.refreshDeferred=false;
         navigation++;
         railRequest++;
         railSignature = '';
@@ -3528,8 +3593,11 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       async function loadBoard(initialBoard, refreshTasks=false) {
         const key = state.key;
         const revision = ++boardRequest;
-        const data = initialBoard || await api('/api/board?view=dashboard');
+        if(!initialBoard&&state.detailRequest){state.refreshDeferred=true;return}
+        const view=state.board ? state.board.partial||'dashboard' : 'entry';
+        const data = initialBoard || await api('/api/board?view='+view);
         if (key !== state.key || revision < lastBoardRequest) return;
+        if(!initialBoard&&state.detailRequest){state.refreshDeferred=true;return}
         lastBoardRequest = revision;
         // Retain history only across overlapping pages for this exact identity.
         // A long outage may leave a gap. In that case restart at the newest page.
@@ -3728,6 +3796,11 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       }
       let restorePeople = null;
       function switchView(pane, enteringRoom = false) {
+        if(!enteringRoom && state.board?.partial && pane!=='tasksView' &&
+            (pane!=='chatView'||state.board.partial!=='chat')){
+          return void withRoomDetails(pane==='chatView'?'chat':'dashboard',()=>switchView(pane));
+        }
+        if(!enteringRoom&&state.detailRequest)cancelRoomDetails();
         if (pane === 'recordsView' && !roomWorkspace) return;
         if (enteringRoom || activePane !== pane) {
           taskRequest++;
@@ -3777,6 +3850,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       // Use the same boundaries as the server. Match full handles, including
       // Unicode names and "owner/tool", without treating email as a mention.
       function parseMentions(text, members, addresses) {
+        if(!text)return [];
         const handles = new Map([['all','all'], ...members.map(m=>[m.handle,m.handle])]);
         for(const r of addresses?.recipients||[]) {
           handles.set(r.handle,r.handle);
@@ -3865,7 +3939,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       }
       function mentionsEveryone(message, mentions = parseMentions(message.body, [])) {
         return !message.replyTo && message.kind !== 'system' && message.kind !== 'assignment' &&
-          mentions.some((item) => item.handle === 'all');
+          (message.everyone===true || mentions.some((item) => item.handle === 'all'));
       }
       function mentionedMe(message, mentions) {
         if (mine(message) || isRelease(message)) return false;
@@ -3876,18 +3950,19 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           return !joined || message.createdAt >= joined;
         }
         const handle = state.board?.currentMember?.handle;
-        return !!handle && (message.toHandle === handle || mentions.some((item) => item.handle === handle));
+        return !!handle && (message.toHandle === handle || message.addressed===true || mentions.some((item) => item.handle === handle));
       }
       function readingLatest() {
         const feed = $('messageFeed');
-        return !state.messageJump && !document.hidden && document.hasFocus() && activePane === 'chatView' && feed.clientHeight > 0 &&
+        return state.board?.partial!=='entry' && !state.messageJump && !document.hidden && document.hasFocus() && activePane === 'chatView' && feed.clientHeight > 0 &&
           $('app').style.display !== 'none' && !document.querySelector('.modal-backdrop.open') &&
           !(narrow.matches && !$('people').hidden) && !$('searchInput').value.trim() &&
           $('railScrim').hidden && feed.scrollHeight - feed.clientHeight - feed.scrollTop < 60;
       }
       function pendingMessages(board, through) {
-        const answered = new Set(board.messages.filter(m => m.replyTo && mine(m)).map(m => m.replyTo));
-        return board.messages.filter(m => m.seq > through && !mine(m) &&
+        const inbox=board.inbox||board.messages;
+        const answered = new Set(inbox.filter(m => m.replyTo && mine(m)).map(m => m.replyTo));
+        return inbox.filter(m => m.seq > through && !mine(m) &&
           (m.kind === 'assignment' || !answered.has(m.id)));
       }
       function updateUnread() {
@@ -3952,7 +4027,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       };
       function receiveMessages(board) {
         const id = inboxKey(board);
-        const last = board.messages.at(-1)?.seq || 0;
+        const last = (board.inbox||board.messages).at(-1)?.seq || 0;
         if (inboxId !== id) {
           inboxId = id;
           const saved = localStorage.getItem('read:' + id);
@@ -4504,16 +4579,42 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         }
         try {
           const cards = [];
+          const compact=!!(state.board.partial||state.board.compactCards) && !target;
           let waiting = [];
           let before;
           do {
-            const page = await api('/api/tasks?view=dashboard' + (before ? '&before=' + before : ''));
+            const route=compact?'/api/tasks?view=dashboard&cards=1':'/api/tasks?view=dashboard';
+            const page = await api(route + (before ? '&before=' + before : compact&&!taskSyncedAt?'&first=1':''));
             if (!current()) return;
             if (page.before!=null && (!Number.isSafeInteger(page.before) || page.before<1 || page.before>=before))
               throw Error('Invalid task cursor.');
             if (!before && !target) waiting = (page.waiting || []).filter(q=>q.roomId === state.board.room.id);
             const batch = page.tasks.filter(c => c.message.roomId === state.board.room.id);
+            if(compact&&page.people){
+              for(const c of batch){
+                const sender=page.people[c.author], recipient=page.people[c.assignee];
+                if((c.author!=null&&sender?.memberId!==c.message.fromMemberId)||
+                   (c.assignee!=null&&recipient?.memberId!==c.recipientId))throw Error('Mismatched task card.');
+                c.message.addresses={sender,recipients:recipient?[recipient]:[]};
+              }
+            }
             cards.push(...batch);
+            if(!target&&!taskSyncedAt&&page.before) {
+              status.textContent=t('Loading earlier tasks… ','正在读取更早的任务… ')+cards.length+
+                t(' assignments loaded',' 份派工已加载')+(waiting.length?t(' · '+waiting.length+' queued',' · '+waiting.length+' 份排队'):'');
+              if(compact) {
+                // A recent repair can be on a different page from its root.
+                // Never render that fragment as a stand-alone job.
+                const roots=new Set(cards.map(c=>c.seq));
+                const ready=cards.filter(c=>!c.review||roots.has(c.review.root));
+                if(ready.length||waiting.length){
+                  taskCards=ready;
+                  waitingTasks=waiting;
+                  $('flowBody').hidden=false;
+                  renderTasks(false);
+                }
+              }
+            }
             if (target) {
               const found = cards.find(c => c.message.id === target);
               // Newest first. Keep paging back to the original assignment.
@@ -5016,7 +5117,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         select.value=selected;
       }
       function flowSnapshotId(now,b) {
-        return JSON.stringify([chinese,selectedGoal,selectedAgent,selectedLane,foldActivity,state.taskSearch,Math.floor(now/30000),
+        return JSON.stringify([chinese,selectedGoal,selectedAgent,selectedLane,foldActivity,state.taskSearch,!!taskSyncedAt,Math.floor(now/30000),
           b.room.id,b.members.map(a=>[a.id,a.status,a.handle,a.listeningForMentions,a.persona]),b.myTaskModes?.map(x=>x.memberId),
           taskCards.map(c=>[c.seq,c.updates.at(-1)?.id,c.permission,c.unresolved,c.queued,c.review?.verdict,c.shortTitle]),
           waitingTasks.map(q=>[q.ticket,q.deadline<=now])]);
@@ -5095,8 +5196,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
             (cards.length?cards.map(j=>flowCard(j,crew)).join(''):'<p class="task-empty">'+t('No tasks','暂无任务')+'</p>')+
             '</div></section>';
         }).join('') : '<div class="fc-empty">'+icon('kanban')+'<strong>'+
-          (state.taskSearch?t('No matching tasks','没有匹配的任务'):who?t('No matching tasks','这个 Agent 暂无相关任务'):t('No tasks yet','还没有任务'))+'</strong><p>'+
-          (who||state.taskSearch?t('Change or clear your filters.','更换关键词或清除筛选。'):
+          (!taskSyncedAt?t('More tasks are loading','尚未读完任务'):state.taskSearch?t('No matching tasks','没有匹配的任务'):who?t('No matching tasks','这个 Agent 暂无相关任务'):t('No tasks yet','还没有任务'))+'</strong><p>'+
+          (!taskSyncedAt?t('Showing loaded tasks only.','当前筛选仅包括已读到的任务。'):who||state.taskSearch?t('Change or clear your filters.','更换关键词或清除筛选。'):
             t('When an Agent dispatches work in this room, its progress will appear here.','房间内的 Agent 派发任务后，进度会显示在这里。'))+'</p></div>';
         $('taskChips').hidden=options.length<2;
         sizeTaskLanes();
@@ -5255,6 +5356,10 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       $('taskInChat').onclick = () => locateMessage(taskFocus, false);
       $('backToWork').onclick = () => switchView('agentsView');
       async function locateMessage(id, fromWork) {
+        if(state.board?.partial==='entry'){
+          if ($('taskDetailModal').classList.contains('open')) closeDialog($('taskDetailModal'));
+          return withRoomDetails('chat',()=>locateMessage(id,fromWork));
+        }
         const key = state.key;
         const jump = {};
         state.messageJump = jump;
@@ -5489,7 +5594,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
               const who = escapeHtml(m.handle);
               const agent = m.agentTool !== 'human';
               const listening = agent && connectedListener(m);
-              const report = agent && b.overview?.agents.find(a => a.id === m.id)?.work;
+              const report = agent && (b.overview?.agents.find(a=>a.id===m.id)?.work || b.workStates?.[m.id]);
               const status = report ? (report.stale ? t('Last known', '旧记录') : workLabel(report.state)) :
                 agent ? labels[m.status] || m.status : '';
               const reception = agent && (listening || m.status !== 'offline') ? availability(m) : '';
@@ -6228,7 +6333,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           const { roomId } = await res.json();
           progress.textContent = t('Verified. Opening room…', '验证通过，正在加载房间…');
           const key = 'browser_' + roomId;
-          const board = await fetch('/api/board?view=dashboard', { headers: { Authorization: 'Bearer ' + key }, signal: AbortSignal.timeout(20000) });
+          const board = await fetch('/api/board?view=entry', { headers: { Authorization: 'Bearer ' + key }, signal: AbortSignal.timeout(20000) });
           if (!board.ok) {
             $('authError').textContent = t('Allow cookies and request a new link.', '请允许浏览器使用 Cookie 后重新生成链接。');
             return;
@@ -6263,7 +6368,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       $('peopleBtn').onclick = () => showPeople($('people').hidden);
       $('memberList').addEventListener('click', e => {
         const id = e.target.closest('[data-view-agent]')?.dataset.viewAgent;
-        if (id) roomWorkspace?.inspectMember(id);
+        if (id) void withRoomDetails('dashboard',()=>roomWorkspace?.inspectMember(id));
       });
       $('peopleScrim').onclick = $('closePeople').onclick = () => {
         showPeople(false);

@@ -11,6 +11,7 @@ import { RecipientChanged, dispatchStatus, submitTask, assignedTask, taskReceipt
 import { currentRelease } from './release.js';
 import { feedbackPolicy, type IssuePublisher } from './proposals.js';
 import { createConcordMcpServer, type McpAuthContext } from './mcp.js';
+import { roomEntry, roomCards } from './room-entry.js';
 import { readEnrollment } from './agent-directory.js';
 import { AdmissionError } from './admission-proof.js';
 import { DelegationError, exact } from './signing/protocol.js';
@@ -900,8 +901,13 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             sendJson(res, 400, { error: 'Expected a positive task number.' });
             return;
           }
-          sendJson(res, 200, store.taskPage(auth.room.id, before ? Number(before) : undefined,
-            reqUrl.searchParams.get('view') === 'dashboard'));
+          const taskView=reqUrl.searchParams.get('view');
+          // Older servers can ignore the extra projection flag without bypassing
+          // the existing dashboard redaction policy.
+          const compact=taskView==='dashboard'&&reqUrl.searchParams.get('cards')==='1';
+          const first=compact&&before===null&&reqUrl.searchParams.get('first')==='1';
+          const page=store.taskPage(auth.room.id,before?Number(before):undefined,taskView==='dashboard',first?12:50);
+          sendJson(res,200,compact?roomCards(page):page);
           return;
         }
 
@@ -1198,7 +1204,12 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             ...(auth.human && { myTaskModes: store.network.roomControls(auth.human.id, auth.room.id) }),
             listenerNotice: auth.role === 'member' ? store.listenerNotice(auth.member) : undefined,
             defaultPublicUrl,
-            ...snap,
+            ...(view==='entry'||view==='chat'?roomEntry(snap,view,
+              view==='entry'?store.inboxFlags(auth.room.id,snap.messages,auth.role==='member'?auth.member:undefined):undefined):snap),
+            ...(view==='dashboard'&&{compactCards:true}),
+            ...((view==='entry'||view==='chat') && {workStates:Object.fromEntries(
+              store.agentOverview(auth.room.id,undefined,snap).agents.map(({id,work})=>[id,{state:work.state,stale:work.stale}])
+            )}),
             ...(writer && reqUrl.searchParams.get('mentions') === 'true' && { mentionIds: store.boardMentions(writer, snap.messages) }),
             // The human room picker passes its initial /board response
             // straight to the dashboard, before the SSE stream has events.

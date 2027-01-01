@@ -14,7 +14,7 @@ import { parseArgs } from 'node:util';
 
 const hosted = 'https://concord.siduslab.tech';
 // Pinned downloads run without package.json. CI checks this against the server.
-export const clientVersion = '2.5.1';
+export const clientVersion = '2.5.2';
 // Authenticated indirectly by the legacy v1 signature over these exact client bytes.
 export const nativeHostSha256 = '617a8cddf7c22b24b1296cbc7833bff561385490af59be3d2fb1e6b915fdf7b5';
 const updatePublicKey = 'MCowBQYDK2VwAyEApeCorUbgTSqINWdKZgMaxBWT/Pp14fHRWc+u05/NePM=';
