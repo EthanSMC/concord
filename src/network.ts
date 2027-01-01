@@ -473,7 +473,7 @@ export class AgentNetwork {
     return directedWork(this.db, this.queued, this.store.permissions, viewer ?? '', [roomId]);
   }
 
-  snapshot(person: string, topology = false) {
+  snapshot(person: string, topology = false,compact = false) {
     this.db.exec('BEGIN');
     try {
       const result = networkSnapshot(
@@ -482,7 +482,7 @@ export class AgentNetwork {
         this.store.humans.rooms(person),
         this.queued,
         this.store.permissions,
-        topology ? id => this.store.isListening(id) : undefined
+        topology ? id => this.store.isListening(id) : undefined,topology && compact
       );
       this.db.exec('COMMIT');
       return result;

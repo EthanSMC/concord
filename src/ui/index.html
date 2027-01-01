@@ -1293,6 +1293,9 @@
       .task-card strong { font-size:14px; font-weight:625; letter-spacing:-.012em; -webkit-line-clamp:2; text-wrap:pretty }
       .fc-note { color:var(--muted); font-size:12px; -webkit-line-clamp:2 }
       [data-stage=task_blocked] .fc-note,[data-stage=awaiting_review] .fc-note,[data-stage=task_done] .fc-note { color:var(--lane) }
+      .task-next {padding:13px 15px;margin:12px 0;background:var(--soft, var(--panel));border:1px solid var(--border);
+        border-radius:12px;line-height:1.65;font-size:14px;overflow-wrap:anywhere}
+      .task-next p {margin:4px 0;color:var(--muted)}
       .fc-note svg { width:13px; height:13px; stroke-width:2.2; vertical-align:-2px; margin-right:3px }
       .task-card.stale .fc-note { color:var(--dim) }
       .fc-meta { justify-content:space-between; font-size:10.5px; gap:6px; color:var(--dim) }
@@ -2190,6 +2193,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
                     <button data-layout="list" aria-pressed="false" type="button"><svg aria-hidden="true"><use href="#i-list"></use></svg><span data-zh="列表">List</span></button>
                   </div>
                 </div>
+                <div id="cn-sync" role="status" hidden></div>
+                <section id="cn-attention" tabindex="-1" aria-live="polite" hidden></section>
                 <section id="cn-empty" role="status"></section>
                 <div id="cn-space" hidden>
                   <div class="cn-board">
@@ -3062,6 +3067,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         }
       }
       async function humanRequest(path, method = 'GET', body, key = person?.id) {
+        try {
         const res = await fetch('/api/' + path, {
           method, redirect: 'error', signal: AbortSignal.timeout(20000),
           headers: { 'Content-Type': 'application/json', ...(key && { Authorization: 'Bearer ' + key }) },
@@ -3083,7 +3089,13 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           }
           throw Object.assign(Error(messages[res.status] || t('Cannot reach Concord.', '服务暂时不可用，请重试。')), { status: res.status });
         }
-        return res.json();
+        return await res.json();
+        } catch (error) {
+          if (error.name==='TimeoutError'||error.name==='AbortError') {
+            throw Object.assign(Error(t('The connection is slow. Please retry.', '网络较慢，请重试。')), {slow:true});
+          }
+          throw error;
+        }
       }
       async function humanAction(action) {
         if (humanBusy) return;
@@ -3344,9 +3356,26 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         const opened=await bootstrap(board);
         if (opened && state.board?.room.id===roomId) {
           void refreshRail();
+          if(typeof handoff==='number'){
+            const current=()=>person?.id===who && navigation===request && state.key===key &&
+              state.board?.room.id===roomId && activePane==='tasksView';
+            const notice=setTimeout(()=>{if(current())showToast(t('Opening task…','正在读取任务记录…'));},400);
+            try {
+              const {tasks}=await api('/api/tasks?view=dashboard&focus='+handoff);
+              if(!current() || $('taskDetailModal').classList.contains('open'))return;
+              const exact=tasks.find(c=>c.seq===handoff && c.message.roomId===roomId);
+              if(!exact || tasks.some(c=>c.message.roomId!==roomId))throw Error('Task unavailable.');
+              return showTask(exact.message.id,exact,tasks);
+            } catch(error){
+              if(!current())return;
+              if([401,403].includes(error?.status))return taskSyncError(error);
+              showToast(t('Could not read the task. Select it to retry.','暂时读不到这项任务，点任务卡可重试。'));
+            } finally{clearTimeout(notice);}
+            return;
+          }
           if(handoff||focusAgent&&focus?.memberId)await withRoomDetails('dashboard',()=>{
             if (focusAgent && focus?.memberId) roomWorkspace?.inspectMember(focus.memberId);
-            if (handoff) roomWorkspace?.goTo(typeof handoff==='number'?'#'+handoff:handoff);
+            if (handoff) roomWorkspace?.goTo(handoff);
           });
         }
       }
@@ -3623,7 +3652,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         // page. Re-read after gaps in the event history as well as task events.
         if ((activePane === 'tasksView' || taskOpenInChat()) && prior && (refreshTasks || data.recentEvents[0]?.seq > prior.latestSeq ||
           data.recentEvents.some(ev => ev.seq > prior.latestSeq &&
-            (ev.payload?.reviewedTask || ev.payload?.queueChanged || ev.payload?.authorizedTask ||
+            (ev.payload?.reviewedTask || ev.payload?.taskChange || ev.payload?.queueChanged || ev.payload?.authorizedTask ||
              ev.type==='member_revoked' || (ev.type==='room_updated' && ev.actorHandle==='admin') ||
              ['assignment', 'task_accepted', 'task_declined', 'task_working', 'task_blocked', 'task_done'].includes(ev.payload?.message?.kind))))) {
           await loadTasks(taskOpenInChat() ? taskFocus : undefined);
@@ -4493,7 +4522,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       $('copyRepoBtn').onclick = () => copyText(state.board.room.repoUrl, t('Repository URL copied', '已复制仓库地址'));
       const stages = {
         pending: ['Pending', '待接单'], task_working: ['Accepted / active', '已接单或进行中'],
-        task_blocked: ['Blocked', '已阻塞'], awaiting_review: ['Awaiting review', '待验收'], task_done: ['Closed', '已结束'],
+        task_blocked: ['Blocked', '遇到卡点'], awaiting_review: ['Awaiting review', '待验收'], task_done: ['Closed', '已结束'],
       };
       let taskCards = [], taskRequest = 0, taskFocus = '';
       let waitingTasks = [], selectedGoal = '', selectedAgent = '', selectedLane = '', taskPaint = '';
@@ -4647,12 +4676,38 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         }
       }
       function taskHint(card) {
-        if (card.permission === 'waiting') return t('Awaiting the recipient’s owner', '等待接收方主人许可');
+        const recipient=state.board.members.find(a=>a.id===card.recipientId);
+        const name=recipient?.persona?.nickname||card.message.toHandle;
+        const lead=state.board.members.find(a=>a.id===card.message.fromMemberId)?.persona?.nickname||card.message.fromHandle;
+        const mine=state.board.myTaskModes?.some(a=>a.memberId===card.recipientId);
+        if (card.permission === 'waiting') return mine
+          ? t('Decide in your chat with '+name,'等你在 '+name+' 的原对话里批准')
+          : t('Waiting for the owner of '+name,'等 '+name+' 的主人批准');
+        if (card.permission === 'closed') return card.closure?.state==='reassigned'?
+          t('Work reassigned','分工已调整')+(card.closure.replacement?' · #'+card.closure.replacement:''):
+          t('Resolved elsewhere','已由其他方式解决');
+        if (card.permission === 'denied') return t('Declined','已拒绝');
+        if (card.closure?.state==='requested') return t(lead+' reviews the closure request','等 '+lead+' 核实并关闭');
+        if (card.closure?.state==='returned') return t('Returned for investigation by '+name,'已退回，等 '+name+' 排查');
+        if (card.routing?.replacement) return t('Reassigned to #','已改派至 #')+card.routing.replacement;
+        if (card.routing?.unreachable && card.status==='pending' && card.permission==='allowed')return card.routing.pinned?
+          t('Unreachable · assigned only to ','联系不上，仍指定 ')+name:t('Unreachable · looking for an available match','联系不上，等待合适的替补');
         if (card.permission === 'cancelled') return t('Withdrawn by sender', '发起方已撤回');
         if (card.permission === 'stopped') return t('Stopped · New approval needed', '已停止，继续需要重新许可');
         if (card.unresolved) return t('Verify prior action before continuing', '上一步结果待核实');
         const m = card.message;
-        const agent = state.board.members.find(a => a.handle === m.toHandle);
+        const agent = recipient;
+        if (card.status==='task_blocked') {
+          const reason=card.updates.at(-1)?.body;
+          const latest=Date.now()-Date.parse(card.updates.at(-1)?.createdAt) >= (state.board.overview?.staleAfterMs||1800000);
+          const check=card.recheck;
+          const info=check?.state==='scheduled'? t('Recheck ','复查 ')+new Date(check.dueAt).toLocaleString([],{
+              month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):
+            check?.state==='queued'?t('Recheck queued','已提醒复查'):check?.state==='unconfirmed'?
+              t('Recheck delivery unknown','复查提醒待核实'):t('Investigates','负责排查');
+          return name+' '+info+' · '+(latest?t('Last report · ','上次回报 · '):'')+
+            (reason && reason!=='受阻'? reason:t('Reason not shared','未说明原因'));
+        }
         if (card.status === 'pending') {
           if (!agent) return t('Assignee unavailable', '负责人已离开');
           if (agent.status === 'offline') return t('Waiting for agent to reconnect', '等待助手重新上线');
@@ -4699,11 +4754,12 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       }
       function reviewLabel(card) {
         const review = card.review;
+        if(card.permission==='closed'||card.closure?.state==='requested')return taskHint(card);
         if (!review) return '';
         if (card.status === 'task_done' && review.verdict === 'passed') return t('Verified','已验收');
         if (card.status === 'task_done' && review.verdict === 'failed') return t('Review failed','验收未通过');
         if (card.status === 'task_done') return t('Awaiting review','待验收');
-        if (card.permission === 'waiting') return t('Needs approval','待许可');
+        if (card.permission === 'waiting') return t('Needs approval','等待批准');
         if (card.permission === 'cancelled') return t('Withdrawn','已撤回');
         if (card.permission === 'stopped') return t('Stopped','已停止');
         if (card.permission === 'denied') return t('Permission denied','未获许可');
@@ -4713,8 +4769,9 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       // The board is a projection of room receipts. The private "Concord it"
       // journal, queue request keys and machine sessions never enter this view.
       const flowLanes = {
-        queue:['In queue','排队中'],pending:['Assigned','待接收'],permission:['Permission','待许可'],
-        task_working:['Working','进行中'],task_blocked:['Last blocked','上次受阻'],
+        queue:['In queue','排队中'],pending:['Assigned','待接收'],permission:['Waiting for approval','等待批准'],
+        task_working:['Working','进行中'],task_blocked:['Needs investigation','遇到卡点'],
+        close_requested:['Closure requested','等派单方关闭'],closed:['Closed','已关闭'],
         uncertain:['Unconfirmed','待核实'],stopped:['Stopped','已停止'],
         awaiting_review:['To verify','待验收'],rework:['Needs rework','需返工'],verified:['Verified','已通过'],
         task_done:['Reported done','已回报完成'],returned:['Returned','退回或撤回'],
@@ -4914,15 +4971,17 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         for (const chain of taskChains(visible)) {
           const origin=chain[0],card=chain.at(-1),m=origin.message,update=card.updates.at(-1);
           const group=origin.group;
-          const at=Date.parse(card.review?.reviewedAt || update?.createdAt || card.message.createdAt);
-          const closed=['cancelled','denied'].includes(card.permission) || card.status==='task_declined';
+          const at=Date.parse(card.closure?.at || card.review?.reviewedAt || update?.createdAt || card.message.createdAt);
+          const closed=['cancelled','denied','closed'].includes(card.permission) || card.status==='task_declined';
           const stopped=closed || card.permission==='stopped';
           const checked=card.status==='task_done' && card.review?.verdict==='passed' && !card.unresolved;
           let lane=taskLane(card);
           if (card.unresolved || !Object.hasOwn(stages,card.status) && !['task_declined','task_accepted'].includes(card.status)) lane='uncertain';
+          else if (card.permission==='closed'||card.routing?.replacement) lane='closed';
           else if (closed) lane='returned';
           else if (stopped) lane='stopped';
           else if (card.permission==='waiting') lane='permission';
+          else if (card.closure?.state==='requested') lane='close_requested';
           else if (checked) lane='verified';
           else if (card.review?.verdict==='failed') lane='rework';
           const stale=['pending','task_working','task_blocked'].includes(lane) &&
@@ -4933,12 +4992,13 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           const from=savedFrom?.nickname||flowLabel(m.fromHandle,crew,m.fromMemberId);
           const to=savedTo?.nickname||flowLabel(m.toHandle,crew,card.recipientId);
           const next = card.unresolved ? t('Outcome unknown','上一步结果待核实')
-            : card.permission==='waiting' ? t('Waiting for permission','等待主人许可')
+            : card.permission==='waiting' || card.closure ? taskHint(card)
             : stopped ? taskHint(card)
             : card.review?.verdict==='failed' ? t('Verification failed','验收未通过')
             : checked ? t('Verified by ','已验收 · ')+from
             : lane==='awaiting_review' ? t('Waiting for '+from+' to verify','等 '+from+' 验收')
             : lane==='task_blocked' ? taskHint(card)
+            : card.routing?.unreachable ? taskHint(card)
             : stale ? t('Status unknown · ','状态未知 · ')+(Number.isFinite(at)?relTime(at):t('No update','暂无更新'))
             : lane==='uncertain' ? t('Status unknown','状态未知')
             : taskHint(card);
@@ -5119,7 +5179,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
       function flowSnapshotId(now,b) {
         return JSON.stringify([chinese,selectedGoal,selectedAgent,selectedLane,foldActivity,state.taskSearch,!!taskSyncedAt,Math.floor(now/30000),
           b.room.id,b.members.map(a=>[a.id,a.status,a.handle,a.listeningForMentions,a.persona]),b.myTaskModes?.map(x=>x.memberId),
-          taskCards.map(c=>[c.seq,c.updates.at(-1)?.id,c.permission,c.unresolved,c.queued,c.review?.verdict,c.shortTitle]),
+          taskCards.map(c=>[c.seq,c.updates.at(-1)?.id,c.permission,c.unresolved,c.queued,c.review?.verdict,c.shortTitle,c.closure,c.recheck,c.routing]),
           waitingTasks.map(q=>[q.ticket,q.deadline<=now])]);
       }
       function sizeTaskLanes() {
@@ -5171,7 +5231,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         const shortcuts=[...groups.values()].sort((a,b)=>a.title.localeCompare(b.title)||a.id.localeCompare(b.id));
         goals.innerHTML=goals.hidden?'':shortcuts.slice(0,5).map(g=>{
           const related=jobs.filter(j=>j.group?.id===g.id);
-          const count=related.filter(j=>!['verified','task_done','returned'].includes(j.lane)).length;
+          const count=related.filter(j=>!['verified','task_done','returned','closed','stopped'].includes(j.lane)).length;
           const label=escapeHtml(g.title+' · '+leader(g)+' · '+count+t(' open',' 项未结束'));
           return '<button type="button" data-goal-shortcut="'+escapeHtml(g.id)+'" title="'+label+'" aria-label="'+label+'">'+
             crewMark(crew.get(g.ownerId))+'<b>'+escapeHtml(g.title)+'</b><small>'+count+'</small></button>';
@@ -5218,7 +5278,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           if (match) {
             $('taskDetailModal')._returnFocus=findCard(match.id)||agentFilter;
             match.queue ? showWaiting(match.queue) : showTask(match.id);
-          } else if (!taskCards.some(c=>c.message.id===taskFocus)) closeDialog($('taskDetailModal'));
+          } else if (taskSyncedAt && !taskCards.some(c=>c.message.id===taskFocus)) closeDialog($('taskDetailModal'));
         }
         taskPaint=flowSnapshotId(now,b);
         clearTimeout(flowRefresh);
@@ -5251,6 +5311,39 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           t('Expires ','等候截止 ')+escapeHtml(new Date(q.deadline).toLocaleString())+'</div>';
         if (!$('taskDetailModal').classList.contains('open')) openDialog('taskDetailModal');
       }
+      function taskNextStep(card) {
+        const receiver=state.board.members.find(m=>m.id===card.recipientId);
+        const name=receiver?.persona?.nickname||card.message.toHandle;
+        const lead=state.board.members.find(m=>m.id===card.message.fromMemberId)?.persona?.nickname||card.message.fromHandle;
+        let title=taskHint(card), body='';
+        if(card.permission==='waiting') {
+          const auto=receiver?.agentTool==='codex' && !card.updates.length;
+          body=auto?t('Decide in the original private chat. Approval notifies this Agent to continue. No need to send a new task.',
+            '由接收方主人在原私聊里决定。批准后会通知原 Agent 继续，不用重新派单。'):
+            t('The owner decides in the original private chat. Check the task again after approval.',
+            '由接收方主人在原私聊里决定。批准后由原 Agent 核对任务继续。');
+        } else if(card.routing?.replacement)body=t('Closed after the original Agent was unreachable for 10 minutes. The new task needs its own review.',
+          '原 Agent 连续 10 分钟没有联系，也没有接单。旧单已关闭，接替任务单独验收。');
+        else if(card.permission==='closed')body=(card.closure?.summary||'')+
+          t(' · Closure does not count as delivery or verification.',' · 关闭未计为交付或验收。');
+        else if(['cancelled','denied','stopped'].includes(card.permission))body=t('No automatic restart.','不会自动继续。');
+        else if(card.unresolved)body=t(name+' needs to check the previous result before doing anything again.',
+          '由 '+name+' 查明上一步是否已成功，核实前不重做。');
+        else if(card.closure?.state==='requested')body=card.closure.summary+t(' · Only '+lead+' can close or return it.',
+          ' · 只有原派单方 '+lead+' 能关闭或退回。');
+        else if(card.status==='task_blocked')body=(card.closure?.state==='returned'?card.closure.summary+' · ':'')+
+          (card.recheck?t('One read-only check. Resume only if the issue is resolved and permission is valid.',
+          '只复查一次。卡点已解决且权限仍有效，才会接着做。'):
+          t(name+' checks the latest room updates. Resume when ready or request closure if resolved elsewhere.',
+          name+' 核对群里最新进展，解决后接着做。若其他人已解决，向 '+lead+' 申请关闭。'));
+        if(!body && card.routing && card.status==='pending' && card.permission==='allowed')body=card.routing.pinned?
+          t('Only '+name+' can accept this task. The sender will be notified after 10 minutes without contact.',
+            '这项任务只交给 '+name+'。连续 10 分钟联系不上且没有接单，会提醒派单方，不自动换人。'):
+          t('If the Agent remains unreachable for 10 minutes before accepting, one eligible substitute may take over.',
+            '连续 10 分钟联系不上且没有接单，会按原条件寻找替补，最多换一次。');
+        if(!body)return '';
+        return '<aside class="task-next"><b>'+escapeHtml(title)+'</b><p>'+escapeHtml(body)+'</p></aside>';
+      }
       function taskHistory(card) {
         const m = card.message;
         const events = [m, ...card.updates].map(item => {
@@ -5259,6 +5352,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
           return '<li data-stage="' + item.kind + '"><b>' + (initial ? t('Assigned', '已指派') : receiptLabel(item.kind)) +
             '</b><time>' + new Date(item.createdAt).toLocaleString() + '</time><p>' + escapeHtml(note) + '</p></li>';
         });
+        if(card.closure)events.push('<li><b>'+escapeHtml(taskHint(card))+'</b><time>'+
+          escapeHtml(new Date(card.closure.at).toLocaleString())+'</time><p>'+escapeHtml(card.closure.summary)+'</p></li>');
         if (card.review?.verdict) {
           events.push('<li data-stage="' + taskLane(card) + '"><b>' + reviewLabel(card) +
             '</b><time>' + new Date(card.review.reviewedAt).toLocaleString() + '</time></li>');
@@ -5272,7 +5367,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         const m = chain[0].message, latest = chain.at(-1);
         const files = card.updates.findLast(u => u.relatedScopes?.length)?.relatedScopes || m.relatedScopes;
         taskFocus = id;
-        const warning = ['waiting','cancelled','stopped'].includes(latest.permission) || latest.unresolved;
+        const note=taskNextStep(latest);
+        const warning = !note && (['waiting','cancelled','stopped'].includes(latest.permission) || latest.unresolved);
         const expanded = new Set(Array.from($('taskInfo').querySelectorAll('details[open]')).map(el=>el.dataset.roundId));
         const logs = !latest.review ? taskHistory(card) : chain.slice().reverse().map(round=>{
           const n = round.review.round;
@@ -5291,15 +5387,19 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
         const parent = origin && all.find(c=>c.seq===origin);
         const handoff = parent ? '<button class="key-link" type="button" data-flow-source="'+escapeHtml(parent.message.id)+'">'+
           t('Delegated from #','由任务 #')+escapeHtml(origin)+t('',' 转交')+' ›</button>' : '';
+        const change=latest.routing?.replacement??latest.routing?.previous??latest.closure?.replacement;
+        const related=change && all.find(c=>c.seq===change);
+        const linked=related?'<button type="button" class="key-link" data-flow-source="'+escapeHtml(related.message.id)+'">'+
+          (latest.routing?.previous?t('Original task #','原任务 #'):t('Replacement #','接替任务 #'))+escapeHtml(change)+' ›</button>':'';
         const shortTitle=chain[0].shortTitle;
         const title=shortTitle ? '<h3>'+escapeHtml(shortTitle)+'</h3><details class="preview-original" data-round-id="'+
           escapeHtml(m.id)+'"'+(expanded.has(m.id)?' open':'')+'><summary>'+
           t('Summary · Open the redacted original','摘要 · 查看脱敏任务原文')+'</summary><p>'+escapeHtml(m.body)+'</p></details>'
           : '<h3>'+escapeHtml(m.body)+'</h3>';
-        $('taskInfo').innerHTML = taskGroupLink(group) + handoff + '<div class="fc-card-pair"><span class="task-seq">#' +
+        $('taskInfo').innerHTML = taskGroupLink(group) + handoff + linked + '<div class="fc-card-pair"><span class="task-seq">#' +
           escapeHtml(chain[0].seq) + '</span>' + taskPerson(m.fromMemberId,m.fromHandle,m.addresses?.sender) + '<i>→</i>' +
           taskPerson(chain[0].recipientId,m.toHandle,m.addresses?.recipients?.[0]) + '</div>' + title +
-          (warning && latest.status !== 'pending' ? '<p class="hint">' + escapeHtml(taskHint(latest)) + '</p>' : '') +
+          note + (warning && latest.status !== 'pending' ? '<p class="hint">' + escapeHtml(taskHint(latest)) + '</p>' : '') +
           (files.length ? '<div class="hint">' + t('File hints','相关文件提示') + '</div><code>' + escapeHtml(files.join('\n')) + '</code>' : '') +
           logs;
         if (!$('taskDetailModal').classList.contains('open')) openDialog('taskDetailModal');

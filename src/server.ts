@@ -619,7 +619,21 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
           return sendJson(res, 200, store.ownerClaims.human(id,data));
         }
         if (req.method === 'GET' && pathname === '/api/human/network') {
-          return sendJson(res, 200, store.network.snapshot(id, reqUrl.searchParams.get('topology') === '1'));
+          return sendJson(res, 200, store.network.snapshot(id, reqUrl.searchParams.get('topology') === '1',reqUrl.searchParams.get('cards')==='1'));
+        }
+        if (req.method==='GET' && pathname==='/api/human/network/task') {
+          const ref=reqUrl.searchParams.get('ref')??'';
+          if(!/^[1-9]\d*$/.test(ref)||!Number.isSafeInteger(Number(ref)+1))
+            return sendJson(res,400,{error:'Expected a single task reference.'});
+          const job=store.permissions.row(Number(ref));
+          if(!job || !people.access(id,job.room))return sendJson(res,404,{error:'Task not found.'});
+          const [card]=store.taskPage(job.room,job.seq+1,true,1).tasks;
+          if(card?.seq!==job.seq || card.message.id!==job.message || card.recipientId!==job.receiver)
+            return sendJson(res,404,{error:'Task not found.'});
+          const mine=store.network.roomControls(id,job.room).some(x=>x.memberId===card.recipientId);
+          const {message,updates,...header}=card;
+          return sendJson(res,200,{...header,roomId:job.room,mine,from:message.fromMemberId,
+            latest:updates.at(-1)?.body,at:card.closure?.at??updates.at(-1)?.createdAt??message.createdAt});
         }
         if (req.method === 'GET' && pathname === '/api/human/network/watch') {
           if (!session) return sendJson(res,403,{error:'human_session_required'});
@@ -902,6 +916,27 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             return;
           }
           const taskView=reqUrl.searchParams.get('view');
+          const focus=reqUrl.searchParams.get('focus');
+          if(focus!==null){
+            if(taskView!=='dashboard'||before!==null||!/^[1-9]\d*$/.test(focus)||!Number.isSafeInteger(Number(focus)+1))
+              return sendJson(res,400,{error:'Expected one task number.'});
+            const read=(n:number)=>{
+              const [card]=store.taskPage(auth.room.id,n+1,true,1).tasks;
+              return card?.seq===n?card:undefined;
+            };
+            const match=read(Number(focus));
+            if(!match)return sendJson(res,404,{error:'Task not found.'});
+            const root=match.review?.root??match.seq;
+            const list=[];
+            let n:number|null=root;
+            while(n!==null && list.length<3){
+              const row:ReturnType<typeof read>=n===match.seq?match:read(n);
+              if(!row || (row.review?.root??row.seq)!==root)break;
+              list.push(row);n=row.review?.next??null;
+            }
+            if(!list.includes(match))return sendJson(res,404,{error:'Task not found.'});
+            return sendJson(res,200,{tasks:list,before:null});
+          }
           // Older servers can ignore the extra projection flag without bypassing
           // the existing dashboard redaction policy.
           const compact=taskView==='dashboard'&&reqUrl.searchParams.get('cards')==='1';
@@ -953,7 +988,9 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             return;
           }
           const result = req.method === 'GET'
-            ? reqUrl.searchParams.get('view') === 'receipt' ? taskReceipt(store, auth.member, seq) : assignedTask(store, auth.member, seq)
+            ? reqUrl.searchParams.get('view') === 'replacement' ? store.timeouts.replacement(auth.member,seq)
+              : reqUrl.searchParams.get('view') === 'context' ? store.continuity.context(auth.member, seq)
+              : reqUrl.searchParams.get('view') === 'receipt' ? taskReceipt(store, auth.member, seq) : assignedTask(store, auth.member, seq)
             : updateTask(store, auth.member, seq, (await readJsonBody(req) ?? {}) as Parameters<typeof updateTask>[3]);
           sendJson(res, result ? 200 : 404, result ?? { error: 'Task not found.' });
           return;
@@ -1143,7 +1180,10 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
               timedOut: false, version: currentRelease.id, pendingMemberRequests });
           }
           const stopRequests = memberRequests?.onRequest(auth.member.id, () => controller.abort());
+          const changes = mentionsOnly && reqUrl.searchParams.get('task_protocol')==='receipt-v1' &&
+            reqUrl.searchParams.get('include_task_changes')==='true';
           const resWait = await store.waitForEvents(auth.member, {
+            includeTaskChanges:changes,
             sinceSeq: sinceSeqRaw !== null ? Number.parseInt(sinceSeqRaw, 10) : undefined,
             timeoutSeconds: timeoutRaw !== null ? Number.parseInt(timeoutRaw, 10) : 25,
             onlyForMe,
@@ -1160,6 +1200,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
             signal: controller.signal,
           }).finally(() => stopRequests?.());
           if (!res.destroyed) sendJson(res, 200, mentionsOnly ? { ...resWait, mentionsOnly, version: currentRelease.id,
+            ...(changes && {taskRechecks:store.continuity.due(auth.member)}),
             ...(memberRequests && {pendingMemberRequests:memberRequests.notice(auth.member)}),
             ...(syncIntake && {taskPreference:store.intake.pending(auth.member)}) } : resWait);
           return;
@@ -1469,6 +1510,14 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         httpServer.once('error', reject);
         httpServer.listen(port, host, () => {
           httpServer.off('error', reject);
+          if(store.hosted) {
+            const timer=setInterval(()=>{
+              try{store.timeouts.tick();}
+              catch{ console.warn('Dispatch contact check deferred.'); }
+            },5000);
+            timer.unref();
+            activeIntervals.add(timer);
+          }
           const addr = httpServer.address();
           const actualPort = typeof addr === 'object' && addr ? addr.port : port;
           const displayHost = host === '0.0.0.0' ? 'localhost' : host;

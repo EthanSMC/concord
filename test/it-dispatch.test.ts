@@ -102,7 +102,7 @@ async function setup(t: TestContext, spec:object=plan) {
     tracing = false;
     return JSON.parse(stdout);
   }
-  return {sender,worker,planId,dispatch,status,tasks,offer,calls,recovery,restart,dropReply:()=>{drop=true;}};
+  return {sender,worker,planId,dispatch,status,tasks,offer,calls,recovery,restart,agent,tick:()=>store.timeouts.tick(),dropReply:()=>{drop=true;}};
 }
 
 test('Concord it retries a no-match step only when named, then follows one real capability-selected task through review',async t=>{
@@ -284,4 +284,35 @@ test('an immediate public plan still needs the initiating conversation to verify
   assert.equal(tasks()[0].review?.verdict,null);
   await sender.invoke(['it','review',planId,'copy'],{pass:true,evidence:'Reproduced expired invitation and checked.' ,receipt:review.reviewToken});
   assert.equal(tasks()[0].review?.verdict,'passed');
+});
+
+for(const named of [false,true])test('an unreachable '+(named?'named agent with fallback':'capability match')+' is replaced once without skipping independent review',async t=>{
+  const item={...plan.steps[0],...(named?{to:'worker/codex',fallback:plan.steps[0].requirements,requirements:undefined}:{})};
+  const f=await setup(t,{...plan,autoFollow:true,steps:[item]});
+  const {worker,agent,offer,dispatch,tick,status,tasks,sender,planId}=f;
+  const spare=await agent('spare');
+  await spare.invoke(['task-mode','full_access','--except']);
+  if(!named)await offer();
+  const sent=await dispatch(), first=sent.steps[0].seq;
+  assert(first);
+  const instant=Date.now()+601000;
+  const clock=t.mock.method(Date,'now',()=>instant);
+  await spare.invoke(['checkin','Available','--offer','review.ui','--slots','1','--runtime']);
+  tick();tick();
+  clock.mock.restore();
+  const latest=await status();
+  assert.equal(tasks().length,2);
+  const n=latest.steps[0].seq;
+  assert(n>first);
+  assert.equal(latest.steps[0].owner,spare.handle);
+  assert.equal((await worker.invoke(['task',String(first),'start'])).status,'cancelled');
+  await spare.invoke(['task',String(n),'start']);
+  await spare.invoke(['task',String(n),'finish','--json'],{summary:'Verified',result:'Check for sender review'});
+  const next=await status();
+  assert.equal(next.steps[0].state,'review_required');
+  assert.equal(next.steps[0].seq,n);
+  const result=await sender.invoke(['it','review',planId,'copy'],{
+    receipt:next.steps[0].reviewToken,pass:true,evidence:'Checked the target independently'});
+  assert.equal(result.steps[0].state,'accepted');
+  assert.equal(tasks().length,2);
 });

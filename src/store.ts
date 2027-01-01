@@ -11,6 +11,8 @@ import { Proposals, type IssuePublisher } from './proposals.js';
 import { feedbackRole } from './assignments.js';
 import { Delegations } from './signing/registry.js';
 import { TaskIntake } from './task-intake.js';
+import { TaskTimeouts } from './task-timeouts.js';
+import { TaskContinuity } from './task-continuity.js';
 import { TaskPermissions } from './task-permissions.js';
 import { TaskReviews } from './task-reviews.js';
 import { CapabilityDirectory } from './capabilities.js';
@@ -128,6 +130,8 @@ export class ChannelStore {
   readonly ownerClaims: OwnerClaims;
   readonly delegations: Delegations;
   readonly intake: TaskIntake;
+  readonly timeouts: TaskTimeouts;
+  readonly continuity: TaskContinuity;
   readonly permissions: TaskPermissions;
   private readonly proposals: Proposals;
   public readonly events: ChannelEventBus;
@@ -179,6 +183,8 @@ export class ChannelStore {
     this.delegations = new Delegations(this.db, this);
     this.intake = new TaskIntake(this.db, this);
     this.permissions = new TaskPermissions(this.db, this);
+    this.timeouts = new TaskTimeouts(this.db,this);
+    this.continuity = new TaskContinuity(this.db,this);
     this.reviews = new TaskReviews(this.db, this);
     this.workRouting = new WorkRouting(this.db, this);
     this.workQueue = new WorkQueue(this.db, this);
@@ -717,9 +723,14 @@ export class ChannelStore {
       enabled ? 'Accepting tasks' : 'Task intake closed', { memberId: m.id, acceptsTasks: enabled }, events);
   }
 
-  permissionChanged(m:Member,seq:number,events:ChannelEvent[]) {
+  permissionChanged(m:Member,seq:number,events:ChannelEvent[],approvalVersion?:number) {
     this.recordEvent(m.roomId,'room_updated',m.handle,m.handle,'Task permission updated',
-      {authorizedTask:seq,recipient:m.id},events);
+      {authorizedTask:seq,recipient:m.id,...(approvalVersion && {approvalVersion})},events);
+  }
+
+  taskChanged(m:Member,seq:number,change:string,summary:string,recipient:string,events:ChannelEvent[]) {
+    return this.recordEvent(m.roomId,'room_updated',m.handle,null,'Task #'+seq+' · '+summary,
+      {taskChange:seq,change,summary,recipient},events);
   }
 
   reviewChanged(m:Member,seq:number,events:ChannelEvent[]) {
@@ -1473,7 +1484,7 @@ export class ChannelStore {
   // Page the assignments themselves. A result may be thousands of chat
   // messages newer than its parent. Only typed progress from its assignee
   // belongs to the card. Never expose the private execution record here.
-  taskPage(roomId: string, before = Number.MAX_SAFE_INTEGER, dashboard = false, pageSize:12|50 = 50) {
+  taskPage(roomId: string, before = Number.MAX_SAFE_INTEGER, dashboard = false, pageSize:1|12|50 = 50) {
     // Event numbers are the task IDs used to match goals and receipts.
     // The message sequence is a separate cursor for the chat history.
     const rows = this.db.prepare(
@@ -1504,7 +1515,9 @@ export class ChannelStore {
         ...(group && {group}), ...(rule?.parent && {parentSeq:rule.parent}),
         ...(queuedEntry && {ticket:queuedEntry.ticket,enqueuedAt:queuedEntry.created}),
         ...(review && {review}),
-        ...(rule && {permission:this.permissions.state(rule),unresolved:this.permissions.unresolved(rule.seq)}),
+        ...(rule && {permission:this.permissions.state(rule),unresolved:this.permissions.unresolved(rule.seq),
+          routing:this.timeouts.info(rule.seq),
+          ...this.continuity.publicState(rule,updates.at(-1)?.kind??'pending')}),
         queued: !updates.length && this.queued.has(message.id) };
     });
     return { tasks, before: more ? tasks.at(-1)!.seq : null,
@@ -1713,6 +1726,7 @@ export class ChannelStore {
       includeReceipts?: boolean;
       includePlanReceipts?: boolean;
       includeTaskPermissions?: boolean;
+      includeTaskChanges?: boolean;
       syncIntake?: boolean;
       includeOwnResponses?: boolean;
       includeDialogReplies?: boolean;
@@ -1766,6 +1780,8 @@ export class ChannelStore {
         if (planChange(ev)) return true;
         if (options.syncIntake && ev.type === 'room_updated' && ev.payload.memberId === member.id &&
             typeof ev.payload.acceptsTasks === 'boolean') return true;
+        if (options.includeTaskChanges && ev.type==='room_updated' && ev.payload.recipient===member.id &&
+            Number.isSafeInteger(ev.payload.taskChange)) return true;
         if (options.includeTaskPermissions && ev.type==='room_updated' && ev.payload.recipient===member.id &&
             Number.isSafeInteger(ev.payload.authorizedTask)) return true;
         // A listener can retract one of its own pending notifications as
@@ -1915,7 +1931,7 @@ export class ChannelStore {
   agentOverview(roomId: string, agent?: string, snapshot?: BoardSnapshot, viewer?:string) {
     if (snapshot && snapshot.room.id !== roomId) throw new InputError('Room mismatch.');
     return agentWork(this.db, roomId, snapshot?.members ?? this.displayMembers(roomId,viewer),
-      snapshot?.activeClaims ?? this.listActiveClaims(roomId), this.queued, agent);
+      snapshot?.activeClaims ?? this.listActiveClaims(roomId), this.queued, agent,this.permissions);
   }
 
   agentBrief(member: Member, query: BriefQuery = {}) {

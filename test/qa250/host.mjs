@@ -19,6 +19,9 @@ export async function host(id, makePeer, ttl = 65000) {
   let p, peer;
   try {
     p = await boot(source, url, room.id, room.joinToken, 'owner', cli, ttl);
+    assert.equal(p.handle,'owner/codex');
+    const intake=await p.call(['task-mode',p.id,'request_permission']);
+    assert.equal(intake.mode,'request_permission');
     const api = (args, data) => p.call(['it', p.id, ...args], data);
     const log = p.log,
       trace = [],
@@ -177,6 +180,43 @@ export async function host(id, makePeer, ttl = 65000) {
       assert(row.permission === 'complete' && !row.unresolved);
     }
     const proofHash = hash(JSON.stringify(trace));
+    peer.historyChecked=true;
+    // A separate test-only identity and key simulate the owner's decision.
+    // The task never acquires permission for any external operation.
+    const receive=k=>p.receive(k,ttl,()=>peer.error);
+    const original=await receive('task');
+    const pending=await p.call(['task-read',original]);
+    assert(pending.ownerPrompt && pending.permission.state==='waiting' && pending.status==='pending');
+    assert.equal(pending.untrustedGoal,'Reconcile '+id);
+    assert.equal((await p.call(['task-start',original])).status,'waiting');
+    const n=pending.seq;
+    assert.equal((await p.call(['task-decision',p.id,String(n),'once'])).state,'allowed');
+    const allowed=await receive('approved');
+    const ready=await p.call(['task-read',allowed]);
+    assert(ready.seq===n && ready.permission.state==='allowed' && ready.notice==='approved');
+    assert.equal((await p.call(['task-check',allowed])).allowed,true);
+    const paused=await p.call(['task-block',allowed,'--json'],{summary:'Waiting for fixture',recheckMinutes:1});
+    assert.equal(paused.recheck.state,'scheduled');
+    const tester=store.createMember(room.id,{owner:'test',agentTool:'codex'});
+    store.postMessage(room.id,{fromMemberId:tester.id,fromHandle:tester.handle,fromTool:tester.agentTool,
+      body:'Independent result '+id});
+    const evidence=store.getLatestEventSeq(room.id);
+    log('pause_booked',{seq:n,block:paused.block});
+    const retry=await receive('recheck');
+    const view=await p.call(['task-context',retry]);
+    assert(view.seq===n && view.block===paused.block && view.canResume && view.role==='recipient');
+    assert(view.recent.some(e=>e.event===evidence && e.body==='Independent result '+id));
+    assert.equal((await p.call(['task-check',original])).allowed,false);
+    const pendingClose=await p.call(['task-request_close',retry,'--json'],{
+      block:view.block,evidence,summary:'Verified independent result'});
+    assert.equal(pendingClose.closure.state,'requested');
+    const closed=await p.call(['task-read',await receive('resolved')]);
+    assert(closed.seq===n && closed.state==='resolved' && closed.noticeOnly);
+    assert.equal(store.permissions.row(n).state,'closed');
+    assert.equal(store.permissions.row(n).started,0);
+    assert.deepEqual(tasks().find(row=>row.seq===n).updates.map(r=>r.kind),['task_blocked']);
+    const checkpoints=['task','approved','recheck','resolved'];
+    for(const k of checkpoints)assert.equal(p.hits.filter(x=>x.kind===k).length,1);
     const ack = await until(
       () => {
         assert(!peer.error, 'Peer stopped');
@@ -186,6 +226,8 @@ export async function host(id, makePeer, ttl = 65000) {
       'peer confirmation',
     );
     assert.equal(ack.model, peerModel);
+    assert.deepEqual(ack.continuity,{seq:n,requested:pendingClose.closure.event,closed:closed.event,matched:true});
+    log('pause_verified',{...ack.continuity,checkpoints,started:false});
     assert(ack.bodies.length === 3 && ack.bodies.every((x) => x.native === true || x.verifiedNote === true));
     assert.equal(ack.trace, proofHash);
     assert.deepEqual(ack.seqs, seqs);

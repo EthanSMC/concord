@@ -55,9 +55,12 @@ try {
             '/api/register': 'register',
             '/api/messages': 'sample',
             '/api/agent/task-intake': 'intake',
+            '/api/agent/delegate':'reverse',
             '/api/agent/checkin': 'offer',
             '/api/agent/wait': 'wait',
           }[u.pathname];
+      if(route==='task' && u.search==='?view=context')route='context';
+      if(route==='task' && u.search==='?view=receipt')route='receipt';
       if(route==='register'&&req.headers.authorization==='Bearer '+shadowInvite)route='mirror';
       const expected=route==='register'?invite:route==='mirror'?shadowInvite:route==='sample'?shadowTokens[0]:session;
       if(!expected||req.headers.authorization!=='Bearer '+expected)return reject();
@@ -81,6 +84,7 @@ try {
         assert.equal(body.sessionProof?.service,'http://127.0.0.1:'+proxy.address().port);
         assert.equal(body.sessionProof?.roomId,route==='register'?meta.room:meta.other);
       }
+      if(route==='reverse')assert.deepEqual(body,{to:'owner/codex',task:'Reconcile '+id,requestId:'pause-'+id});
       if(route==='sample')assert(req.method==='POST'&&body.requestId==='one-synthetic-ping');
       if (route === 'offer') assert.deepEqual(body, body?.availability===null
         ? {task:'Regression finished',availability:null} : {
@@ -89,7 +93,7 @@ try {
       const { data, status } = await forward({
         route,
         body,
-        ...(route === 'task' && { seq: Number(match[1]) }),
+        ...(match && { seq: Number(match[1]) }),
         ...(route === 'wait' && { since: Number(u.searchParams.get('since_seq')) }),
       });
       assert([200, 201].includes(status));

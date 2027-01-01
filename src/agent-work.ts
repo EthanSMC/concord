@@ -1,3 +1,4 @@
+import type { TaskPermissions } from './task-permissions.js';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Claim, PublicMember } from './types.js';
 import { redactCredentials } from './brief.js';
@@ -12,12 +13,12 @@ const clean = (text: unknown, limit = 320) => {
 };
 
 type Job = {
-  ref: number; state: 'queued' | 'assigned' | 'accepted' | 'declined' | 'working' | 'blocked' | 'done';
+  ref: number; state: string;
   title: string; at: string; detail: string;
 };
 
 export function agentWork(db: DatabaseSync, roomId: string, members: PublicMember[], claims: Claim[],
-  queued: ReadonlyMap<string, Set<string>>, filter?: string) {
+  queued: ReadonlyMap<string, Set<string>>, filter?: string, permissions?:TaskPermissions) {
   if (filter !== undefined && (!filter.trim() || filter.length > 160)) {
     throw new InputError('Specify an agent handle or member ID.');
   }
@@ -54,11 +55,14 @@ export function agentWork(db: DatabaseSync, roomId: string, members: PublicMembe
       target == null ? null : selected[0]?.id ?? '');
   for (const row of assignments) {
     const recipient = String(row.recipient);
-    const state = row.kind === 'task_accepted' ? 'accepted' : row.kind === 'task_declined' ? 'declined'
+    const latest = row.kind === 'task_accepted' ? 'accepted' : row.kind === 'task_declined' ? 'declined'
       : row.kind === 'task_working' ? 'working' : row.kind === 'task_blocked' ? 'blocked'
       : row.kind === 'task_done' ? 'done' : queued.get(String(row.id))?.has(recipient) ? 'queued' : 'assigned';
+    const rule=permissions?.row(Number(row.ref));
+    const current=rule&&permissions?.publicStatus(rule,latest);
+    const state=current?.state??latest;
     const entries = jobs.get(recipient) ?? [];
-    entries.push({ ref: Number(row.ref), state, title: clean(row.title), at: String(row.at), detail: clean(row.detail) });
+    entries.push({ ref: Number(row.ref), state, title: clean(row.title), at:current?.closure?.at??String(row.at), detail:clean(current?.closure?.summary??row.detail) });
     jobs.set(recipient, entries);
   }
 
@@ -75,7 +79,7 @@ export function agentWork(db: DatabaseSync, roomId: string, members: PublicMembe
         scope: redactCredentials(c.scope), intent: clean(c.intent), expiresAt: c.expiresAt,
       }));
     const tasks = jobs.get(m.id) ?? [];
-    const waiting = tasks.find(a => a.state === 'assigned' || a.state === 'queued');
+    const waiting = tasks.find(a => a.state === 'assigned' || a.state === 'queued' || a.state === 'waiting');
     const progress = tasks.find(a => a !== waiting);
     const at = checkin ? String(checkin.created_at) : null;
     const report = at ? {
@@ -88,7 +92,7 @@ export function agentWork(db: DatabaseSync, roomId: string, members: PublicMembe
       work = { state: progress.state, source: 'task', at: progress.at, title: progress.title,
         ref: progress.ref, ...(progress.state === 'blocked' && { reason: progress.detail }) };
     }
-    if (waiting && ['unreported', 'idle', 'done', 'declined'].includes(work.state) && (!work.at || waiting.at >= work.at)) {
+    if (waiting && ['unreported', 'idle', 'done', 'declined','resolved','reassigned','cancelled','stopped'].includes(work.state) && (!work.at || waiting.at >= work.at)) {
       work = { state: waiting.state, source: 'assignment', at: waiting.at, title: waiting.title, ref: waiting.ref };
     }
     return {

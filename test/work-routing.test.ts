@@ -257,3 +257,103 @@ test('checkin and work lookup through MCP respect blacklists, TTL and disclosure
   assert((await call({...offer,host:'secret'})).isError);
   assert(!JSON.stringify(store.joinSnapshot(room.id)).includes('availableSlots'));
 });
+
+test('ten minutes without contact transfers once and the old request never grants a second start',t=>{
+  const {store,room,from,a,b,first,second,publish,send}=fixture(t);
+  first.mode('full_access',[from]);
+  second.mode('request_permission');
+  let now=Date.now()+500;
+  t.mock.method(Date,'now',()=>now);
+  publish(a);
+  const {seq}=selected(send('transfer-me',{profile:'review',platform:'macos'}));
+  now+=599999;
+  publish(b);
+  store.timeouts.tick();
+  assert.equal(taskReceipt(store,from,seq)?.routing?.replacement,undefined);
+  now++;
+  store.timeouts.tick();
+  const old=taskReceipt(store,from,seq)!;
+  assert.equal(old.permission,'cancelled');
+  const next=old.routing!.replacement!;
+  assert(next>seq);
+  assert.equal(taskReceipt(store,from,next)?.permission,'waiting');
+  assert.equal(taskReceipt(store,from,next)?.recipientId,b.id);
+  assert.equal(taskReceipt(store,from,next)?.routing?.previous,seq);
+  assert.equal(store.timeouts.replacement(a,seq),null);
+  assert.equal(store.timeouts.replacement(from,seq)?.seq,next);
+  assert.throws(()=>updateTask(store,a,seq,{action:'start'}));
+  assert.throws(()=>updateTask(store,b,next,{action:'start'}));
+  assert.equal(selected(send('transfer-me',{profile:'review',platform:'macos'})).seq,seq);
+  second.decide(next,'once');
+  now+=650000;
+  publish(a);
+  store.timeouts.tick();
+  store.timeouts.tick();
+  assert.equal(store.taskPage(room.id).tasks.length,2);
+  assert.equal(updateTask(store,b,next,{action:'start'})?.status,'task_working');
+  assert.equal(store.timeouts.info(seq)?.replacement,next);
+});
+
+test('pinned, pending approval, accepted, unresolved and paused tasks cannot silently change receiver',t=>{
+  const {store,room,a,b,from,first,second,send,publish}=fixture(t);
+  let now=Date.now()+200;
+  t.mock.method(Date,'now',()=>now);
+  first.mode('request_permission');
+  second.mode('full_access',[from]);
+  const named=(requestId:string,fallback?:object)=>selected(submitTask(store,from,{
+    to:a.handle,task:'Keep signer',requestId,...(fallback && {fallback})})).seq;
+  const pinned=named('pinned'),waiting=named('consent',review),accepted=named('accepted',review),
+    blocked=named('onhold',review),running=named('attempted',review);
+  assert.throws(()=>named('pinned',review));
+  for(const n of [pinned,accepted,blocked,running])first.decide(n,'once');
+  updateTask(store,a,accepted,{action:'accept'});
+  updateTask(store,a,blocked,{action:'block',summary:'Needs sign-off'});
+  updateTask(store,a,running,{action:'start'});
+  store.permissions.check(a,running,'begin','external');
+  now+=600000;
+  publish(b,{availableSlots:10});
+  store.timeouts.tick();
+  const watermark=store.getLatestEventSeq(room.id);
+  store.timeouts.tick();
+  assert.equal(store.getLatestEventSeq(room.id),watermark);
+  for(const n of [pinned,waiting,accepted,blocked,running])assert.equal(store.timeouts.info(n)?.replacement,undefined);
+  assert.equal(store.timeouts.info(pinned)?.unreachable,true);
+  assert.equal(store.timeouts.info(waiting)?.unreachable,undefined);
+  assert.equal(taskReceipt(store,from,waiting)?.permission,'waiting');
+  first.decide(waiting,'once');
+  store.timeouts.tick();
+  assert.equal(store.timeouts.info(waiting)?.replacement,undefined);
+  now+=600000;
+  publish(b);
+  store.timeouts.tick();
+  assert(store.timeouts.info(waiting)?.replacement);
+  assert.equal(store.timeouts.info(pinned)?.replacement,undefined);
+});
+
+test('an explicit substitute must satisfy the requested environment, contact resets the deadline and late accept wins safely',t=>{
+  const {store,room,a,b,from,first,second,publish}=fixture(t);
+  first.mode('full_access',[from]);second.mode('full_access',[from]);
+  let now=Date.now()+100;
+  t.mock.method(Date,'now',()=>now);
+  const assign=(requestId:string)=>selected(submitTask(store,from,{to:a.handle,task:'Run tests',requestId,
+    reviewMode:'review',group:{id:randomUUID(),title:'Cross-platform QA'},fallback:{profile:'review',platform:'windows'}})).seq;
+  const one=assign('first'),two=assign('second');
+  now+=599999;
+  updateTask(store,a,one,{action:'queued'});
+  now+=1;
+  publish(b);
+  store.timeouts.tick();
+  assert.equal(store.timeouts.info(two)?.unreachable,true);
+  assert.equal(store.timeouts.info(one)?.unreachable,undefined);
+  updateTask(store,a,two,{action:'accept'});
+  now+=599999;
+  publish(b,{platform:'windows'});
+  store.timeouts.tick();
+  const next=store.timeouts.info(one)!.replacement!;
+  assert(next>one);
+  assert.equal(store.reviews.get(next)?.root,next);
+  assert.equal(store.reviews.get(next)?.verdict,null);
+  assert.equal(store.taskGroups.forTask(room.id,one)?.id,store.taskGroups.forTask(room.id,next)?.id);
+  assert.equal(store.timeouts.info(two)?.replacement,undefined);
+  assert.equal(taskReceipt(store,from,two)?.status,'task_accepted');
+});

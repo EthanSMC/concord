@@ -176,8 +176,8 @@ function createRoomWorkspace(network) {
   const workText = w =>
     w.state === 'waiting'
       ? active?.people.get(w.to?.memberId)?.control
-        ? t('Waiting for you', '等你确认')
-        : t('Awaiting approval', '等待确认')
+        ? t('Waiting for you', '等你批准')
+        : t('Awaiting approval', '等待批准')
       : w.state === 'unreported'
         ? t('No report', '未上报')
         : w.state === 'last_report'
@@ -401,10 +401,14 @@ function createRoomWorkspace(network) {
         pair(j) +
         '</div>' +
         timeline(j) +
-        (j.state === 'waiting' || j.state === 'stopped' || j.state === 'cancelled' || j.state === 'unknown'
+        (['waiting','stopped','cancelled','unknown','blocked','close_requested','resolved','reassigned'].includes(j.state)
           ? '<p class="rw-callout">' +
             {
-              waiting: t('The recipient’s owner can approve this in private.', '等待接收方主人在原私聊确认。'),
+              waiting: t('The recipient’s owner decides in private.', '由接收方主人在原对话里批准或拒绝。'),
+              blocked:who(j.to.memberId)+t(' checks the latest status.',' 负责排查，先核对群里最新进展。'),
+              close_requested:t('Only the sender can close it.','等原派单方核对并关闭。'),
+              resolved:t('Resolved elsewhere.','已由其他方式解决。'),
+              reassigned:t('Work reassigned.','分工已调整。'),
               stopped: t('Stopped. Explicit permission is required to resume.', '权限已变更，继续前需重新确认。'),
               cancelled: t('The sender withdrew this task.', '发起方已撤回。'),
               unknown: t('The last action needs verification.', '上一步的执行结果有待核实。'),
@@ -587,6 +591,8 @@ function createRoomWorkspace(network) {
   }
   const jobState = card => {
     const saved = active?.jobs.get(card.seq);
+    if (card.permission==='closed')return {state:card.closure?.state||'stopped'};
+    if(card.closure?.state==='requested')return {state:'close_requested'};
     if (saved && saved.messageId === card.message.id) return saved;
     const status = card.status === 'pending' ? (card.queued ? 'queued' : 'assigned') : card.status.replace('task_', '');
     return {
@@ -618,8 +624,8 @@ function createRoomWorkspace(network) {
     const filters = [
       ['all', t('All', '全部')],
       ['tasks', t('Tasks only', '只看任务')],
-      ['waiting', t('Waiting', '待确认')],
-      ['blocked', t('Blocked', '受阻')],
+      ['waiting', t('Waiting', '等待批准')],
+      ['blocked', t('Blocked', '遇到卡点')],
       ['running', t('In progress', '进行中')],
       ['done', t('Reported', '已回报')],
     ];

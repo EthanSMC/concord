@@ -873,3 +873,25 @@
   #concord-net-home .cn-wire-hint {font-size:11px;}
 }
 #concord-net-home g[data-pending=true] .cn-wire { stroke-dasharray:4 4; }
+
+#concord-net-home :is(#cn-attention,#cn-sync) {
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 16px 20px;
+  margin: 0 0 18px;
+  color: var(--sub);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+}
+#concord-net-home #cn-attention { background: var(--canvas); }
+#concord-net-home :is(.cn-attention-title,.cn-attention-actions,#cn-sync) {
+  display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px;
+}
+#concord-net-home .cn-attention-title strong {color:var(--violet)}
+#concord-net-home #cn-attention h2 {margin:4px 0;color:var(--ink);font-size:17px;line-height:1.4}
+#concord-net-home #cn-attention p {margin:8px 0;}
+#concord-net-home #cn-attention small {font-size:13px;}
+#concord-net-home .cn-attention-actions {justify-content:flex-start; margin-top:8px;}
+#concord-net-home #cn-sync {padding:8px 14px;background:var(--amberbg);color:var(--orange)}
+#concord-net-home :is(#cn-attention,#cn-sync) button {min-height:36px;display:inline-flex;align-items:center;gap:5px;}

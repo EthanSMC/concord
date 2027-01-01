@@ -15,6 +15,7 @@ function changeHint(e:ChannelEvent) {
   return {seq,type,actorHandle,...(type==='claim_conflict' && {summary:e.summary,createdAt:e.createdAt}),
     payload:{...(m?.kind&&{message:{kind:m.kind}}),
       ...(!!e.payload.reviewedTask&&{reviewedTask:true}),
+      ...(!!e.payload.taskChange&&{taskChange:true}),
       ...(!!e.payload.authorizedTask&&{authorizedTask:true}),
       ...(!!e.payload.queueChanged&&{queueChanged:true})}};
 }

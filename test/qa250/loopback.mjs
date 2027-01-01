@@ -7,7 +7,7 @@ import { createMailbox } from './mailbox.mjs';
 
 export async function loopback(root, ready, drop) {
   const fresh = () => randomBytes(32).toString('hex');
-  const binding = { ...ready, host: fresh(), mini: fresh(), expiresAt: Date.now() + 180000 };
+  const binding = { ...ready, host: fresh(), mini: fresh(), expiresAt: Date.now() + 300000 };
   const tokens = { host: fresh(), mini: fresh() },
     key = randomBytes(32);
   const db = createMailbox({ binding, tokens, file: join(root, 'store.db') });
