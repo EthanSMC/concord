@@ -961,6 +961,78 @@ test('a pinned checkout is revalidated after each read even if the project index
   assert.equal(swaps, roomQueries.length);
 });
 
+for (const scenario of ['room round trip', 'local origin round trip', 'interleaved chat', 'lost history']) {
+  test('a room read checks the complete project interval during ' + scenario, async (t) => {
+    const repo = 'https://github.com/example/verified',
+      other = 'https://github.com/example/alternate';
+    const f = await setup(t, 'grokbot', repo);
+    f.store.updateRoom(f.room.id, { repoUrl: repo });
+    const second = f.store.createRoom('separate room');
+    await f.bind();
+    const request = globalThis.fetch;
+    let during = false,
+      changes = 0;
+    t.mock.method(globalThis, 'fetch', async (url: string, opts: any) => {
+      const path = String(url).slice(f.url.length);
+      if (
+        !during ||
+        !String(url).startsWith(f.url + '/') ||
+        !(path.startsWith('/api/board?') || path.startsWith('/api/agent/observe?') || path === '/api/messages')
+      )
+        return request(url, opts);
+      during = false;
+      changes++;
+      if (scenario === 'room round trip' || scenario === 'lost history')
+        f.store.updateRoom(f.room.id, { repoUrl: other });
+      if (scenario === 'local origin round trip') execFileSync('git', ['remote', 'set-url', 'origin', other]);
+      if (scenario === 'interleaved chat') {
+        for (let i = 0; i < 42; i++) f.store.updateRoom(second.id, { repoUrl: i % 2 ? repo : other });
+        // Text resembling an event is not an administrative event.
+        f.post('Updated the project repository');
+        f.store.updateRoom(f.room.id, { name: 'A renamed room' });
+      } else f.post('temporary fixture marker');
+      const response = await request(url, opts);
+      await response.clone().arrayBuffer();
+      if (scenario === 'room round trip' || scenario === 'lost history')
+        f.store.updateRoom(f.room.id, { repoUrl: repo });
+      if (scenario === 'local origin round trip') execFileSync('git', ['remote', 'set-url', 'origin', repo]);
+      if (scenario === 'lost history') for (let i = 0; i < 44; i++) f.post('ordinary room event ' + i);
+      return response;
+    });
+    for (const [action, ...args] of roomQueries) {
+      during = true;
+      if (scenario === 'interleaved chat') assert(await f.cli(action!, args));
+      else
+        await assert.rejects(
+          f.cli(action!, args),
+          scenario === 'lost history'
+            ? /project_history_unverified/
+            : scenario === 'local origin round trip'
+              ? /checkout_changed/
+              : /room_project_changed/,
+        );
+      assert(!during);
+      assert(await f.cli(action!, args));
+    }
+    assert.equal(changes, roomQueries.length);
+    assert.equal(f.messages.length, 0);
+  });
+}
+
+test('a room read does not expose a board whose own project contradicts a stable preflight', async (t) => {
+  const f = await setup(t);
+  await f.bind();
+  const request = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (url: string, opts: any) => {
+    const result = await request(url, opts);
+    if (String(url) !== f.url + '/api/board?mentions=true') return result;
+    const body = (await result.json()) as any;
+    body.room.repoUrl = 'https://github.com/example/other';
+    return Response.json(body);
+  });
+  await assert.rejects(f.cli('board'), /room_project_changed/);
+});
+
 test('a pinned checkout with a mid-read room project change withholds the response until recovery', async (t) => {
   const repo = 'https://github.com/example/verified';
   const f = await setup(t, 'grokbot', repo);

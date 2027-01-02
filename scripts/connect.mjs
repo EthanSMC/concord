@@ -1457,6 +1457,75 @@ async function verifiedHookWorkspace(dir, id, base, api, unbound = false, origin
   return { id, session: live.saved, board, member, workspace: project.mode };
 }
 
+// Track local metadata only. A remote can be changed and restored while
+// the response is in flight. Neither paths nor Git configuration leave here.
+function hookCheckoutStamp(cwd, workspace) {
+  if (workspace !== 'checkout') return null;
+  try {
+    const top = readProjectGit(cwd, ['rev-parse', '--show-toplevel']);
+    const common = readProjectGit(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+    if (!top || !common) throw Error();
+    return [join(top, '.git'), join(common, 'config')]
+      .map((file) => {
+        const stat = lstatSync(realpathSync(file), { bigint: true });
+        return [stat.dev, stat.ino, stat.ctimeNs, stat.mtimeNs, stat.size].join(':');
+      })
+      .join('/');
+  } catch {
+    throw Error('checkout_changed. Verify the original Git checkout before reading again.');
+  }
+}
+
+// The existing member board includes a suffix of this room's event log.
+// Sequence numbers are global, so events in other rooms can leave gaps.
+// A repository change is an administrative room event, never message text.
+function verifyHookReadInterval(before, after, path, result) {
+  const first = before.latestSeq,
+    last = after.latestSeq;
+  const incomplete = () => {
+    throw Error(
+      'project_history_unverified. Room changes no longer cover this read. Check the project and retry the original read later.',
+    );
+  };
+  if (!Number.isSafeInteger(first) || first < 0 || !Number.isSafeInteger(last) || last < first) incomplete();
+  if (first !== last) {
+    const events = after.recentEvents;
+    if (
+      !Array.isArray(events) ||
+      !events.length ||
+      events.at(-1)?.seq !== last ||
+      events.some(
+        (e, i) =>
+          !Number.isSafeInteger(e?.seq) ||
+          e.seq <= 0 ||
+          e.roomId !== before.room.id ||
+          typeof e.type !== 'string' ||
+          typeof e.actorHandle !== 'string' ||
+          (i > 0 && e.seq <= events[i - 1].seq),
+      )
+    )
+      incomplete();
+    if (events.some((e) => e.seq > first && e.type === 'room_updated' && e.actorHandle === 'admin'))
+      throw Error('room_project_changed. Check the room project before reading again.');
+    // A missing boundary might hide an earlier change, even with equal URLs.
+    if (!events.some((e) => e.seq === first) && events[0].seq !== first + 1) incomplete();
+  }
+  if (path === '/api/board?mentions=true') {
+    checkAccess(
+      result?.room?.id === before.room.id && result.currentMember?.id === before.currentMember.id,
+      'wrong_session',
+    );
+    checkAccess(result.room.repoUrl === before.room.repoUrl, 'room_project_changed');
+    if (!Number.isSafeInteger(result.latestSeq) || result.latestSeq < first || result.latestSeq > last) incomplete();
+  }
+  if (result?.roomId !== undefined) checkAccess(result.roomId === before.room.id, 'wrong_room');
+  if (Array.isArray(result?.messages))
+    checkAccess(
+      result.messages.every((m) => m.roomId === before.room.id),
+      'wrong_room',
+    );
+}
+
 function hookRoomReader(dir, id, base, api, fromPrior) {
   if (
     !fromPrior &&
@@ -1468,12 +1537,15 @@ function hookRoomReader(dir, id, base, api, fromPrior) {
   return async (path, key) => {
     checkAccess(key === original.saved.accessKey, 'different_binding');
     const before = await verifiedHookWorkspace(dir, id, base, api, false, original);
+    const stamp = hookCheckoutStamp(original.listener.cwd, before.workspace);
     const result = await api(path, key);
     const after = await verifiedHookWorkspace(dir, id, base, api, false, original);
     checkAccess(
       before.workspace === after.workspace && before.board.room.repoUrl === after.board.room.repoUrl,
       'room_project_changed',
     );
+    verifyHookReadInterval(before.board, after.board, path, result);
+    checkAccess(hookCheckoutStamp(original.listener.cwd, after.workspace) === stamp, 'checkout_changed');
     return result;
   };
 }
