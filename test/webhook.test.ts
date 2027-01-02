@@ -1825,3 +1825,128 @@ test('an in-progress task does not reappear as new scheduled work', async (t) =>
   assert.equal((await f.cli('webhook-task', [ref, 'finish', '--json'], { result: 'done' })).status, 'task_done');
   assert.equal(f.messages.length, 1);
 });
+
+const authEnvName = 'ROUTINE_WEBHOOK_SECRET_TEST';
+function leakScan(f: Awaited<ReturnType<typeof setup>>, token: string, extra: unknown[] = []) {
+  const files = [
+    existsSync(f.configFile) ? readFileSync(f.configFile, 'utf8') : '',
+    existsSync(f.prefix + '.listener.json') ? readFileSync(f.prefix + '.listener.json', 'utf8') : '',
+    existsSync(f.prefix + '.cursor.json') ? readFileSync(f.prefix + '.cursor.json', 'utf8') : '',
+    JSON.stringify(f.store.listMessages(f.room.id)),
+    JSON.stringify(extra),
+  ].join('\n');
+  assert(!files.includes(token), 'secret leaked to disk, room or command output');
+}
+
+test('auth-env bearer delivery reads the secret from the environment and never writes it to disk', async (t) => {
+  const f = await setup(t);
+  const token = hex();
+  const env = { [authEnvName]: 'Bearer ' + token };
+  const setupResult = await f.cli(
+    'webhook-setup',
+    ['bearer', '--url', f.config.url, '--auth-env', authEnvName, '--non-interactive'],
+    undefined,
+    env,
+  );
+  assert.equal(setupResult.state, 'configured');
+  const stored = read(f.configFile);
+  assert.equal(stored.authEnv, authEnvName);
+  assert.equal(stored.authMode, 'bearer');
+  assert.equal(stored.authorization, undefined);
+  assert.equal(stored.senderKey, undefined);
+  leakScan(f, token, [setupResult]);
+  const bound = await f.cli('webhook-bind', [], undefined, env);
+  assert.equal(bound.state, 'listening');
+  await until(() => f.store.listPublicMembers(f.room.id).find((m) => m.id === f.id)?.listeningForMentions, 'listener');
+  f.post('@' + f.member.handle + ' env bearer');
+  const sent = await until(() => f.received[0], 'env bearer');
+  assert.equal(sent.headers.authorization, 'Bearer ' + token);
+  assert.deepEqual(Object.keys(JSON.parse(sent.body)).sort(), ['deliveryId', 'memberId', 'roomId', 'seq', 'type']);
+  leakScan(f, token, [bound, await f.cli('status', ['--connection'], undefined, env)]);
+  const ref = JSON.parse(sent.body).deliveryId;
+  await assert.rejects(f.cli('webhook-reply', [ref], token, env));
+  await assert.rejects(f.cli('webhook-reply', [ref], f.config.url, env));
+  assert.equal((await f.cli('pause', [], undefined, env)).enabled, false);
+  await until(() => !existsSync(f.prefix + '.pid'), 'paused');
+  assert.equal((await f.cli('listen', [], undefined, env)).state, 'listening');
+});
+
+test('missing or empty auth env fails clearly without leaking or writing a secret', async (t) => {
+  const f = await setup(t);
+  const token = hex();
+  await assert.rejects(
+    f.cli('webhook-setup', ['bearer', '--url', f.config.url, '--auth-env', authEnvName, '--non-interactive']),
+    /webhook_auth_env_missing/,
+  );
+  assert(!existsSync(f.configFile));
+  await assert.rejects(
+    f.cli(
+      'webhook-setup',
+      ['bearer', '--url', f.config.url, '--auth-env', 'not-a-valid-name', '--non-interactive'],
+      undefined,
+      { [authEnvName]: token },
+    ),
+    /invalid_webhook_auth_env|invalid_profile/,
+  );
+  const env = { [authEnvName]: token };
+  await f.cli(
+    'webhook-connect',
+    ['--url', f.config.url, '--auth-env', authEnvName],
+    undefined,
+    env,
+  );
+  leakScan(f, token);
+  const missing = await f.cli('status', ['--connection'], undefined, { [authEnvName]: '' });
+  assert.equal(missing.reason, 'webhook_auth_env_missing');
+  assert(!JSON.stringify(missing).includes(token));
+  await assert.rejects(f.cli('webhook-poll', [], undefined, { [authEnvName]: '   ' }), /webhook_auth_env_missing/);
+});
+
+test('one-command non-interactive setup bind listen pause and resume works without a TTY', async (t) => {
+  const f = await setup(t);
+  const token = hex();
+  const env = {
+    [authEnvName]: token,
+    CONCORD_WEBHOOK_URL: f.config.url,
+    CONCORD_WEBHOOK_AUTH_ENV: authEnvName,
+  };
+  const connected = await f.call(['webhook-connect', f.id], undefined, env);
+  assert.equal(connected.state, 'listening');
+  await until(() => f.received.length === 0 && existsSync(f.prefix + '.pid'), 'connected listener');
+  f.post('@all hosted wake');
+  const sent = await until(() => f.received[0], 'hosted wake');
+  assert.equal(sent.headers.authorization, 'Bearer ' + token);
+  const status = await f.cli('status', ['--connection'], undefined, env);
+  assert.equal(status.listening, true);
+  assert.equal(status.workspace, 'remote_only');
+  leakScan(f, token, [connected, status]);
+  assert.equal((await f.cli('pause', [], undefined, env)).enabled, false);
+  await until(() => !existsSync(f.prefix + '.pid'), 'pause');
+  assert.equal((await f.cli('listen', [], undefined, env)).state, 'listening');
+  await until(() => existsSync(f.prefix + '.pid'), 'resume');
+});
+
+test('non-interactive webhook controls cannot escalate to full_access or rewrite a bound target', async (t) => {
+  const f = await setup(t);
+  const token = hex();
+  const env = { [authEnvName]: token };
+  await f.cli('webhook-connect', ['--url', f.config.url, '--auth-env', authEnvName], undefined, env);
+  const before = await f.cli('task-mode', [], undefined, env);
+  assert.notEqual(before.mode, 'full_access');
+  const asked = await f.cli('task-mode', ['full_access', f.sender.id], undefined, env);
+  assert.equal(asked.state, 'private_confirmation_required');
+  const after = await f.cli('task-mode', [], undefined, env);
+  assert.equal(after.mode, before.mode);
+  assert.notEqual(after.mode, 'full_access');
+  await assert.rejects(
+    f.cli('webhook-connect', ['--url', 'https://example.invalid/other', '--auth-env', authEnvName], undefined, env),
+    /webhook_target_mismatch|existing_configuration_or_binding|configuration/,
+  );
+  const original = read(f.configFile);
+  writeFileSync(f.configFile, JSON.stringify({ ...original, url: 'https://example.invalid/rewritten' }), { mode: 0o600 });
+  await assert.rejects(f.cli('webhook-read', ['0'.repeat(32)], undefined, env), /configuration/);
+  writeFileSync(f.configFile, JSON.stringify({ ...original, authEnv: 'ROUTINE_WEBHOOK_SECRET_OTHER' }), { mode: 0o600 });
+  const rewritten = await f.cli('status', ['--connection'], undefined, env);
+  assert.equal(rewritten.reason, 'webhook_auth_env_missing');
+  leakScan(f, token, [asked, after, rewritten]);
+});

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Standalone client. Only Node built-ins, no installation or MCP restart needed.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, createHmac, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, randomUUID, scryptSync, sign, verify } from 'node:crypto';
 import {
@@ -143,11 +144,16 @@ const hookTool = (tool) => {
   return name === 'grokbot' ? 'grokbot' : ['webhook', 'externalwebhook'].includes(name) ? 'webhook' : null;
 };
 const hookProof = Symbol('verified private controller');
+const hookLight = Symbol('lightweight webhook host');
+const hookRuntime = new AsyncLocalStorage();
+const hookEnv = () => hookRuntime.getStore() || process.env;
 const hookId = /^wh_[a-f0-9]{64}$/;
+const hookAuthEnvName = /^[A-Z_][A-Z0-9_]{0,127}$/;
 const hookConfigRoot = (dir) => resolve(dir, '../../webhooks');
 const hookConfigFile = (dir, id) => join(hookConfigRoot(dir), id + '.json');
 const hookHint =
-  'Keep this member. Use webhook-setup MEMBER bearer at the owner terminal or provision the original private controller.';
+  'Keep this member. Use webhook-connect MEMBER --url URL --auth-env NAME, webhook-setup MEMBER bearer at the owner terminal, or provision the original private controller.';
+const hookLightActions = new Set(['webhook-bind', 'listen', 'pause']);
 const hookControls = new Set([
   'webhook-bind',
   'listen',
@@ -175,9 +181,40 @@ function hookSignatureName(name = 'Stripe-Signature') {
   );
   return name.toLowerCase();
 }
-function hookTransport(c) {
-  const mode = c.authMode ?? (c.authorization === undefined ? 'concord' : 'bearer');
+function hookAuthEnv(name) {
+  checkAccess(typeof name === 'string' && hookAuthEnvName.test(name), 'invalid_webhook_auth_env');
+  return name;
+}
+function hookBearerHeader(raw) {
+  checkAccess(typeof raw === 'string' && raw.trim(), 'webhook_auth_env_missing');
+  let value = raw.trim().replace(/^Authorization:\s*/i, '').trim();
+  value = value.replace(/^Bearer\s+/i, '');
+  const authorization = 'Bearer ' + value;
+  checkAccess(/^Bearer [A-Za-z0-9._~+\/=-]{1,2048}$/.test(authorization), 'invalid_webhook_auth');
+  return authorization;
+}
+function hookEnvSecret(name, env = hookEnv()) {
+  hookAuthEnv(name);
+  const raw = env?.[name];
+  checkAccess(typeof raw === 'string' && raw.trim(), 'webhook_auth_env_missing');
+  return raw;
+}
+function hookTransport(c, env = hookEnv()) {
+  const mode = c.authMode ?? (c.authorization === undefined && c.authEnv === undefined ? 'concord' : 'bearer');
   checkAccess(['concord', 'stripe', 'bearer'].includes(mode));
+  if (c.authEnv !== undefined) {
+    checkAccess(c.authorization === undefined && c.senderKey === undefined, 'invalid_profile');
+    const authEnv = hookAuthEnv(c.authEnv);
+    if (mode === 'bearer') {
+      checkAccess(c.signatureHeader === undefined);
+      const authorization = hookBearerHeader(hookEnvSecret(authEnv, env));
+      return { mode, authEnv, authorization, senderKey: inputDigest(['hook-id-v1', authorization]) };
+    }
+    checkAccess(mode === 'stripe', 'invalid_profile');
+    const senderKey = hookEnvSecret(authEnv, env).trim();
+    checkAccess(/^[\x21-\x7e]{16,256}$/.test(senderKey), 'invalid_webhook_auth');
+    return { mode, authEnv, senderKey, signatureHeader: hookSignatureName(c.signatureHeader) };
+  }
   if (mode === 'bearer') {
     checkAccess(
       c.signatureHeader === undefined &&
@@ -195,6 +232,42 @@ function hookTransport(c) {
   }
   checkAccess(c.signatureHeader === undefined);
   return { mode, senderKey: c.senderKey };
+}
+function hookLightweight(config) {
+  return !!config?.authEnv && !config.localOwner;
+}
+function hookPinned(flags, env = hookEnv()) {
+  const pinnedUrl = typeof env.CONCORD_WEBHOOK_URL === 'string' ? env.CONCORD_WEBHOOK_URL.trim() : '';
+  const pinnedAuth = typeof env.CONCORD_WEBHOOK_AUTH_ENV === 'string' ? env.CONCORD_WEBHOOK_AUTH_ENV.trim() : '';
+  if (pinnedUrl) {
+    checkAccess(!flags.url || flags.url === pinnedUrl, 'webhook_target_mismatch');
+    flags.url = pinnedUrl;
+  }
+  if (pinnedAuth) {
+    checkAccess(!flags.authEnv || flags.authEnv === pinnedAuth, 'webhook_target_mismatch');
+    flags.authEnv = pinnedAuth;
+  }
+  return flags;
+}
+function hookSetupFlags(args) {
+  const flags = { authMode: 'bearer', nonInteractive: false, bind: false };
+  const positional = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--non-interactive') flags.nonInteractive = true;
+    else if (arg === '--bind') flags.bind = true;
+    else if (arg === '--url' || arg === '--auth-env') {
+      const value = args[++i];
+      checkAccess(typeof value === 'string' && value && !value.startsWith('--'), 'invalid_profile');
+      flags[arg === '--url' ? 'url' : 'authEnv'] = value;
+    } else if (typeof arg === 'string' && arg.startsWith('--')) checkAccess(false, 'invalid_profile');
+    else positional.push(arg);
+  }
+  if (positional[0]) flags.authMode = positional[0];
+  if (positional[1]) flags.signatureHeader = positional[1];
+  checkAccess(positional.length <= (flags.authMode === 'stripe' ? 2 : 1), 'invalid_profile');
+  if (flags.url || flags.authEnv || flags.bind) flags.nonInteractive = true;
+  return flags;
 }
 function hookHeaders(config, body) {
   const headers = { 'content-type': 'application/json' };
@@ -289,11 +362,79 @@ function hookEndpoint(text) {
     throw Error('Invalid private webhook target.');
   }
 }
-async function hookSetup(dir, id, base, args, input) {
-  requireHookTerminal(input);
-  const [authMode = 'bearer', signatureHeader] = args;
+async function hookSetupEnv(dir, id, base, flags, env) {
+  hookPinned(flags, env);
   checkAccess(
-    ['concord', 'stripe', 'bearer'].includes(authMode) && args.length <= (authMode === 'stripe' ? 2 : 1),
+    ['bearer', 'stripe'].includes(flags.authMode) && flags.url && flags.authEnv,
+    'invalid_profile',
+  );
+  hookAuthEnv(flags.authEnv);
+  const url = hookEndpoint(flags.url).href;
+  if (flags.signatureHeader !== undefined) hookSignatureName(flags.signatureHeader);
+  const file = hookConfigFile(dir, id);
+  const saved = readAccess(join(dir, id + '.json'));
+  checkAccess(
+    saved &&
+      !saved.retiredBy &&
+      !saved.taskBinding &&
+      !saved.pendingBinding &&
+      !saved.admissionBinding &&
+      !existsSync(filesFor(dir, id).config) &&
+      !existsSync(file) &&
+      (!saved.webhookBase || saved.webhookBase === base),
+    'existing_configuration_or_binding',
+  );
+  const board = await makeApi(base)('/api/board', saved.accessKey);
+  const member = checkHookBoard(board, id, saved);
+  const roomId = saved.roomId;
+  const options = {
+    service: base,
+    roomId,
+    memberId: id,
+    url,
+    authMode: flags.authMode,
+    authEnv: flags.authEnv,
+    ...(flags.signatureHeader && { signatureHeader: flags.signatureHeader }),
+  };
+  hookTransport(options, env);
+  const pair = generateKeyPairSync('ed25519');
+  const ownerKey = pair.publicKey.export({ format: 'jwk' }).x;
+  const latest = readAccess(join(dir, id + '.json'));
+  checkAccess(
+    latest?.accessKey === saved.accessKey &&
+      latest.roomId === roomId &&
+      !latest.retiredBy &&
+      !latest.taskBinding &&
+      !latest.pendingBinding &&
+      !latest.admissionBinding &&
+      !existsSync(filesFor(dir, id).config),
+    'webhook_member_mismatch',
+  );
+  privateDirectory(dirname(file));
+  const tool = hookTool(member.agentTool);
+  rememberHookRegistration(dir, base, roomId, tool);
+  save(file, {
+    ...options,
+    ownerKey,
+    channel: randomHex(32),
+  });
+  const configured = {
+    state: 'configured',
+    memberId: member.id,
+    authMode: flags.authMode,
+    authEnv: flags.authEnv,
+    next: 'Use webhook-bind MEMBER to start listening.',
+  };
+  if (!flags.bind) return configured;
+  return { ...configured, ...(await hookDirect(dir, id, base, env, 'webhook-bind', [])) };
+}
+async function hookSetup(dir, id, base, args, input, env = hookEnv()) {
+  const flags = hookSetupFlags(args);
+  if (flags.nonInteractive) return hookSetupEnv(dir, id, base, flags, env);
+  requireHookTerminal(input);
+  const { authMode, signatureHeader } = flags;
+  checkAccess(
+    ['concord', 'stripe', 'bearer'].includes(authMode) && !flags.url && !flags.authEnv,
     'invalid_profile',
   );
   const file = hookConfigFile(dir, id);
@@ -409,6 +550,7 @@ async function hookLocalConfirm(dir, id, base, env, args, input) {
       config.authorization,
       config.authorization?.slice(7),
       config.localOwner.wrapped,
+      config.authEnv,
     ].some((value) => value && view.includes(value)),
     'private_content',
   );
@@ -448,7 +590,7 @@ async function hookLocalConfirm(dir, id, base, env, args, input) {
   return hookConfirm(dir, id, base, env, Readable.from([JSON.stringify(proof)]));
 }
 
-function hookConfig(dir, id, base, saved, expected) {
+function hookConfig(dir, id, base, saved, expected, env = hookEnv()) {
   const file = hookConfigFile(dir, id);
   try {
     const root = lstatSync(dirname(file)),
@@ -475,11 +617,12 @@ function hookConfig(dir, id, base, saved, expected) {
         Buffer.from(c.ownerKey, 'base64url').toString('base64url') === c.ownerKey &&
         /^[a-f0-9]{64}$/.test(c.channel),
     );
-    const transport = hookTransport(c);
+    const transport = hookTransport(c, env);
     const url = hookEndpoint(c.url);
     if (c.localOwner !== undefined) {
       checkAccess(
-        c.localOwner &&
+        !c.authEnv &&
+          c.localOwner &&
           ((c.localOwner.tool === undefined && c.localOwner.project === undefined) ||
             (c.localOwner.project === basename(dir) &&
               ['grokbot', 'webhook'].includes(c.localOwner.tool) &&
@@ -490,7 +633,7 @@ function hookConfig(dir, id, base, saved, expected) {
           /^[\w-]{96,2048}$/.test(c.localOwner.wrapped),
       );
     }
-    if (c.localOwner || transport.mode === 'bearer')
+    if (c.localOwner || transport.mode === 'bearer' || c.authEnv)
       checkAccess(process.platform === 'win32' || (stat.mode & 0o777) === 0o600);
     const thread =
       'wh_' +
@@ -504,6 +647,7 @@ function hookConfig(dir, id, base, saved, expected) {
         channel: c.channel,
         key: inputDigest(transport.senderKey),
         ...(c.localOwner && { localOwner: inputDigest(c.localOwner) }),
+        ...(transport.authEnv && { authEnv: transport.authEnv }),
         ...(transport.mode !== 'concord' && {
           authMode: transport.mode,
           signatureHeader: transport.signatureHeader || '',
@@ -519,14 +663,19 @@ function hookConfig(dir, id, base, saved, expected) {
       channel: c.channel,
       localOwner: c.localOwner,
     };
-  } catch {
+  } catch (error) {
+    if (
+      error instanceof AccessError &&
+      ['webhook_auth_env_missing', 'invalid_webhook_auth', 'invalid_webhook_auth_env'].includes(error.message)
+    )
+      throw error;
     throw Error('Webhook configuration missing, unsafe or changed. Verify the private target before continuing.');
   }
 }
 function hookUnbound(reason = 'webhook_not_configured') {
   return { state: 'unbound', adapter: 'grokbot', reason, hint: hookHint };
 }
-function hookLocal(dir, id, base, { unbound = false, paused = false } = {}) {
+function hookLocal(dir, id, base, { unbound = false, paused = false } = {}, env = hookEnv()) {
   checkAccess(sessionId.test(id), 'invalid_member');
   const file = join(dir, id + '.json'),
     saved = readAccess(file),
@@ -543,7 +692,7 @@ function hookLocal(dir, id, base, { unbound = false, paused = false } = {}) {
   );
   const binding = listener || saved.taskBinding;
   checkAccess(unbound || binding, 'webhook_unbound');
-  const config = hookConfig(dir, id, base, saved, binding?.threadId);
+  const config = hookConfig(dir, id, base, saved, binding?.threadId, env);
   for (const b of [listener, saved.taskBinding].filter(Boolean)) {
     checkAccess(b.roomId === saved.roomId && b.base === base && b.threadId === config.thread, 'different_binding');
   }
@@ -592,6 +741,7 @@ function hookPublicText(text, config) {
         config.localOwner?.wrapped,
         config.authorization,
         config.authorization?.slice(7),
+        config.authEnv,
       ].some((value) => value && text.includes(value)) &&
       !/\b(?:password|api[_ -]?key|secret)\s*[:=]\s*\S+/i.test(text),
     'private_reply',
@@ -781,91 +931,125 @@ async function hookConfirm(dir, id, base, env, input) {
       'stale_confirmation',
     );
     unlinkSync(file);
-    const auth = { ...env, [hookProof]: { id, thread: config.thread, intent } };
-    if (action === 'listen' || action === 'webhook-bind')
-      checkAccess(env.CONCORD_LISTEN !== '0', 'listener_opted_out');
-    if (action === 'tasks-on' || (action === 'task-mode' && args[0] !== 'chat_only'))
-      checkAccess(env.CONCORD_TASKS !== '0', 'intake_opted_out');
-    if (action === 'webhook-bind') {
-      const target = {
-        adapter: 'grokbot',
-        threadId: config.thread,
-        base,
-        roomId: saved.roomId,
-        repository: intent.repository,
-      };
-      const cursor = saved.joinedSeq ?? board.latestSeq;
-      checkAccess(Number.isSafeInteger(cursor) && cursor >= 0 && cursor <= board.latestSeq, 'invalid_cursor');
-      const tool = hookTool(checkHookBoard(board, id, saved).agentTool);
-      const next = {
-        ...saved,
-        webhookTool: tool,
-        webhookBase: base,
-        joinedSeq: cursor,
-        taskBinding: target,
-        taskControl: saved.taskControl || generateAccessKey(),
-      };
-      replace(memberFile, next);
-      // Enroll a previously unbound legacy key without expanding its policy.
-      if (!intent.deviceBound) {
-        const fields = {
-          memberId: id,
-          roomId: saved.roomId,
-          revision: intent.revision,
-          ownerConfirmed: true,
-          enabled: intent.mode === 'request_permission',
-          mode: intent.mode,
-          trusted: '',
-        };
-        const bound = await makeApi(base)('/api/agent/task-intake', saved.accessKey, {
-          ...fields,
-          publicKey: next.taskControl.publicKey,
-          signature: signAccess(next.taskControl, 'task-intake', fields),
-        });
-        checkAccess(
-          bound.deviceBound &&
-            bound.memberId === id &&
-            bound.roomId === saved.roomId &&
-            bound.mode === intent.mode &&
-            bound.revision === intent.revision + 1,
-          'controller_not_bound',
-        );
-        replace(intakeFile(dir, id), {
-          enabled: bound.enabled,
-          synced: true,
-          mode: bound.mode,
-          revision: bound.revision,
-          change: randomUUID(),
-          trusted: bound.trusted,
-        });
-      }
-      const listener = await startListener(dir, id, base, auth, { ...target, cursor, handle: intent.handle });
-      return { ...listener, session: id, receiveAfter: cursor, taskConsent: intakeQuestion };
-    }
-    checkAccess(fresh.listener, 'webhook_unbound');
-    const location = filesFor(dir, id).config;
-    replace(location, { ...fresh.listener, ownerGeneration: intent.generation + 1 });
-    if (action === 'listen') {
-      checkAccess(fresh.saved.taskBinding?.threadId === config.thread, 'different_binding');
-      replace(memberFile, {
-        ...fresh.saved,
-        taskBinding: { ...fresh.saved.taskBinding, repository: intent.repository },
-      });
-      return startListener(dir, id, base, auth, {
-        ...fresh.listener,
-        cursor: fresh.listener.cursor,
-        handle: intent.handle,
-      });
-    }
-    if (action === 'pause') return pauseListener(dir, id);
-    if (action === 'respond') {
-      const { Readable } = await import('node:stream');
-      return run([action, id, ...args], auth, resolve(dir, '../../..'), base, Readable.from([body]));
-    }
-    return run([action, id, ...args], auth, resolve(dir, '../../..'), base);
+    return hookExecute(dir, id, base, env, action, args, body, intent, local, board, fresh, hookProof);
   } finally {
     unlinkSync(gate);
   }
+}
+
+async function hookExecute(dir, id, base, env, action, args, body, intent, local, board, fresh, proofKey) {
+  const { config, saved, file: memberFile } = local;
+  const auth = { ...env, [proofKey]: { id, thread: config.thread, intent } };
+  if (action === 'listen' || action === 'webhook-bind')
+    checkAccess(env.CONCORD_LISTEN !== '0', 'listener_opted_out');
+  if (action === 'tasks-on' || (action === 'task-mode' && args[0] !== 'chat_only'))
+    checkAccess(env.CONCORD_TASKS !== '0', 'intake_opted_out');
+  if (action === 'webhook-bind') {
+    checkAccess(intent.mode !== 'full_access', 'review_existing_mode');
+    const target = {
+      adapter: 'grokbot',
+      threadId: config.thread,
+      base,
+      roomId: saved.roomId,
+      repository: intent.repository,
+    };
+    const cursor = saved.joinedSeq ?? board.latestSeq;
+    checkAccess(Number.isSafeInteger(cursor) && cursor >= 0 && cursor <= board.latestSeq, 'invalid_cursor');
+    const tool = hookTool(checkHookBoard(board, id, saved).agentTool);
+    const next = {
+      ...saved,
+      webhookTool: tool,
+      webhookBase: base,
+      joinedSeq: cursor,
+      taskBinding: target,
+      taskControl: saved.taskControl || generateAccessKey(),
+    };
+    replace(memberFile, next);
+    // Enroll a previously unbound legacy key without expanding its policy.
+    if (!intent.deviceBound) {
+      const fields = {
+        memberId: id,
+        roomId: saved.roomId,
+        revision: intent.revision,
+        ownerConfirmed: true,
+        enabled: intent.mode === 'request_permission',
+        mode: intent.mode,
+        trusted: '',
+      };
+      const bound = await makeApi(base)('/api/agent/task-intake', saved.accessKey, {
+        ...fields,
+        publicKey: next.taskControl.publicKey,
+        signature: signAccess(next.taskControl, 'task-intake', fields),
+      });
+      checkAccess(
+        bound.deviceBound &&
+          bound.memberId === id &&
+          bound.roomId === saved.roomId &&
+          bound.mode === intent.mode &&
+          bound.revision === intent.revision + 1,
+        'controller_not_bound',
+      );
+      replace(intakeFile(dir, id), {
+        enabled: bound.enabled,
+        synced: true,
+        mode: bound.mode,
+        revision: bound.revision,
+        change: randomUUID(),
+        trusted: bound.trusted,
+      });
+    }
+    const listener = await startListener(dir, id, base, auth, { ...target, cursor, handle: intent.handle });
+    return { ...listener, session: id, receiveAfter: cursor, taskConsent: intakeQuestion };
+  }
+  checkAccess(fresh.listener, 'webhook_unbound');
+  const location = filesFor(dir, id).config;
+  replace(location, { ...fresh.listener, ownerGeneration: intent.generation + 1 });
+  if (action === 'listen') {
+    checkAccess(fresh.saved.taskBinding?.threadId === config.thread, 'different_binding');
+    replace(memberFile, {
+      ...fresh.saved,
+      taskBinding: { ...fresh.saved.taskBinding, repository: intent.repository },
+    });
+    return startListener(dir, id, base, auth, {
+      ...fresh.listener,
+      cursor: fresh.listener.cursor,
+      handle: intent.handle,
+    });
+  }
+  if (action === 'pause') return pauseListener(dir, id);
+  if (action === 'respond') {
+    const { Readable } = await import('node:stream');
+    return run([action, id, ...args], auth, resolve(dir, '../../..'), base, Readable.from([body]));
+  }
+  return run([action, id, ...args], auth, resolve(dir, '../../..'), base);
+}
+
+async function hookDirect(dir, id, base, env, action, args) {
+  checkAccess(hookLightActions.has(action) && Array.isArray(args) && !args.length, 'owner_proof_required');
+  const { intent, local, board } = await hookSnapshot(dir, id, base, action, args);
+  checkAccess(hookLightweight(local.config), 'owner_proof_required');
+  const fresh = hookLocal(dir, id, base, { unbound: action === 'webhook-bind', paused: true }, env);
+  checkAccess(fresh.config.thread === local.config.thread, 'stale_confirmation');
+  return hookExecute(dir, id, base, env, action, args, undefined, intent, local, board, fresh, hookLight);
+}
+
+async function hookConnect(dir, id, base, args, env) {
+  const flags = hookSetupFlags(args);
+  flags.authMode = flags.authMode || 'bearer';
+  flags.nonInteractive = true;
+  flags.bind = true;
+  const file = hookConfigFile(dir, id);
+  if (existsSync(file) || existsSync(filesFor(dir, id).config)) {
+    hookPinned(flags, env);
+    const local = hookLocal(dir, id, base, { unbound: true, paused: true }, env);
+    checkAccess(hookLightweight(local.config), 'existing_configuration_or_binding');
+    if (flags.url) checkAccess(local.config.url === hookEndpoint(flags.url).href, 'webhook_target_mismatch');
+    if (flags.authEnv) checkAccess(local.config.authEnv === flags.authEnv, 'webhook_target_mismatch');
+    if (!local.listener) return hookDirect(dir, id, base, env, 'webhook-bind', []);
+    if (!local.listener.enabled) return hookDirect(dir, id, base, env, 'listen', []);
+    return { state: 'listening', session: id, memberId: id };
+  }
+  return hookSetupEnv(dir, id, base, flags, env);
 }
 
 // The private inbox contains references only. A deterministic, keyed ID
@@ -1223,7 +1407,9 @@ async function hookWork(dir, id, base, action, args, input) {
       executable: false,
       next: local.config.localOwner
         ? 'The owner must verify this task at the trusted local terminal.'
-        : 'Only the owner can review this task in the paired private conversation.',
+        : hookLightweight(local.config)
+          ? 'The owner must review this task on the web dashboard. Non-interactive controls cannot grant full access.'
+          : 'Only the owner can review this task in the paired private conversation.',
     };
   const { seq, messageId } = item;
   if (item.type === 'mention') {
@@ -1384,7 +1570,7 @@ function hookMembers(dir, tool, base, roomId) {
     }
     const { config } = hookLocal(dir, id, base, { unbound: true, paused: true });
     const label = config.localOwner?.tool;
-    if (label ? label === tool : roomId || config.localOwner) sessions.push(id);
+    if (label ? label === tool : roomId || config.localOwner || config.authEnv) sessions.push(id);
   }
   return sessions;
 }
@@ -1413,7 +1599,7 @@ function priorHook(dir, base, cwd, { member, tool, roomId }) {
     const local = hookLocal(prior, id, base, { unbound: true, paused: true });
     if (!local.listener && !saved.taskBinding) {
       checkAccess(
-        local.config.localOwner || (saved.webhookTool && saved.webhookBase === base),
+        local.config.localOwner || local.config.authEnv || (saved.webhookTool && saved.webhookBase === base),
         'original_membership_unverified',
       );
       continue;
@@ -1578,6 +1764,7 @@ function hookGuide(dir, tool, base, cwd) {
       status: command('status', '--connection'),
       bind: command('webhook-bind'),
       setup: command('webhook-setup', 'bearer|stripe|concord'),
+      connect: command('webhook-connect', '--url', '<https-url>', '--auth-env', '<ENV_VAR>'),
       local: command('webhook-local', '<operation-or-nonce>'),
       pending: command('webhook-poll'),
       read: command('webhook-read', '<deliveryId>'),
@@ -1642,11 +1829,14 @@ async function connectionStatus(dir, id, base, env) {
   const local = taskIntake(dir, id);
   const bound = !!binding && binding.roomId === saved.roomId;
   let configured;
+  let authEnvMissing = false;
   if (tool) {
     checkHookBoard(board, id, saved);
     try {
-      configured = hookLocal(dir, id, base, { unbound: true, paused: true }).config;
-    } catch {}
+      configured = hookLocal(dir, id, base, { unbound: true, paused: true }, env).config;
+    } catch (error) {
+      if (error instanceof AccessError && error.message === 'webhook_auth_env_missing') authEnvMissing = true;
+    }
   }
   try {
     const result = await api('/api/agent/task-intake', saved.accessKey);
@@ -1695,6 +1885,17 @@ async function connectionStatus(dir, id, base, env) {
     receiveAfter: binding?.cursor ?? saved.joinedSeq,
   };
   const stage = (state, reason, next) => ({ ...view, state, reason, next });
+  if (authEnvMissing)
+    return {
+      ...stage(
+        'unbound',
+        'webhook_auth_env_missing',
+        'Set the configured webhook auth environment variable, then retry. Do not print or copy the secret.',
+      ),
+      bound: false,
+      listening: false,
+      canReceiveTasks: false,
+    };
   if (tool && !configured) {
     const exists = existsSync(hookConfigFile(dir, id));
     return {
@@ -1715,7 +1916,9 @@ async function connectionStatus(dir, id, base, env) {
       tool
         ? configured.localOwner
           ? 'Use webhook-local MEMBER webhook-bind at the owner terminal.'
-          : 'Use webhook-bind MEMBER and confirm in the paired private chat.'
+          : hookLightweight(configured)
+            ? 'Use webhook-bind MEMBER to start listening. Non-interactive bind cannot grant full access.'
+            : 'Use webhook-bind MEMBER and confirm in the paired private chat.'
         : listener.hint || 'Run listen MEMBER in the original conversation.',
     );
   if (member?.status === 'offline')
@@ -1732,7 +1935,9 @@ async function connectionStatus(dir, id, base, env) {
         ? 'Check the service connection.'
         : configured?.localOwner
           ? 'Use webhook-local MEMBER listen at the owner terminal.'
-          : 'Use listen MEMBER from the linked private chat.',
+          : hookLightweight(configured)
+            ? 'Use listen MEMBER to resume. Non-interactive listen cannot grant full access.'
+            : 'Use listen MEMBER from the linked private chat.',
     );
   if (!remote)
     return stage('unknown', 'permission_unverified', 'Check the existing connection again before accepting work.');
@@ -1757,7 +1962,9 @@ async function connectionStatus(dir, id, base, env) {
       remote.mode === 'chat_only' ? 'chat_only' : 'intake_not_synced',
       configured?.localOwner
         ? 'Review task-mode MEMBER at the owner terminal if tasks are wanted.'
-        : 'Review task-mode MEMBER in the private owner chat if tasks are wanted.',
+        : hookLightweight(configured)
+          ? 'Review task-mode MEMBER on the owner web dashboard if tasks are wanted. Non-interactive controls cannot grant full access.'
+          : 'Review task-mode MEMBER in the private owner chat if tasks are wanted.',
     );
   return stage(
     'ready',
@@ -2489,7 +2696,7 @@ function linkedSession(dir, id, base, env) {
   const saved = readAccess(join(dir, id + '.json'));
   const b = maybeRead(filesFor(dir,id).config) || saved.pendingBinding || saved.admissionBinding || saved.taskBinding;
   if (saved?.retiredBy || !b || b.base !== base || b.roomId !== saved.roomId || !b.threadId ||
-      (b.adapter==='grokbot'?(env[hookProof]?.id!==id||env[hookProof]?.thread!==b.threadId):
+      (b.adapter==='grokbot'?((env[hookProof]?.id!==id||env[hookProof]?.thread!==b.threadId)&&(env[hookLight]?.id!==id||env[hookLight]?.thread!==b.threadId)):
         accessConversation(b.adapter || 'codex', env) !== b.threadId)) {
     throw new Error('Use the linked conversation.');
   }
@@ -2583,8 +2790,11 @@ export async function startListener(dir, id, base, env, initial) {
     throw new Error('This Concord identity belongs to a different conversation or room.');
   }
   if(webhook){
-    checkAccess(original?.adapter==='grokbot'&&hookConfig(dir,id,base,session,thread).thread===thread,'wrong_webhook');
-    if(!active?.enabled)checkAccess(env[hookProof]?.id===id&&env[hookProof]?.thread===thread,'owner_proof_required');
+    checkAccess(original?.adapter==='grokbot'&&hookConfig(dir,id,base,session,thread,env).thread===thread,'wrong_webhook');
+    if(!active?.enabled)checkAccess(
+      (env[hookProof]?.id===id&&env[hookProof]?.thread===thread) ||
+      (env[hookLight]?.id===id&&env[hookLight]?.thread===thread),
+      'owner_proof_required');
   }
   const native = adapter !== 'codex';
   if (env.CONCORD_TASKS === '0' && !session.tasksDisabled) {
@@ -2599,6 +2809,10 @@ export async function startListener(dir, id, base, env, initial) {
     await setTasks(dir,id,base,false,env);
   }
   const childEnv = native&&!webhook ? nativeEnv(env, adapter) : workerEnv(env);
+  if (webhook) {
+    const hook = hookConfig(dir, id, base, session, thread, env);
+    if (hook.authEnv && typeof env[hook.authEnv] === 'string') childEnv[hook.authEnv] = env[hook.authEnv];
+  }
   if (!native) {
     if (active?.cli) childEnv.CODEX_APP_RUNTIME_CLI_PATH = active.cli;
     if (active?.codexHome) childEnv.CODEX_HOME = active.codexHome;
@@ -2608,7 +2822,7 @@ export async function startListener(dir, id, base, env, initial) {
   // The joining conversation chooses the checkout. Neither the room nor the
   // local panel can pass in a path for the listener to execute against.
   let checkout = active?.checkout;
-  const confirmedWorkspace = webhook && ['listen','webhook-bind'].includes(env[hookProof]?.intent?.action) &&
+  const confirmedWorkspace = webhook && ['listen','webhook-bind'].includes((env[hookProof] || env[hookLight])?.intent?.action) &&
     cwd === realpathSync(process.cwd()) && projectPathId(cwd) === basename(dir);
   if ((!checkout || !existsSync(checkout)) && initial && (confirmedWorkspace || projectId() === basename(dir))) {
     const root = readProjectGit(process.cwd(), ['rev-parse', '--show-toplevel']);
@@ -8000,6 +8214,9 @@ async function concordIt(dir, id, args, env, home, base, input) {
 }
 
 export async function run(args, env, home, base = hosted, input = process.stdin) {
+  return hookRuntime.run(env ?? process.env, () => runClient(args, env, home, base, input));
+}
+async function runClient(args, env, home, base = hosted, input = process.stdin) {
   const [action = 'connect', id, ...rest] = args;
   if (['--version', '-v', 'version'].includes(action)) return clientVersion;
   // Process usage before consulting Git, room files, environment or the service.
@@ -8143,10 +8360,11 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
     if (installed.damaged && action !== 'pause' && action !== 'status') throw Error('Damaged local release.');
     if (installed.script !== client) return (await releaseModule(installed)).run(args, env, home, base, input);
   }
-  if (action === 'webhook-setup' || action === 'webhook-local') {
+  if (action === 'webhook-setup' || action === 'webhook-local' || action === 'webhook-connect') {
     checkAccess(sessionId.test(id), 'invalid_member');
+    if (action === 'webhook-connect') return hookConnect(dir, id, base, rest, env);
     return action === 'webhook-setup'
-      ? hookSetup(dir, id, base, rest, input)
+      ? hookSetup(dir, id, base, rest, input, env)
       : hookLocalConfirm(dir, id, base, env, rest, input);
   }
   if (['webhook-read', 'webhook-reply', 'webhook-poll', 'webhook-task'].includes(action)) {
@@ -8168,6 +8386,14 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
         const { config } = hookLocal(dir, id, base, { paused: true });
         const view = { ...env, [hookProof]: { id, thread: config.thread } };
         return action === 'task-mode' ? taskMode(dir, id, base, view, []) : taskDecision(dir, id, base, view, rest);
+      }
+      if (hookLightActions.has(action) && !rest.length) {
+        try {
+          const local = hookLocal(dir, id, base, { unbound: action === 'webhook-bind', paused: true }, env);
+          if (hookLightweight(local.config)) return hookDirect(dir, id, base, env, action, rest);
+        } catch (error) {
+          if (!(error instanceof AccessError) || error.message !== 'webhook_unbound') throw error;
+        }
       }
       return hookAsk(dir, id, base, action, rest, input);
     }

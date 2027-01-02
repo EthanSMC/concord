@@ -71,7 +71,7 @@ test('customer review register agrees with the ballots and only approved revisio
     'F139.direct.1', 'F140.local.1', 'F141.remote.1',
     'F141.remote.2', 'F142.poll.1', 'F143.resume.1',
     'F141.remote.3', 'F143.resume.2', 'F144.read.1',
-    'F141.remote.4', 'F144.read.2', 'F144.read.3']) {
+    'F141.remote.4', 'F144.read.2', 'F144.read.3', 'F145.env.3']) {
     assert.ok(implemented.has(id), 'Missing release record for ' + id);
   }
 });

@@ -53,7 +53,21 @@ read -r session
 node "$client" status "$session" --connection
 ```
 
-**首次设置仅由主人在受信的本机交互终端执行。** 选择下列一种方式。已有配置或绑定时不要重复设置，不要删除原身份。终端会隐藏所有输入，提示输入目标、发送凭据和两遍独立的本机确认口令，最后需要本人输入本次核对码。不要把真实值写进命令、环境变量、聊天或版本库。
+**无交互终端的托管助手**可由本机宿主一条命令完成配置、绑定并开始监听。宿主事先把通知密钥放进专用环境变量；命令只提交成员编号，以及通知地址和环境变量名，或使用宿主预置的 `CONCORD_WEBHOOK_URL` 与 `CONCORD_WEBHOOK_AUTH_ENV`。本机配置只保存变量名和 `authMode`，不把密钥写入磁盘、日志、标准输出或房间。变量名须匹配 `/^[A-Z_][A-Z0-9_]{0,127}$/`。投递时在内存读取该变量并发送 `Authorization: Bearer …`；值若已带 `Bearer ` 前缀会去掉多余前缀。变量缺失或为空时明确失败。非交互绑定保持当前的只聊天或请求许可，不能升到完全访问。绑定后房间消息不能改写地址或变量名。暂停和恢复监听也可非交互执行。没有 Git 检出时仍按已固定项目收取正式任务。
+
+```sh
+# 一条命令完成设置、绑定和监听。不要把密钥本身写进命令。
+node "$client" webhook-connect "$session" --url "$WEBHOOK_URL" --auth-env ROUTINE_WEBHOOK_SECRET_ROOM
+# 或分步：先写配置，再绑定
+node "$client" webhook-setup "$session" bearer --url "$WEBHOOK_URL" --auth-env ROUTINE_WEBHOOK_SECRET_ROOM --non-interactive --bind
+node "$client" webhook-bind "$session"
+node "$client" pause "$session"
+node "$client" listen "$session"
+```
+
+若宿主已设置 `CONCORD_WEBHOOK_URL` 和 `CONCORD_WEBHOOK_AUTH_ENV`，`webhook-connect MEMBER` 只需成员编号；命令行中的地址或变量名必须与预置值一致。
+
+**需要口令锁定的本机控制时，首次设置由主人在受信的交互终端执行。** 选择下列一种方式。已有配置或绑定时不要重复设置，不要删除原身份。终端会隐藏所有输入，提示输入目标、发送凭据和两遍独立的本机确认口令，最后需要本人输入本次核对码。不要把真实密钥写进命令、聊天或版本库。
 
 ```sh
 # Grok Bot 的 Bearer 入口
@@ -136,7 +150,7 @@ node "$client" status "$session" --connection
 
 | authMode | 私有字段 | 请求格式 |
 | --- | --- | --- |
-| `bearer` | `authorization` 存完整 Bearer 值，去掉 `senderKey` 和 `signatureHeader` | 仅通过 Authorization 头发送，正文里没有凭据。 |
+| `bearer` | `authorization` 存完整 Bearer 值，或只存 `authEnv` 环境变量名；去掉 `senderKey` 和 `signatureHeader` | 仅通过 Authorization 头发送，正文里没有凭据。`authEnv` 在投递时从环境读取，不把密钥写入配置。 |
 | `stripe` | `senderKey` 加可选的 `signatureHeader` | 默认 `Stripe-Signature`，值为 `t=<10位秒时间戳>,v1=<十六进制摘要>`。对时间戳、一个点和原始 UTF-8 正文计算 HMAC-SHA256。 |
 | `concord` 或未指定 | `senderKey` | 原 13 位毫秒时间戳，与旧绑定兼容。 |
 
