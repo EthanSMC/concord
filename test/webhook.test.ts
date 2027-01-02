@@ -27,6 +27,12 @@ import { createChannelServer } from '../src/server.js';
 import { ChannelStore } from '../src/store.js';
 
 const read = (file: string) => JSON.parse(readFileSync(file, 'utf8'));
+// A live listener treats a truncated private file as a stopped binding.
+function replaceJson(file: string, value: unknown, mode = 0o600) {
+  const staged = file + '.next';
+  writeFileSync(staged, JSON.stringify(value), { mode });
+  renameSync(staged, file);
+}
 // Windows can terminate a child without running its PID cleanup. A dead
 // worker must not leave the test waiting for a file nobody will unlink.
 function clearStaleTestPid(path: string) {
@@ -80,6 +86,11 @@ async function setup(t: TestContext, tool = 'grokbot', origin?: string) {
   const target = createServer(async (req, res) => {
     let body = '';
     for await (const p of req) body += p;
+    // Wake delivery is a POST with a JSON body.
+    if (req.method !== 'POST') {
+      res.writeHead(405).end();
+      return;
+    }
     received.push({ path: req.url, headers: req.headers, body });
     messages.push(JSON.parse(body));
     if (cfg.redirect) res.writeHead(302, { Location: '/elsewhere' }).end();
@@ -713,7 +724,7 @@ function legacyMember(f: Awaited<ReturnType<typeof setup>>) {
   delete old.webhookTool;
   delete old.webhookBase;
   delete old.joinedSeq;
-  writeFileSync(f.member.sessionFile, JSON.stringify(old));
+  replaceJson(f.member.sessionFile, old);
   // Before webhook support, a successful join did not reserve a webhook slot.
   for (const file of readdirSync(f.dir)) {
     if (/^webhook-join-[0-9a-f]+\.json$/.test(file)) rmSync(join(f.dir, file));
@@ -1158,7 +1169,7 @@ test(
     const old = read(f.member.sessionFile);
     delete old.webhookTool;
     delete old.webhookBase;
-    writeFileSync(f.member.sessionFile, JSON.stringify(old));
+    replaceJson(f.member.sessionFile, old);
     const token = hex(),
       secret = hex(),
       wrong = hex();
@@ -1230,7 +1241,7 @@ test('an older unpinned non-Git listener needs owner review once and then recove
   await f.control('task-mode', ['full_access', f.sender.id]);
   const old = read(f.member.sessionFile);
   delete old.taskBinding.repository;
-  writeFileSync(f.member.sessionFile, JSON.stringify(old), { mode: 0o600 });
+  replaceJson(f.member.sessionFile, old);
   const { seq } = assignTask(f.store, f.sender, {
     to: f.member.handle,
     task: 'No automatic migration',

@@ -300,7 +300,10 @@ test('signed listener handoff restores the network without another connect or a 
   // Simulate the pre-confirmation member record used by the old listener.
   const legacy = read(result.sessionFile);
   delete legacy.ownerChoice;
-  writeFileSync(result.sessionFile, JSON.stringify(legacy));
+  // A live listener treats a truncated session file as a stopped binding.
+  const staged = result.sessionFile + '.next';
+  writeFileSync(staged, JSON.stringify(legacy), { mode: 0o600 });
+  renameSync(staged, result.sessionFile);
   const before=readFileSync(result.sessionFile,'utf8');
   const {humanKey}=await client.run(['human','new'],{},home,url);
   const person=store.humans.resolve(humanKey)!;
