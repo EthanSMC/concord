@@ -57,6 +57,36 @@ async function fixture(t: TestContext) {
   return { store, api, command, url, file, room, owner, key: person.humanKey, other, home, root, snapshot };
 }
 
+test('connection status is a read-only self check, independent of notification binding and task intake', async (t) => {
+  const { store, room, api, command, key } = await fixture(t);
+  const r = room('Account status'),
+    thread = randomUUID();
+  const joined = await command(r, thread);
+  const me = store.getMemberById(joined.session)!;
+  const other = store.createMember(r.id, { owner: 'other', agentTool: 'grokbot' });
+  const before = store.intake.status(me);
+  const get = await api(me.token, 'agent/connection');
+  assert.equal(get.status, 200);
+  assert.equal(get.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await get.json(), { roomId: r.id, memberId: me.id, accountLinked: true });
+  assert.deepEqual(await (await api(other.token, 'agent/connection')).json(), {
+    roomId: r.id,
+    memberId: other.id,
+    accountLinked: false,
+  });
+  assert.equal((await api(other.token, 'agent/connection?memberId=' + me.id)).status, 400);
+  assert.equal((await api(r.adminToken, 'agent/connection')).status, 403);
+  assert.notEqual((await api(key, 'agent/connection')).status, 200);
+  const status = await command(r, thread, ['status', joined.session, '--connection']);
+  assert.equal(status.accountLinked, true);
+  assert.equal(status.bound, false);
+  assert.equal(status.canReceiveTasks, false);
+  const foreign = await command(r, randomUUID(), ['status', joined.session, '--connection']);
+  assert.equal(foreign.state, 'other_session');
+  assert.equal(foreign.accountLinked, null);
+  assert.deepEqual(store.intake.status(me), before);
+});
+
 function makeProof(m: Member, service: string, issuedAt = Date.now()) {
   const pair = generateKeyPairSync('ed25519');
   const ticket = 'cnet_' + randomBytes(32).toString('base64url');

@@ -140,7 +140,7 @@ async function bridge(meta, store) {
       } else if (route === 'wait') {
         assert(!body && Number.isSafeInteger(since) && since >= 0);
         path =
-          '/api/agent/wait?mentions_only=true&client_version=2.5.2&include_assignments=true&sync_intake=true&include_task_permissions=true&include_task_changes=true&task_protocol=receipt-v1&timeout_seconds=28&since_seq=' +
+          '/api/agent/wait?mentions_only=true&client_version=2.6.0&include_assignments=true&sync_intake=true&include_task_permissions=true&include_task_changes=true&task_protocol=receipt-v1&timeout_seconds=28&since_seq=' +
           since;
       } else if (route==='reverse' && peer.identityVerified && !reverse) {
         assert.deepEqual(body,{to:'owner/codex',task:'Reconcile '+id,requestId:'pause-'+id});

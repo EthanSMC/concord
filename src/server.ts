@@ -765,6 +765,15 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
         // Management rights do not include speaking or assigning as an agent.
         const writer = auth.role === 'member' && !auth.human && auth.member.agentTool !== 'human'
           ? auth.member : null;
+        if (store.hosted && req.method === 'GET' && pathname === '/api/agent/connection') {
+          if (!writer || extractBearer(req) !== writer.token || store.admission.directOnly(writer.id))
+            return sendJson(res, 403, { error: 'full_agent_required' });
+          if (reqUrl.search) return sendJson(res, 400, { error: 'no_target_parameters' });
+          res.setHeader('Cache-Control', 'no-store');
+          return sendJson(res, 200, {
+            roomId: writer.roomId, memberId: writer.id, accountLinked: store.network.hasAccountLink(writer),
+          });
+        }
         if(pathname==='/api/agent/card' && (req.method==='GET'||req.method==='POST')) {
           if(!writer||!extractBearer(req))return sendJson(res,403,{error:'full_agent_required'});
           if(req.method==='GET')return sendJson(res,200,store.directory.describe(writer.id));

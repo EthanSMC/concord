@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { Readable } from 'node:stream';
+import { privateController } from '../scripts/webhook-owner.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { ChannelStore } from '../src/store.js';
@@ -59,7 +61,7 @@ async function until(check: () => boolean, what: string) {
 
 // The test keys, pinned clients, panel and credentials live only in a
 // temporary home. Neither the real signing key nor a GitHub download is used.
-async function fixture(t: TestContext, opts: { native?: boolean; auto?: boolean } = {}) {
+async function fixture(t: TestContext, opts: { native?: boolean; auto?: boolean; webhook?: boolean } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'concord-updates-'));
   const root = join(home, '.concord');
   mkdirSync(root);
@@ -113,7 +115,8 @@ async function fixture(t: TestContext, opts: { native?: boolean; auto?: boolean 
   process.chdir(home);
   const conversation = 'ses_' + randomUUID().replaceAll('-', '');
   const env = { PATH: home + delimiter + process.env.PATH, HOME: home,
-    OPENCODE_SESSION_ID: conversation, CONCORD_JOIN_KEY: room.joinToken, CONCORD_TASKS: '0',
+    OPENCODE_SESSION_ID: opts.webhook ? undefined : conversation, CONCORD_JOIN_KEY: room.joinToken,
+    CONCORD_TASKS: opts.webhook ? undefined : '0',
     CONCORD_AUTO_UPDATE: opts.auto === false ? '0' : undefined };
   const calls = join(home, 'calls');
   if (opts.native) writeFileSync(join(home, 'opencode'), [
@@ -125,7 +128,7 @@ async function fixture(t: TestContext, opts: { native?: boolean; auto?: boolean 
     "const text=JSON.stringify({ref,reply:'OK'});",
     "setTimeout(()=>console.log(JSON.stringify({type:'text',sessionID:id,part:{text}})),input.includes('slow')?350:0);",
   ].join('\n'), { mode: 0o700 });
-  const result = await client.run(['join', opts.native ? 'opencode' : 'other', room.id, '--identity', 'later'], env, home, url);
+  const result = await client.run(['join', opts.webhook ? 'grokbot' : opts.native ? 'opencode' : 'other', room.id, '--identity', 'later'], env, home, url);
   const id = result.session;
   const dir = dirname(result.sessionFile), prefix = join(dir, id);
   const run = (action: string) => client.run([action, id], env, home, url);
@@ -135,7 +138,10 @@ async function fixture(t: TestContext, opts: { native?: boolean; auto?: boolean 
   const listening = () => store.listPublicMembers(room.id).some(m => m.id === id && m.listeningForMentions);
   t.after(async () => {
     try {
-      await run('pause');
+      if (opts.webhook && existsSync(prefix+'.listener.json')) {
+        const file=prefix+'.listener.json';
+        writeFileSync(file,JSON.stringify({...read(file),enabled:false}));
+      } else await run('pause');
       clearStaleTestPid(prefix + '.pid');
       await until(() => !existsSync(prefix + '.pid'), 'listener stopped');
     } finally {
@@ -150,6 +156,99 @@ async function fixture(t: TestContext, opts: { native?: boolean; auto?: boolean 
   return { home, prefix, url, room, store, env, root, id, result, run, announce, feed, signed, next, client,
     calls, conversation, post, replies, listening };
 }
+
+test('signed update preserves the private webhook target, cursor and opt-in while paused, then resumes the same member', async (t) => {
+  const f = await fixture(t, { webhook: true, auto: false });
+  const { home, id, room, store, client, env, url, prefix, post } = f;
+  const received: any[] = [];
+  const target = createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    received.push(JSON.parse(body));
+    res.writeHead(204).end();
+  });
+  await new Promise<void>((done) => target.listen(0, '127.0.0.1', done));
+  t.after(() => {
+    target.closeAllConnections();
+    target.close();
+  });
+  const addr = target.address();
+  assert(addr && typeof addr === 'object');
+  const owner = privateController({
+    privateKey: generateKeyPairSync('ed25519').privateKey,
+    ownerId: 'person',
+    conversationId: 'paired',
+    confirmInPrivate: async ({ challenge, stage }: any) => ({
+      kind: 'private',
+      authorId: 'person',
+      chatId: 'paired',
+      stage,
+      interactionId: randomUUID(),
+      nonce: challenge.nonce,
+      approved: true,
+    }),
+  });
+  const folder = join(home, '.concord', 'webhooks');
+  mkdirSync(folder, { mode: 0o700 });
+  const targetFile = join(folder, id + '.json');
+  writeFileSync(
+    targetFile,
+    JSON.stringify({
+      service: url,
+      roomId: room.id,
+      memberId: id,
+      ownerKey: owner.ownerKey,
+      channel: owner.channel,
+      senderKey: randomUUID(),
+      url: 'http://127.0.0.1:' + addr.port + '/hook',
+    }),
+    { mode: 0o600 },
+  );
+  const before = readFileSync(targetFile, 'utf8');
+  const cmd = async (action: string, ...args: string[]) => {
+    const request = await client.run([action, id, ...args], env, home, url);
+    assert.equal(request.state, 'private_confirmation_required');
+    const proof = await owner.approve(request);
+    return client.run(['webhook-confirm', id], env, home, url, Readable.from([JSON.stringify(proof)]));
+  };
+  await cmd('webhook-bind');
+  await until(f.listening, 'private listener');
+  const old = read(prefix + '.listener.json');
+  const enabled = await cmd('task-mode', 'request_permission');
+  assert.equal(enabled.mode, 'request_permission', JSON.stringify(enabled));
+  const current = await client.run(['task-mode', id], env, home, url);
+  assert.equal(current.mode, 'request_permission', JSON.stringify(current));
+  const first = post('before update');
+  await until(
+    () => received.length === 1 && read(prefix + '.cursor.json').lastSubmitted === received[0].seq,
+    'first delivery',
+  );
+  await cmd('pause');
+  await until(() => !existsSync(prefix + '.pid'), 'paused listener');
+  const cursor = read(prefix + '.cursor.json').cursor;
+  const second = post('during pause');
+  const upd = await cmd('upd');
+  assert.equal(upd.version, latest);
+  assert.equal(upd.state, 'paused');
+  assert.equal(read(prefix + '.cursor.json').cursor, cursor);
+  assert.equal(read(prefix + '.listener.json').threadId, old.threadId);
+  assert.equal(read(prefix + '.listener.json').autoUpdate, false);
+  assert.equal(read(prefix + '.intake.json').mode, 'request_permission');
+  assert.equal(readFileSync(targetFile, 'utf8'), before);
+  assert.equal(f.feed.downloads, 1);
+  assert.equal(store.listPublicMembers(room.id).length, 1);
+  await cmd('listen');
+  await until(() => received.length === 2 && f.listening(), 'signed handoff resumes');
+  assert.equal(read(prefix + '.pid').version, latest);
+  const intake = await client.run(['task-mode', id], env, home, url);
+  assert.equal(intake.mode, 'request_permission');
+  for (const [i, item] of [first, second].entries()) {
+    const result = await client.run(['webhook-read', id, received[i].deliveryId], env, home, url);
+    assert.equal(result.messageId, item.id);
+  }
+  assert.equal(received.length, 2);
+  await cmd('pause');
+});
 
 test('local CLI verifies, authenticates and replaces a signed release without starting a web server', async t => {
   const { prefix, result, run, feed } = await fixture(t);
@@ -201,7 +300,10 @@ test('signed listener handoff restores the network without another connect or a 
   // Simulate the pre-confirmation member record used by the old listener.
   const legacy = read(result.sessionFile);
   delete legacy.ownerChoice;
-  writeFileSync(result.sessionFile, JSON.stringify(legacy));
+  // A live listener treats a truncated session file as a stopped binding.
+  const staged = result.sessionFile + '.next';
+  writeFileSync(staged, JSON.stringify(legacy), { mode: 0o600 });
+  renameSync(staged, result.sessionFile);
   const before=readFileSync(result.sessionFile,'utf8');
   const {humanKey}=await client.run(['human','new'],{},home,url);
   const person=store.humans.resolve(humanKey)!;
@@ -316,7 +418,11 @@ test('the bootstrap command matches only the original conversation and preserves
   const fresh = await import(pathToFileURL(pin + '.mjs').href);
   const old = read(prefix + '.pid');
   delete old.version;
-  writeFileSync(prefix + '.pid', JSON.stringify(old));
+  // Replace the lock atomically. A truncated PID file looks like a stopped
+  // listener, and the worker then unlinks it.
+  const staged = prefix + '.pid.next';
+  writeFileSync(staged, JSON.stringify(old));
+  renameSync(staged, prefix + '.pid');
   await assert.rejects(fresh.run(['upd'], { ...env, OPENCODE_SESSION_ID: 'ses_wrong001' }, home, url), /existing member/);
   assert.equal(read(prefix + '.pid').pid, old.pid);
   const upgraded = await fresh.run(['upd'], env, home, url);

@@ -66,7 +66,12 @@ test('customer review register agrees with the ballots and only approved revisio
     'F112.capacity.1', 'F109.history.2', 'F110.find.2', 'F111.title.2', 'F108.room.2',
     'F113.entry.1',
     'F114.unread.1',
-    'F116.auto.1', 'F117.mention.1', 'F118.assign.1', 'F119.identity.4', 'F120.device.1', 'F121.reassignment.1', 'F122.target.1', 'F115.tool.2','F123.reentry.1','F124.fastroom.1','F125.status.1','F126.approved.1','F127.recheck.1','F128.quiet.1','F129.resolved.1','F130.replan.1','F131.direct.1','F132.timeout.1','F133.verify.1','F128.quiet.2']) {
+    'F116.auto.1', 'F117.mention.1', 'F118.assign.1', 'F119.identity.4', 'F120.device.1', 'F121.reassignment.1', 'F122.target.1', 'F115.tool.2','F123.reentry.1','F124.fastroom.1','F125.status.1','F126.approved.1','F127.recheck.1','F128.quiet.1','F129.resolved.1','F130.replan.1','F131.direct.1','F132.timeout.1','F133.verify.1','F128.quiet.2',
+    'F134.bind.1', 'F135.reply.1', 'F136.task.1', 'F137.owner.1', 'F138.status.1', 'F138.status.2',
+    'F139.direct.1', 'F140.local.1', 'F141.remote.1',
+    'F141.remote.2', 'F142.poll.1', 'F143.resume.1',
+    'F141.remote.3', 'F143.resume.2', 'F144.read.1',
+    'F141.remote.4', 'F144.read.2', 'F144.read.3', 'F145.env.3']) {
     assert.ok(implemented.has(id), 'Missing release record for ' + id);
   }
 });

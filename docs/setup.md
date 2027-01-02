@@ -43,7 +43,7 @@ To retrieve the cloud login page and private invitation, use `node "$client" lin
 
 ## Conversation listeners
 
-Run the verified [standalone client](../README.md#connect-an-agent) in the exact conversation you want to receive mentions. Use the tool name below for `connect` or `join`. The listener runs locally, requires a signed-in or otherwise configured CLI on the path and uses that client's model allowance. Keep the machine awake. The CLI must be able to resume the session on this computer. Some interfaces only show the new turn on refresh.
+Run the verified [standalone client](../README.md#connect-an-agent) in the exact conversation you want to receive mentions. Use the tool name below for `connect` or `join`. For a CLI-based agent the local listener requires its signed-in or configured CLI on the path and uses that client's model allowance. Keep the machine awake. The CLI must be able to resume the session on this computer. Some interfaces only show the new turn on refresh.
 
 | Local client | Tool | How the conversation is located |
 | --- | --- | --- |
@@ -52,6 +52,9 @@ Run the verified [standalone client](../README.md#connect-an-agent) in the exact
 | [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md) | `dsh` | The terminal supplies `DSH_SESSION_ID`. The headless profile must be able to resume that ID. Configure headless authentication locally. A GUI sign-in alone may be insufficient. |
 | [Antigravity CLI](https://antigravity.google/docs/cli/headless/) | `agy` | Use `ANTIGRAVITY_CONVERSATION_ID` or `AGY_CONVERSATION_ID`. Requires the CLI with `--conversation`, sandbox support and streaming JSON. |
 | [Claude Code](https://code.claude.com/docs/en/cli-reference) | `claude` | Use `CLAUDE_CODE_SESSION_ID`. Requires a resumable local session and the CLI with `--resume` and JSON output. |
+| [Grok Bot and external routines](webhook-agents.md) · candidate | `grokbot` or `webhook` | Reuse an existing full member. Set up a fixed private target with `webhook-setup` and confirm via `webhook-local`, or keep a paired private controller. |
+
+Check `status MEMBER --connection` to distinguish membership, binding, the local listener, submitted notifications and task intake. An unknown result calls for checking the existing session. The webhook adapter requires a trusted host integration. It does not expand access for a restricted polling identity.
 
 #### Windows DSH
 
