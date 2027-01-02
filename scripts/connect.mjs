@@ -352,7 +352,24 @@ async function hookSetup(dir, id, base, args, input) {
       'webhook_member_mismatch',
     );
     privateDirectory(dirname(file));
-    save(file, { ...options, ownerKey, channel: randomHex(32), localOwner: { salt, wrapped } });
+    // Legacy clients did not reserve registration. Preserve evidence even
+    // when a later interrupted migration loses the member file.
+    const tool = hookTool(member.agentTool);
+    const reservation = writeAccess(hookReservation(dir, base, roomId, tool), { roomId, tool }, true);
+    checkAccess(reservation?.roomId === roomId && reservation.tool === tool, 'original_membership_unverified');
+    // Store the verified tool and a local directory key in the same private
+    // creation as the owner configuration, even for an unlabeled legacy member.
+    save(file, {
+      ...options,
+      ownerKey,
+      channel: randomHex(32),
+      localOwner: {
+        salt,
+        wrapped,
+        tool,
+        project: basename(dir),
+      },
+    });
     return {
       state: 'configured',
       memberId: member.id,
@@ -463,6 +480,10 @@ function hookConfig(dir, id, base, saved, expected) {
     if (c.localOwner !== undefined) {
       checkAccess(
         c.localOwner &&
+          ((c.localOwner.tool === undefined && c.localOwner.project === undefined) ||
+            (c.localOwner.project === basename(dir) &&
+              ['grokbot', 'webhook'].includes(c.localOwner.tool) &&
+              (!saved.webhookTool || saved.webhookTool === c.localOwner.tool))) &&
           typeof c.localOwner.salt === 'string' &&
           /^[0-9a-f]{32}$/.test(c.localOwner.salt) &&
           typeof c.localOwner.wrapped === 'string' &&
@@ -629,6 +650,10 @@ async function hookSnapshot(dir, id, base, action, args, body) {
   intent.roomName = board.room.name;
   intent.repository = githubRepoUrl(board.room.repoUrl) || null;
   if (action === 'webhook-bind' || action === 'listen') {
+    if (action === 'webhook-bind' && basename(dir) !== projectId()) {
+      const project = hookProject(saved, { cwd: realpathSync(process.cwd()) }, board.room);
+      checkAccess(!project.reason, project.reason);
+    }
     intent.previousRepository = saved.taskBinding?.repository ?? null;
     intent.workspace =
       listener?.checkout || readProjectGit(listener?.cwd ?? process.cwd(), ['rev-parse', '--show-toplevel'])
@@ -907,6 +932,17 @@ function hookSyncPending(reason) {
   return reason === 'intake_syncing' || reason === 'intake_changed';
 }
 function hookSkip(seq, reason) {
+  if (reason === 'closure_requested' || reason === 'task_closed' || reason === 'task_reassigned')
+    return {
+      state: 'unavailable',
+      seq,
+      reason,
+      executable: false,
+      next:
+        reason === 'closure_requested'
+          ? 'Wait for the original sender to decide the closure request. Do not resume.'
+          : 'This task has ended. Do not resume or repeat the work.',
+    };
   const next = hookSyncPending(reason)
     ? 'Wait for intake synchronization, then check the same delivery or next scheduled poll. Do not reassign.'
     : reason.startsWith('repository_') ||
@@ -952,8 +988,11 @@ async function hookTaskView(dir, id, base, local, seq, api, reserveOnly = false)
     return skip('checkout_changed');
   if (job.seq !== seq || job.message?.toHandle !== listener.handle || job.message?.roomId !== saved.roomId)
     return skip('task_identity_mismatch');
-  if (job.routing?.replacement) return skip('task_reassigned');
-  if (job.status === 'task_done' || job.status === 'task_declined') return skip('task_closed');
+  if (job.routing?.replacement || (job.permission?.state === 'closed' && job.closure?.state === 'reassigned'))
+    return skip('task_reassigned');
+  if (job.status === 'task_done' || job.status === 'task_declined' || job.permission?.state === 'closed')
+    return skip('task_closed');
+  if (job.status === 'task_blocked' && job.closure?.state === 'requested') return skip('closure_requested');
   if (!job.permission || !['waiting', 'allowed'].includes(job.permission.state)) return skip('permission_inactive');
   if (!matchesTask(listener, job)) return skip(project.reason || 'task_invalid');
   if (pref.mode !== job.permission.mode) return skip('intake_mode_mismatch');
@@ -1220,7 +1259,11 @@ async function hookWork(dir, id, base, action, args, input) {
     )
       return hookSkip(seq, 'permission_inactive');
     if (!permitted.allowed) {
-      if (permitted.resumeRequired === true)
+      if (permitted.resumeRequired === true) {
+        // A closure may have been requested while the check was in flight.
+        const latest = await origin.lookup();
+        if (latest.state !== 'allowed') return latest;
+        if (latest.job.status !== 'task_blocked') return hookSkip(seq, 'task_state_changed');
         return {
           state: 'resume_required',
           seq,
@@ -1228,6 +1271,7 @@ async function hookWork(dir, id, base, action, args, input) {
           executable: false,
           next: 'Verify the blocker independently. If resolved, accept or start this same delivery and check permission and prior steps again. Stay paused if capacity is busy.',
         };
+      }
       return hookSkip(seq, 'permission_inactive');
     }
     hookLive(dir, id, base, local);
@@ -1252,37 +1296,78 @@ async function hookWork(dir, id, base, action, args, input) {
   return receipt;
 }
 
+const hookReadActions = new Set(['board', 'observe', 'history']);
+const hookReservation = (dir, base, destination, external) =>
+  join(dir, 'webhook-join-' + accessDigest('webhook-join', { base, destination, external }) + '.json');
+
+function possibleHookMember(saved, base, roomId) {
+  return (
+    saved &&
+    !saved.retiredBy &&
+    (!saved.webhookBase || saved.webhookBase === base) &&
+    (!roomId || roomId === saved.roomId) &&
+    !saved.admissionBinding &&
+    !saved.pendingBinding &&
+    (!saved.taskBinding || saved.taskBinding.adapter === 'grokbot')
+  );
+}
 function hookMembers(dir, tool, base, roomId) {
   const sessions = [];
   for (const file of existsSync(dir) ? readdirSync(dir) : []) {
     const id = file.match(/^(mem_[a-f0-9]+)\.json$/)?.[1];
     if (!id) continue;
     const saved = readAccess(join(dir, file));
-    if (
-      saved?.webhookTool === tool &&
-      saved.webhookBase === base &&
-      !saved.retiredBy &&
-      (!roomId || roomId === saved.roomId)
-    )
-      sessions.push(id);
+    if (!possibleHookMember(saved, base, roomId)) continue;
+    if (saved.webhookTool) {
+      if (saved.webhookTool === tool) {
+        checkAccess(saved.webhookBase === base, 'original_membership_unverified');
+        sessions.push(id);
+      }
+      continue;
+    }
+    // Old unbound memberships lack both labels. During an explicit join,
+    // uncertainty about a same-room record is not permission to register.
+    if (!existsSync(hookConfigFile(dir, id))) {
+      const other = readAccess(filesFor(dir, id).config);
+      checkAccess(!roomId || (other && other.adapter !== 'grokbot'), 'original_membership_unverified');
+      continue;
+    }
+    const { config } = hookLocal(dir, id, base, { unbound: true, paused: true });
+    const label = config.localOwner?.tool;
+    if (label ? label === tool : roomId || config.localOwner) sessions.push(id);
   }
   return sessions;
 }
 
 // Git changes the normal project key when a non-repository directory is
-// initialized. Consult only its exact pre-Git key. Never search other projects,
-// copy credentials or let a CLI argument choose a listener's directory.
+// initialized. Consult only its exact pre-Git key, including the interval
+// between owner setup and binding. Never search other projects or copy keys.
 function priorHook(dir, base, cwd, { member, tool, roomId }) {
   const path = realpathSync(cwd);
   const prior = join(dirname(dir), projectPathId(path));
   if (prior === dir || !existsSync(prior)) return;
   const sessions = member ? [member] : hookMembers(prior, tool, base, roomId);
-  if (!sessions.length) return;
+  if (!sessions.length) {
+    if (roomId && existsSync(hookReservation(prior, base, roomId, tool)))
+      return { dir: prior, sessions, uncertain: true };
+    return;
+  }
   for (const id of sessions) {
     const saved = readAccess(join(prior, id + '.json'));
-    if (member && (!saved?.webhookTool || saved.retiredBy || saved.webhookBase !== base)) return;
+    if (
+      member &&
+      (!possibleHookMember(saved, base) || (!saved.webhookTool && !existsSync(hookConfigFile(prior, id))))
+    )
+      return;
     checkAccess(!existsSync(join(dir, id + '.json')), 'ambiguous_session');
-    const local = hookLocal(prior, id, base, { paused: true });
+    const local = hookLocal(prior, id, base, { unbound: true, paused: true });
+    if (!local.listener && !saved.taskBinding) {
+      checkAccess(
+        local.config.localOwner || (saved.webhookTool && saved.webhookBase === base),
+        'original_membership_unverified',
+      );
+      continue;
+    }
     checkAccess(
       local.listener?.cwd === path &&
         saved.taskBinding?.threadId === local.config.thread &&
@@ -1291,6 +1376,29 @@ function priorHook(dir, base, cwd, { member, tool, roomId }) {
     );
   }
   return { dir: prior, sessions };
+}
+
+// The local directory key only finds a candidate. Authenticate on the
+// original service before returning a member or any public room data.
+async function verifiedPriorHook(dir, id, base, api, unbound = false) {
+  const local = hookLocal(dir, id, base, { unbound, paused: true });
+  const board = await api('/api/board', local.saved.accessKey);
+  const member = checkHookBoard(board, id, local.saved);
+  const live = hookLocal(dir, id, base, { unbound, paused: true });
+  checkAccess(
+    live.saved.accessKey === local.saved.accessKey &&
+      live.config.thread === local.config.thread &&
+      (!live.config.localOwner?.tool || live.config.localOwner.tool === hookTool(member.agentTool)),
+    'different_binding',
+  );
+  const path = realpathSync(process.cwd());
+  checkAccess(
+    projectPathId(path) === basename(dir) && (!live.listener || live.listener.cwd === path),
+    'different_binding',
+  );
+  const project = hookProject(live.saved, live.listener || { cwd: path }, board.room);
+  checkAccess(!project.reason, project.reason);
+  return { id, session: live.saved, board, member };
 }
 
 function hookGuide(dir, tool, base, cwd) {
@@ -1510,6 +1618,12 @@ async function connectionStatus(dir, id, base, env) {
 }
 async function existingHook(dir, base, roomId, tool, api) {
   const prior = priorHook(dir, base, process.cwd(), { tool, roomId });
+  if (prior?.uncertain)
+    return {
+      state: 'registration_unconfirmed',
+      connected: false,
+      next: 'Verify the original member and pending registration. No new registration was sent.',
+    };
   const matches = [];
   for (const file of readdirSync(dir)) {
     const id = file.match(/^(mem_[a-f0-9]+)\.json$/)?.[1];
@@ -1541,13 +1655,12 @@ async function existingHook(dir, base, roomId, tool, api) {
   if (prior) {
     dir = prior.dir;
     for (const id of prior.sessions) {
-      const { saved: session } = hookLocal(dir, id, base, { paused: true });
-      const board = await api('/api/board', session.accessKey);
+      const candidate = await verifiedPriorHook(dir, id, base, api, true);
       checkAccess(
-        session.roomId === roomId && hookTool(checkHookBoard(board, id, session).agentTool) === tool,
+        candidate.session.roomId === roomId && hookTool(candidate.member.agentTool) === tool,
         'wrong_session',
       );
-      matches.push({ id, session, board });
+      matches.push(candidate);
     }
   }
   if (!matches.length) return;
@@ -2344,8 +2457,8 @@ export async function startListener(dir, id, base, env, initial) {
   // The joining conversation chooses the checkout. Neither the room nor the
   // local panel can pass in a path for the listener to execute against.
   let checkout = active?.checkout;
-  const confirmedWorkspace = webhook && env[hookProof]?.intent?.action === 'listen' &&
-    active?.cwd === realpathSync(process.cwd()) && projectPathId(active.cwd) === basename(dir);
+  const confirmedWorkspace = webhook && ['listen','webhook-bind'].includes(env[hookProof]?.intent?.action) &&
+    cwd === realpathSync(process.cwd()) && projectPathId(cwd) === basename(dir);
   if ((!checkout || !existsSync(checkout)) && initial && (confirmedWorkspace || projectId() === basename(dir))) {
     const root = readProjectGit(process.cwd(), ['rev-parse', '--show-toplevel']);
     if (root) checkout = realpathSync(root);
@@ -7851,8 +7964,12 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
   if (project && !projectHash.test(project)) throw new Error('Invalid project ID.');
   let dir = join(home, '.concord', 'hosted', project || projectId());
   if (!project && sessionId.test(id) &&
-      (action.startsWith('webhook-') || hookControls.has(action) || action === 'status')) {
-    dir = priorHook(dir, base, process.cwd(), { member: id })?.dir ?? dir;
+      (action.startsWith('webhook-') || hookControls.has(action) || hookReadActions.has(action) || action === 'status')) {
+    const prior = priorHook(dir, base, process.cwd(), { member: id });
+    if (prior) {
+      dir = prior.dir;
+      if (hookReadActions.has(action)) await verifiedPriorHook(dir, id, base, makeApi(base));
+    }
   }
   if (action === 'dashboard') {
     if (!sessionId.test(id)) throw new Error('Expected a session ID.');
@@ -8112,8 +8229,7 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
     }
     // Reserve before registration. An interrupted response is not permission
     // to send another registration for the same room and external tool.
-    const reservation =
-      external && join(dir, 'webhook-join-' + accessDigest('webhook-join', { base, destination, external }) + '.json');
+    const reservation = external && hookReservation(dir, base, destination, external);
     if (reservation) {
       try {
         save(reservation, { roomId: destination, tool: external });

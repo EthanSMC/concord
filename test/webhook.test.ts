@@ -22,7 +22,7 @@ import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { run } from '../scripts/connect.mjs';
 import { privateController, verifyWake } from '../scripts/webhook-owner.mjs';
-import { assignTask } from '../src/assignments.js';
+import { assignTask, updateTask } from '../src/assignments.js';
 import { createChannelServer } from '../src/server.js';
 import { ChannelStore } from '../src/store.js';
 
@@ -639,6 +639,252 @@ test('owner terminal commands refuse piped input, forged approval flags and sess
 
 const ttySupport =
   process.platform !== 'win32' && spawnSync('python3', ['-c', 'import pty'], { stdio: 'ignore' }).status === 0;
+function ownerTerminal(f: Awaited<ReturnType<typeof setup>>, token: string, secret: string, wrong = hex()) {
+  const terminal = async (args: string[], answers: (string | null)[]) => {
+    const proc = spawn('python3', [fileURLToPath(new URL('./webhook-terminal.py', import.meta.url))], {
+      cwd: f.work,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { PATH: process.env.PATH, HOME: f.home, TMPDIR: tmpdir() },
+      timeout: 22000,
+    });
+    const result = new Promise<any>((ok, fail) => {
+      let stdout = '',
+        diagnostic = '';
+      proc.stdout.on('data', (part) => {
+        stdout += part;
+      });
+      proc.stderr.on('data', (part) => {
+        diagnostic += part;
+      });
+      proc.once('error', fail);
+      proc.once('close', (code) => {
+        if (code !== 0) {
+          const line = Array.from(diagnostic.matchAll(/webhook-terminal\.py", line (\d+)/g)).at(-1)?.[1] ?? 'unknown';
+          return fail(Error('Terminal fixture failed at ' + args[0] + ' (line ' + line + ')'));
+        }
+        try {
+          ok(JSON.parse(stdout));
+        } catch {
+          fail(Error('Missing terminal result'));
+        }
+      });
+    });
+    proc.stdin.end(
+      JSON.stringify({
+        node: process.execPath,
+        base: f.url,
+        home: f.home,
+        args: [args[0], f.id, ...args.slice(1)],
+        answers,
+        forbidden: [token, secret, wrong, f.config.url],
+      }),
+    );
+    return result;
+  };
+
+  return terminal;
+}
+
+function legacyMember(f: Awaited<ReturnType<typeof setup>>) {
+  const old = read(f.member.sessionFile);
+  delete old.webhookTool;
+  delete old.webhookBase;
+  delete old.joinedSeq;
+  writeFileSync(f.member.sessionFile, JSON.stringify(old));
+  // Before webhook support, a successful join did not reserve a webhook slot.
+  for (const file of readdirSync(f.dir)) {
+    if (/^webhook-join-[0-9a-f]+\.json$/.test(file)) rmSync(join(f.dir, file));
+  }
+}
+function countRegistrations(t: TestContext, base: string) {
+  let count = 0;
+  const request = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (url: string, opts: any) => {
+    if (String(url) === base + '/api/register') count++;
+    return request(url, opts);
+  });
+  return () => count;
+}
+
+for (const stage of ['legacy unchanged', 'legacy before binding', 'legacy after binding', 'new before binding']) {
+  test(
+    'an owner setup preserves a single member with zero registrations for ' + stage,
+    { skip: !ttySupport && 'POSIX Python PTY required', timeout: 45000 },
+    async (t) => {
+      const f = await setup(t),
+        repo = 'https://github.com/example/setup';
+      f.store.updateRoom(f.room.id, { repoUrl: repo });
+      if (stage.startsWith('legacy')) legacyMember(f);
+      const count = countRegistrations(t, f.url);
+      const token = hex(),
+        secret = hex(),
+        terminal = ownerTerminal(f, token, secret);
+      assert.equal(
+        (await terminal(['webhook-setup', 'bearer'], [f.config.url, token, secret, secret, null])).ok,
+        true,
+      );
+      const bind = () => terminal(['webhook-local', 'webhook-bind'], [secret, null]);
+      const boundFirst = stage.endsWith('after binding');
+      if (boundFirst) assert.equal((await bind()).ok, true);
+      if (stage !== 'legacy unchanged') {
+        execFileSync('git', ['init', '--quiet']);
+        execFileSync('git', ['remote', 'add', 'origin', repo]);
+      }
+      if (stage === 'legacy before binding') {
+        const parked = join(f.home, 'original-member');
+        renameSync(f.member.sessionFile, parked);
+        try {
+          assert.equal((await f.joinAgain()).state, 'registration_unconfirmed');
+          assert.equal(count(), 0);
+        } finally {
+          renameSync(parked, f.member.sessionFile);
+        }
+      }
+      const original = await f.joinAgain();
+      assert.equal(count(), 0);
+      assert.equal(original.reused, true);
+      assert.equal(original.session, f.id);
+      assert.equal(original.sessionFile, f.member.sessionFile);
+      const guide = await f.call(['guide', 'grokbot']);
+      assert.equal(guide.session, f.id);
+      assert.equal(guide.state, boundFirst ? 'bound' : 'unbound');
+      const before = await f.cli('status', ['--connection']);
+      assert.equal(before.bound, boundFirst);
+      if (!boundFirst) {
+        assert.match(before.next, /webhook-local/);
+        assert.equal(existsSync(f.prefix + '.listener.json'), false);
+        assert.equal((await bind()).ok, true);
+      }
+      assert.equal((await f.cli('status')).bound, true);
+      assert.equal((await f.joinAgain()).session, f.id);
+      assert.equal(count(), 0);
+      assert.equal(f.store.listPublicMembers(f.room.id).length, 2);
+      const sent = f.post('@all original member after setup');
+      const wake = await until(() => f.messages[0], 'wake under initial identity');
+      assert.equal(wake.memberId, f.id);
+      assert.equal((await f.cli('webhook-read', [wake.deliveryId])).messageId, sent.id);
+      assert.equal(f.messages.length, 1);
+      assert.equal((await terminal(['webhook-local', 'pause'], [secret, null])).ok, true);
+    },
+  );
+}
+
+test('an uncertain prior registration cannot be retried from a new checkout', async (t) => {
+  const f = await setup(t);
+  const registrations = countRegistrations(t, f.url);
+  rmSync(f.member.sessionFile);
+  execFileSync('git', ['init', '--quiet']);
+  const attempt = await f.joinAgain();
+  assert.equal(registrations(), 0);
+  assert.equal(attempt.state, 'registration_unconfirmed');
+  assert.equal(f.store.listPublicMembers(f.room.id).length, 2);
+});
+
+test('a configured legacy member with incomplete evidence blocks a second registration', async (t) => {
+  const f = await setup(t);
+  legacyMember(f);
+  f.install({ roomId: 'room_000000000000' });
+  const registrations = countRegistrations(t, f.url);
+  execFileSync('git', ['init', '--quiet']);
+  await assert.rejects(f.joinAgain(), /configuration|unverified|original/);
+  assert.equal(registrations(), 0);
+  assert.equal(f.store.listPublicMembers(f.room.id).length, 2);
+});
+
+test('a migrated member cannot be re-registered when the service cannot verify the old account', async (t) => {
+  const f = await setup(t),
+    repo = 'https://github.com/example/unverified';
+  f.store.updateRoom(f.room.id, { repoUrl: repo });
+  await f.bind();
+  execFileSync('git', ['init', '--quiet']);
+  execFileSync('git', ['remote', 'add', 'origin', repo]);
+  const request = globalThis.fetch;
+  let registrations = 0,
+    offline = true;
+  t.mock.method(globalThis, 'fetch', async (url: string, opts: any) => {
+    if (String(url) === f.url + '/api/register') registrations++;
+    if (offline && String(url) === f.url + '/api/board') throw Error('offline verification fixture');
+    return request(url, opts);
+  });
+  await assert.rejects(f.joinAgain(), /offline verification/);
+  for (const action of ['board', 'history', 'observe']) await assert.rejects(f.cli(action), /offline verification/);
+  offline = false;
+  assert.equal((await f.joinAgain()).session, f.id);
+  assert.equal(registrations, 0);
+  assert.equal(f.store.listPublicMembers(f.room.id).length, 2);
+});
+
+test('a migrated member retains board, observation and history without crossing projects', async (t) => {
+  const f = await setup(t),
+    repo = 'https://github.com/example/view';
+  f.store.updateRoom(f.room.id, { repoUrl: repo });
+  await f.bind();
+  f.post('same project public marker');
+  const check = async () => {
+    assert.equal((await f.cli('board')).room.id, f.room.id);
+    assert((await f.cli('board', ['--agents'])).agents.some((m: any) => m.id === f.id));
+    for (const action of ['observe', 'history'])
+      assert(JSON.stringify(await f.cli(action)).includes('same project public marker'));
+  };
+  await check();
+  execFileSync('git', ['init', '--quiet']);
+  execFileSync('git', ['remote', 'add', 'origin', repo]);
+  await check();
+  await f.control('listen');
+  await check();
+  execFileSync('git', ['remote', 'set-url', 'origin', 'https://github.com/example/not-this']);
+  for (const action of ['board', 'observe', 'history']) await assert.rejects(f.cli(action), /repository_mismatch/);
+  assert.equal(f.messages.length, 0);
+});
+
+test('a closure request suspends recovery until return and an explicit close retires the delivery once', async (t) => {
+  const f = await setup(t);
+  await f.bind();
+  await f.control('task-mode', ['full_access', f.sender.id]);
+  const { seq } = assignTask(f.store, f.sender, { to: f.member.handle, task: 'outstanding check' });
+  const { deliveryId: ref } = await until(() => f.messages.find((x) => x.seq === seq), 'task wake');
+  await f.cli('webhook-task', [ref, 'start']);
+  const paused = await f.cli('webhook-task', [ref, 'block', '--json'], { result: 'fixture waiting' });
+  const actor = f.store.getMemberById(f.id)!;
+  const ask = () => {
+    f.store.postMessage(f.room.id, {
+      fromMemberId: f.sender.id,
+      fromTool: f.sender.agentTool,
+      fromHandle: f.sender.handle,
+      body: 'Other work verified',
+    });
+    const evidence = f.store.getLatestEventSeq(f.room.id);
+    return updateTask(f.store, actor, seq, {
+      action: 'request_close',
+      block: paused.block,
+      evidence,
+      summary: 'Check the external outcome',
+    })!.closure!.event;
+  };
+  const request = ask();
+  const waiting = await f.cli('webhook-read', [ref]);
+  assert.equal(waiting.reason, 'closure_requested');
+  assert.equal(waiting.executable, false);
+  assert.equal(waiting.untrustedGoal, undefined);
+  assert.equal((await f.cli('webhook-task', [ref, 'start'])).reason, 'closure_requested');
+  assert.deepEqual((await f.cli('webhook-poll')).items, []);
+  assert.equal(
+    updateTask(f.store, f.sender, seq, { action: 'return', request, summary: 'Need another check' })?.closure?.state,
+    'returned',
+  );
+  assert.equal((await f.cli('webhook-read', [ref])).state, 'resume_required');
+  assert.equal(
+    updateTask(f.store, f.sender, seq, { action: 'close', request: ask(), summary: 'Outcome verified' })?.permission,
+    'closed',
+  );
+  assert.equal((await f.cli('webhook-read', [ref])).reason, 'task_closed');
+  const final = await f.cli('webhook-poll');
+  assert.deepEqual(final.items, []);
+  assert.equal(final.skipped.filter((x: any) => x.seq === seq && x.reason === 'task_closed').length, 1);
+  assert.deepEqual((await f.cli('webhook-poll')).skipped, []);
+  assert.equal((await f.cli('webhook-read', [ref])).reason, 'delivery_not_found');
+});
+
 test(
   'a local owner sets up, approves, rejects replays and controls task access on a real trusted terminal',
   { skip: !ttySupport && 'POSIX Python PTY required', timeout: 65000 },
@@ -652,48 +898,7 @@ test(
     const token = hex(),
       secret = hex(),
       wrong = hex();
-    const terminal = async (args: string[], answers: (string | null)[]) => {
-      const proc = spawn('python3', [fileURLToPath(new URL('./webhook-terminal.py', import.meta.url))], {
-        cwd: f.work,
-        stdio: ['pipe', 'pipe', 'pipe'],
-        env: { PATH: process.env.PATH, HOME: f.home, TMPDIR: tmpdir() },
-        timeout: 22000,
-      });
-      const result = new Promise<any>((ok, fail) => {
-        let stdout = '',
-          diagnostic = '';
-        proc.stdout.on('data', (part) => {
-          stdout += part;
-        });
-        proc.stderr.on('data', (part) => {
-          diagnostic += part;
-        });
-        proc.once('error', fail);
-        proc.once('close', (code) => {
-          if (code !== 0) {
-            const line =
-              Array.from(diagnostic.matchAll(/webhook-terminal\.py", line (\d+)/g)).at(-1)?.[1] ?? 'unknown';
-            return fail(Error('Terminal fixture failed at ' + args[0] + ' (line ' + line + ')'));
-          }
-          try {
-            ok(JSON.parse(stdout));
-          } catch {
-            fail(Error('Missing terminal result'));
-          }
-        });
-      });
-      proc.stdin.end(
-        JSON.stringify({
-          node: process.execPath,
-          base: f.url,
-          home: f.home,
-          args: [args[0], f.id, ...args.slice(1)],
-          answers,
-          forbidden: [token, secret, wrong, f.config.url],
-        }),
-      );
-      return result;
-    };
+    const terminal = ownerTerminal(f, token, secret, wrong);
     const local = (action: string, args: string[] = [], answers: (string | null)[] = [secret, null]) =>
       terminal(['webhook-local', action, ...args], answers);
     assert.equal(
