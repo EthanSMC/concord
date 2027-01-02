@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
@@ -415,7 +415,11 @@ test('the bootstrap command matches only the original conversation and preserves
   const fresh = await import(pathToFileURL(pin + '.mjs').href);
   const old = read(prefix + '.pid');
   delete old.version;
-  writeFileSync(prefix + '.pid', JSON.stringify(old));
+  // Replace the lock atomically. A truncated PID file looks like a stopped
+  // listener, and the worker then unlinks it.
+  const staged = prefix + '.pid.next';
+  writeFileSync(staged, JSON.stringify(old));
+  renameSync(staged, prefix + '.pid');
   await assert.rejects(fresh.run(['upd'], { ...env, OPENCODE_SESSION_ID: 'ses_wrong001' }, home, url), /existing member/);
   assert.equal(read(prefix + '.pid').pid, old.pid);
   const upgraded = await fresh.run(['upd'], env, home, url);
