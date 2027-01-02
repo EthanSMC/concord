@@ -27,6 +27,27 @@ import { createChannelServer } from '../src/server.js';
 import { ChannelStore } from '../src/store.js';
 
 const read = (file: string) => JSON.parse(readFileSync(file, 'utf8'));
+// Windows can terminate a child without running its PID cleanup. A dead
+// worker must not leave the test waiting for a file nobody will unlink.
+function clearStaleTestPid(path: string) {
+  let record;
+  try {
+    record = read(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  const { pid } = record;
+  if (Number.isSafeInteger(pid) && pid > 1 && pid !== process.pid) {
+    try {
+      process.kill(pid, 0);
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+    }
+  }
+  rmSync(path, { force: true });
+}
 async function until<T>(get: () => T | Promise<T>, label: string) {
   for (let n = 0; n < 300; n++) {
     const value = await get();
@@ -136,6 +157,7 @@ async function setup(t: TestContext, tool = 'grokbot', origin?: string) {
   const cleanup = async () => {
     const file = prefix + '.listener.json';
     if (existsSync(file)) writeFileSync(file, JSON.stringify({ ...read(file), enabled: false }), { mode: 0o600 });
+    clearStaleTestPid(prefix + '.pid');
     if (existsSync(prefix + '.pid')) await until(() => !existsSync(prefix + '.pid'), 'worker shutdown');
   };
   t.after(async () => {
@@ -318,6 +340,7 @@ async function stoppedReceiver(t: TestContext, ask = false) {
   assert(Number.isSafeInteger(pid) && pid > 1 && pid !== process.pid);
   process.kill(pid, 'SIGTERM');
   await until(async () => (await f.cli('status')).state === 'stopped', 'stopped for catch-up');
+  clearStaleTestPid(f.prefix + '.pid');
   const task = assignTask(f.store, f.sender, { to: f.member.handle, task: 'recover original job' });
   const progress = join(f.prefix + '.webhook-inbox', 'poll');
   const afterInterval = () => writeFileSync(progress, JSON.stringify({ ...read(progress), at: Date.now() - 301000 }));

@@ -214,8 +214,10 @@ test('signed update preserves the private webhook target, cursor and opt-in whil
   await cmd('webhook-bind');
   await until(f.listening, 'private listener');
   const old = read(prefix + '.listener.json');
-  assert.equal((await cmd('task-mode', 'request_permission')).mode, 'request_permission');
-  assert.equal((await client.run(['task-mode', id], env, home, url)).mode, 'request_permission');
+  const enabled = await cmd('task-mode', 'request_permission');
+  assert.equal(enabled.mode, 'request_permission', JSON.stringify(enabled));
+  const current = await client.run(['task-mode', id], env, home, url);
+  assert.equal(current.mode, 'request_permission', JSON.stringify(current));
   const first = post('before update');
   await until(
     () => received.length === 1 && read(prefix + '.cursor.json').lastSubmitted === received[0].seq,
