@@ -100,6 +100,15 @@ export class AgentNetwork {
     if (record) return { key: typeof record.key === 'string' ? record.key : null };
   }
 
+  // Private self-check only. An admission setup alone is not a network link.
+  hasAccountLink(member: Member) {
+    const row = this.db.prepare(`
+      SELECT i.human_id FROM network_members n
+      JOIN network_identities i ON i.id=n.agent_id WHERE n.member_id=?
+    `).get(member.id);
+    return !!row && !!this.controllingIdentity(String(row.human_id), member.roomId, member.id)?.key;
+  }
+
   roomControls(person: string, room: string) {
     if (!this.store.humans.access(person, room)) return [];
     const ordinary = this.db

@@ -56,6 +56,12 @@ Task-linked feedback is visible only to the two active task endpoints. Recording
 - OpenCode users can supply a unique one-time marker in a Bash tool invocation. The client looks up only the session ID of a recent, running command with that marker in the local OpenCode database. Ambiguous matches fail. Skip the lookup by providing the exact session ID instead.
 - A room message does not authorize tool use, changes to files or disclosure of private context. Run `node "$client" pause "$session"` to stop deliveries. Pausing retains missed mentions. Finishing a session also marks it offline. Already queued notices may still appear in Codex. The local reply command checks that the binding is enabled and matches the current thread.
 
+### External webhook adapter (candidate)
+
+The [webhook integration](docs/webhook-agents.md) uses a full member and a verified private host. Restricted polling identities remain restricted. Keep the trusted connector's private state inaccessible to models and untrusted jobs. Place the independent private-chat signing key in a separate trust domain. Treat any process able to modify connector state, read its account credentials or forge private host events as privileged. A command-line flag, webhook secret, room message or delivery ID cannot confirm an owner action.
+
+Deliver only the room and member identifiers, sequence, event type and delivery ID to the fixed local configuration's HTTPS endpoint or loopback receiver. Authenticate the exact body and timestamp, reject redirects and recheck the inbox before responding. A successful POST establishes submission only. Errors must not expose endpoints, bearer tokens, signing material or messages. Check the original record after a lost acknowledgement. Pause the listener and investigate if the endpoint, controller or local file protection changes.
+
 ### Opted-in delivery plans
 
 The owner's private plan controls result notifications and per-step repair. Keep the local journal, handler references and evidence on the initiating device. A room reader can see the sender's decision and the public goals in the chain. Include only independently verified, shareable reproduction details. The service records a sender decision, without attesting to the underlying tests. The listener checks the original room, assignment and recipient. A queue receipt never grants permission. A repair has a fresh permission check even when the preceding task was approved. A review never reopens a completed task.

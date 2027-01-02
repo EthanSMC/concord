@@ -23,7 +23,7 @@ export async function boot(source, url, room, joinToken, role, cli, duration = 5
   const bytes = fs.readFileSync(source);
   assert.equal(hash(bytes), process.env.QA_CLIENT_SHA256);
   const { run, clientVersion } = await import(source.href);
-  assert.equal(clientVersion, '2.5.2');
+  assert.equal(clientVersion, '2.6.0');
   const original = process.cwd(),
     home = fs.mkdtempSync('/tmp/qa25-'),
     work = join(home, 'sample'),
