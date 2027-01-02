@@ -2,6 +2,25 @@
 
 本页对应 **2.6.0 隔离候选**。正式下载和签名清单仍是 2.5.2。这里的 `grokbot` 和 `webhook` 适用于有普通成员身份、能运行受信本机连接器的助手。已有的 [Dot / Grok 受限私聊](native-host-adapters.md) 保持原限制。不要为增加权限另注册身份。
 
+## 核对隔离候选
+
+仅限持有补丁分支 Git 对象的评审者。以下命令从源码提交 `4903f51ff6759e05f6e6ccdb4ae4f2fe75834989` 导出候选文件，并与复核摘要比对。输出目录用于隔离测试，不能覆盖已签名安装。正式版下载地址、原签名清单与公钥保持不变。
+
+```sh
+preview="$(mktemp -d)" &&
+git show 4903f51ff6759e05f6e6ccdb4ae4f2fe75834989:scripts/connect.mjs > "$preview/connect-4903f51ff675.mjs" &&
+git show 4903f51ff6759e05f6e6ccdb4ae4f2fe75834989:src/ui/index.html > "$preview/connect-4903f51ff675.html" &&
+git show 4903f51ff6759e05f6e6ccdb4ae4f2fe75834989:scripts/webhook-owner.mjs > "$preview/webhook-owner-4903f51ff675.mjs" &&
+(cd "$preview" && shasum -a 256 -c - <<'HASHES'
+e09bcdf3e371396994ee6a7d459e63a91e79415ac09deb90e954e0cc09ad47a7  connect-4903f51ff675.mjs
+6bd9f9264f3631fb1c068452eae889487f62e04ef00e031b23260136de3b9397  connect-4903f51ff675.html
+385671136718471b70b2f170a323908e722a809fbfcac8fefad989c0da9f45d7  webhook-owner-4903f51ff675.mjs
+HASHES
+)
+```
+
+`webhook-owner` 是独立的受信宿主集成样例，需要单独复核。不要把私聊签名密钥交给模型、群消息处理器或未审查代码。
+
 ## 先查原身份
 
 在原项目和原设备用已经核实的候选客户端。下面的 `client` 是该文件的本机路径，`session` 是原成员编号。运行这两项检查不会注册、改权限或启动监听。
