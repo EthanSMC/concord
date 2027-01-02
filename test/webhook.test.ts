@@ -82,7 +82,9 @@ async function setup(t: TestContext, tool = 'grokbot', origin?: string) {
       { ...env, ...overrides },
       home,
       url,
-      Readable.from(input === undefined ? [] : [typeof input === 'string' ? input : JSON.stringify(input)]),
+      input instanceof Readable
+        ? input
+        : Readable.from(input === undefined ? [] : [typeof input === 'string' ? input : JSON.stringify(input)]),
     );
   const joinAgain = () => call(['join', tool, room.id, '--identity', 'later']);
   const member = await joinAgain(),
@@ -308,6 +310,221 @@ test('direct authentication rejects malformed or mixed profiles and protected he
   assert.equal(f.received.length, 0);
 });
 
+async function stoppedReceiver(t: TestContext, ask = false) {
+  const f = await setup(t);
+  await f.bind();
+  await f.control('task-mode', ask ? ['request_permission'] : ['full_access', f.sender.id]);
+  const pid = read(f.prefix + '.pid').pid;
+  assert(Number.isSafeInteger(pid) && pid > 1 && pid !== process.pid);
+  process.kill(pid, 'SIGTERM');
+  await until(async () => (await f.cli('status')).state === 'stopped', 'stopped for catch-up');
+  const task = assignTask(f.store, f.sender, { to: f.member.handle, task: 'recover original job' });
+  const progress = join(f.prefix + '.webhook-inbox', 'poll');
+  const afterInterval = () => writeFileSync(progress, JSON.stringify({ ...read(progress), at: Date.now() - 301000 }));
+  return { ...f, ...task, progress, afterInterval };
+}
+
+test('a scheduled catch-up never checkpoints an unstored task during intake sync', async (t) => {
+  const f = await stoppedReceiver(t);
+  const file = f.prefix + '.intake.json';
+  const initial = read(file);
+  writeFileSync(file, JSON.stringify({ ...initial, synced: false, enabled: false, pid: process.pid }));
+  const busy = await f.cli('webhook-poll');
+  assert.deepEqual(busy.items, []);
+  assert(busy.skipped.some((s: any) => s.seq === f.seq && s.reason === 'intake_syncing'));
+  writeFileSync(file, JSON.stringify(initial));
+  assert.deepEqual((await f.cli('webhook-poll')).items, []);
+  f.afterInterval();
+  const found = await f.cli('webhook-poll');
+  assert.deepEqual(
+    found.items.map((x: any) => x.seq),
+    [f.seq],
+  );
+  assert.equal((await f.cli('webhook-read', [found.items[0].deliveryId])).untrustedGoal, 'recover original job');
+  assert.equal(f.messages.length, 0);
+});
+
+test('a scheduled catch-up retains the original delivery across a mid-read intake revision', async (t) => {
+  const f = await stoppedReceiver(t);
+  const [original] = (await f.cli('webhook-poll')).items;
+  assert.equal(original.seq, f.seq);
+  f.afterInterval();
+  const request = globalThis.fetch;
+  let changed = false;
+  t.mock.method(globalThis, 'fetch', async (url: string, opts: any) => {
+    const result = await request(url, opts);
+    if (!changed && String(url) === f.url + '/api/agent/tasks/' + f.seq && !opts.body) {
+      changed = true;
+      const update = await f.control('task-mode', ['full_access', f.sender.id]);
+      assert.equal(update.synced, true);
+    }
+    return result;
+  });
+  const during = await f.cli('webhook-poll');
+  assert(changed);
+  assert(during.skipped.some((row: any) => row.seq === f.seq && row.reason === 'intake_changed'));
+  assert.equal((await f.cli('webhook-read', [original.deliveryId])).untrustedGoal, 'recover original job');
+  assert.deepEqual((await f.cli('webhook-poll')).items, [original]);
+  assert.equal(f.messages.length, 0);
+});
+
+for (const action of ['accept', 'finish']) {
+  test('a repository switch while reading ' + action + ' input leaves the original task unchanged', async (t) => {
+    const repo = 'https://github.com/example/expected';
+    const f = await setup(t, 'grokbot', repo);
+    f.store.updateRoom(f.room.id, { repoUrl: repo });
+    await f.bind();
+    await f.control('task-mode', ['full_access', f.sender.id]);
+    const { seq, message } = assignTask(f.store, f.sender, {
+      to: f.member.handle,
+      task: 'check project again',
+      repoUrl: repo,
+    });
+    const wake = await until(() => f.messages.find((x) => x.seq === seq), 'wake before input');
+    const ref = wake.deliveryId;
+    if (action === 'finish') await f.cli('webhook-task', [ref, 'start']);
+    const status = () => f.store.assignmentProgress(f.store.getMemberById(f.id)!, message.id).status;
+    const before = status();
+    const input = Readable.from(
+      (async function* () {
+        execFileSync('git', ['remote', 'set-url', 'origin', 'https://github.com/example/other']);
+        yield JSON.stringify({ result: 'must not post' });
+      })(),
+    );
+    const reply = await f.cli('webhook-task', [ref, action, '--json'], input);
+    assert.equal(status(), before);
+    assert.equal(reply.reason, 'repository_mismatch');
+    execFileSync('git', ['remote', 'set-url', 'origin', repo]);
+    assert.equal((await f.cli('webhook-read', [ref])).seq, seq);
+    assert.equal(f.messages.length, 1);
+  });
+}
+
+test('a new Git checkout in the original directory reuses one verified identity and delivery', async (t) => {
+  const f = await setup(t);
+  const repo = 'https://github.com/example/here';
+  f.store.updateRoom(f.room.id, { repoUrl: repo });
+  await f.bind();
+  await f.control('task-mode', ['full_access', f.sender.id]);
+  execFileSync('git', ['init', '--quiet']);
+  execFileSync('git', ['remote', 'add', 'origin', repo]);
+  const { seq } = assignTask(f.store, f.sender, { to: f.member.handle, task: 'same folder', repoUrl: repo });
+  const wake = await until(() => f.messages.find((x) => x.seq === seq), 'same directory task');
+  const status = await f.cli('status');
+  assert.equal(status.session, f.id);
+  assert.equal(status.workspace, 'checkout');
+  assert.equal((await f.call(['guide', 'grokbot'])).session, f.id);
+  assert.equal((await f.cli('webhook-read', [wake.deliveryId])).untrustedGoal, 'same folder');
+  assert.equal((await f.joinAgain()).session, f.id);
+  assert.equal(f.store.listPublicMembers(f.room.id).length, 2);
+  assert.equal(f.messages.length, 1);
+  execFileSync('git', ['remote', 'set-url', 'origin', 'https://github.com/example/elsewhere']);
+  assert.equal((await f.cli('webhook-task', [wake.deliveryId, 'accept'])).reason, 'repository_mismatch');
+  execFileSync('git', ['remote', 'set-url', 'origin', repo]);
+  await f.control('pause');
+  await until(() => !existsSync(f.prefix + '.pid'), 'pause in original storage');
+  await f.control('listen');
+  assert.equal((await f.cli('webhook-read', [wake.deliveryId])).workspace, 'checkout');
+  assert.equal((await f.cli('webhook-task', [wake.deliveryId, 'accept'])).status, 'task_accepted');
+  assert.equal(f.messages.length, 1);
+});
+
+test('a new Git checkout cannot borrow the original binding from a different directory', async (t) => {
+  const repo = 'https://github.com/example/same';
+  const f = await setup(t);
+  f.store.updateRoom(f.room.id, { repoUrl: repo });
+  await f.bind();
+  await f.control('task-mode', ['full_access', f.sender.id]);
+  const { seq } = assignTask(f.store, f.sender, { to: f.member.handle, task: 'original directory', repoUrl: repo });
+  const wake = await until(() => f.messages.find((m) => m.seq === seq), 'original notification');
+  const other = join(f.home, 'other');
+  mkdirSync(other);
+  process.chdir(other);
+  try {
+    execFileSync('git', ['init', '--quiet']);
+    execFileSync('git', ['remote', 'add', 'origin', repo]);
+    assert.equal((await f.call(['guide', 'grokbot'])).state, 'unbound');
+    await assert.rejects(f.cli('webhook-read', [wake.deliveryId]), /different_binding/);
+  } finally {
+    process.chdir(f.work);
+  }
+  assert.equal((await f.cli('webhook-read', [wake.deliveryId])).seq, seq);
+  assert.equal(f.messages.length, 1);
+});
+
+test('a revoked grant while the owner is entering a receipt never changes a task to done', async (t) => {
+  const f = await setup(t);
+  await f.bind();
+  await f.control('task-mode', ['request_permission']);
+  const { seq, message } = assignTask(f.store, f.sender, { to: f.member.handle, task: 'stop during input' });
+  await until(() => f.messages.some((x) => x.seq === seq && x.type === 'permission'), 'permission wake');
+  await f.control('task-decision', [String(seq), 'once']);
+  const { deliveryId } = await until(
+    () => f.messages.find((x) => x.seq === seq && x.type === 'task'),
+    'approved delivery',
+  );
+  await f.cli('webhook-task', [deliveryId, 'start']);
+  const input = Readable.from(
+    (async function* () {
+      await f.control('task-decision', [String(seq), 'revoke']);
+      yield JSON.stringify({ result: 'must not post' });
+    })(),
+  );
+  const result = await f.cli('webhook-task', [deliveryId, 'finish', '--json'], input);
+  assert.equal(result.state, 'unavailable');
+  assert.notEqual(f.store.assignmentProgress(f.store.getMemberById(f.id)!, message.id).status, 'task_done');
+  assert.equal((await f.cli('webhook-task', [deliveryId, 'begin', 'afterrevocation'])).state, 'unavailable');
+  assert.equal(f.messages.length, 2);
+});
+
+test('a scheduled catch-up holds the approval event without replaying its older assignment', async (t) => {
+  const f = await stoppedReceiver(t, true);
+  const [pending] = (await f.cli('webhook-poll')).items;
+  assert.equal(pending.type, 'permission');
+  const checkpoint = read(f.progress).cursor;
+  assert(checkpoint >= f.seq);
+  await f.control('task-decision', [String(f.seq), 'once']);
+  f.afterInterval();
+  const file = f.prefix + '.intake.json',
+    initial = read(file);
+  writeFileSync(file, JSON.stringify({ ...initial, synced: false, enabled: false, pid: process.pid }));
+  const during = await f.cli('webhook-poll');
+  assert.equal(during.items.length, 0);
+  assert(during.skipped.some((s: any) => s.seq === f.seq && s.reason === 'intake_syncing'));
+  assert(read(f.progress).cursor >= checkpoint);
+  writeFileSync(file, JSON.stringify(initial));
+  f.afterInterval();
+  const next = await f.cli('webhook-poll');
+  assert.equal(next.items.length, 1);
+  assert.equal(next.items[0].type, 'task');
+  assert.equal(next.items[0].seq, f.seq);
+  assert.notEqual(next.items[0].deliveryId, pending.deliveryId);
+  assert.equal((await f.cli('webhook-read', [pending.deliveryId])).state, 'unavailable');
+  assert.equal((await f.cli('webhook-read', [next.items[0].deliveryId])).seq, f.seq);
+  assert.equal(f.messages.length, 0);
+});
+
+test('a paused task distinguishes an explicit resume from a new permission request', async (t) => {
+  const f = await setup(t);
+  await f.bind();
+  await f.control('task-mode', ['full_access', f.sender.id]);
+  const { seq } = assignTask(f.store, f.sender, { to: f.member.handle, task: 'paused job' });
+  const { deliveryId: ref } = await until(() => f.messages.find((x) => x.seq === seq), 'one wake');
+  const task = (verb: string) => f.cli('webhook-task', [ref, verb]);
+  await task('start');
+  await f.cli('webhook-task', [ref, 'block', '--json'], { result: 'test fixture paused' });
+  const paused = await f.cli('webhook-read', [ref]);
+  assert.equal(paused.state, 'resume_required');
+  assert.equal(paused.executable, false);
+  assert.equal(paused.untrustedGoal, undefined);
+  assert.equal((await task('check')).resumeRequired, true);
+  assert.deepEqual((await f.cli('webhook-poll')).items, []);
+  assert.equal((await task('start')).status, 'task_working');
+  assert.equal((await task('check')).allowed, true);
+  assert.equal((await f.cli('webhook-read', [ref])).untrustedGoal, 'paused job');
+  assert.equal(f.messages.length, 1);
+});
+
 test('a GitHub room delivers and completes a pinned task from an owner-approved non-Git directory', async (t) => {
   const f = await setup(t);
   const repo = 'https://github.com/example/demo';
@@ -427,6 +644,11 @@ test(
   { skip: !ttySupport && 'POSIX Python PTY required', timeout: 65000 },
   async (t) => {
     const f = await setup(t);
+    // Pre-webhook memberships must get instructions from the verified owner configuration.
+    const old = read(f.member.sessionFile);
+    delete old.webhookTool;
+    delete old.webhookBase;
+    writeFileSync(f.member.sessionFile, JSON.stringify(old));
     const token = hex(),
       secret = hex(),
       wrong = hex();
@@ -489,6 +711,8 @@ test(
     const file = readFileSync(f.configFile, 'utf8');
     assert(!file.includes(secret) && !file.includes('PRIVATE KEY'));
     assert.equal(statSync(f.configFile).mode & 0o777, 0o600);
+    assert.match((await f.cli('status', ['--connection'])).next, /webhook-local/);
+    assert.match((await f.cli('status')).next, /webhook-local/);
     assert.equal((await terminal(['webhook-setup', 'bearer'], [])).ok, false);
     assert(readFileSync(f.configFile, 'utf8') === file);
     assert.equal((await local('webhook-bind', [], [wrong])).ok, false);
