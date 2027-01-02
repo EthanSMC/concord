@@ -144,7 +144,8 @@ const hookTool = (tool) => {
 };
 const hookProof = Symbol('verified private controller');
 const hookId = /^wh_[a-f0-9]{64}$/;
-const hookConfigFile = (dir, id) => resolve(dir, '../../webhooks', id + '.json');
+const hookConfigRoot = (dir) => resolve(dir, '../../webhooks');
+const hookConfigFile = (dir, id) => join(hookConfigRoot(dir), id + '.json');
 const hookHint =
   'Keep this member. Use webhook-setup MEMBER bearer at the owner terminal or provision the original private controller.';
 const hookControls = new Set([
@@ -355,8 +356,7 @@ async function hookSetup(dir, id, base, args, input) {
     // Legacy clients did not reserve registration. Preserve evidence even
     // when a later interrupted migration loses the member file.
     const tool = hookTool(member.agentTool);
-    const reservation = writeAccess(hookReservation(dir, base, roomId, tool), { roomId, tool }, true);
-    checkAccess(reservation?.roomId === roomId && reservation.tool === tool, 'original_membership_unverified');
+    rememberHookRegistration(dir, base, roomId, tool);
     // Store the verified tool and a local directory key in the same private
     // creation as the owner configuration, even for an unlabeled legacy member.
     save(file, {
@@ -1300,6 +1300,56 @@ const hookReadActions = new Set(['board', 'observe', 'history']);
 const hookReservation = (dir, base, destination, external) =>
   join(dir, 'webhook-join-' + accessDigest('webhook-join', { base, destination, external }) + '.json');
 
+function rememberHookRegistration(dir, base, roomId, tool) {
+  const file = hookReservation(dir, base, roomId, tool);
+  const held = readAccess(file) || writeAccess(file, { roomId, tool }, true);
+  checkAccess(held?.roomId === roomId && held.tool === tool, 'original_membership_unverified');
+}
+
+function uncertainHookRegistration() {
+  return {
+    state: 'registration_unconfirmed',
+    connected: false,
+    reason: 'original_membership_unverified',
+    next: 'Restore the original local member record from a trusted backup or ask the room owner to verify the existing member. No new registration was sent.',
+  };
+}
+
+// Pre-reservation owner setups can outlive a missing member file. Metadata
+// here can only prevent a new registration. It never selects a member,
+// supplies an endpoint or authorizes an API request.
+function orphanHookSetup(dir, base, roomId, tool) {
+  const folder = hookConfigRoot(dir);
+  try {
+    let stat;
+    try {
+      stat = lstatSync(folder);
+    } catch (error) {
+      if (error.code === 'ENOENT') return false;
+      throw error;
+    }
+    if (!stat.isDirectory() || (process.platform !== 'win32' && (stat.uid !== process.getuid() || stat.mode & 0o077)))
+      return true;
+    for (const name of readdirSync(folder)) {
+      const id = name.match(/^(mem_[a-f0-9]{12})\.json$/)?.[1];
+      if (!id) continue;
+      const file = join(folder, name);
+      if (lstatSync(file).nlink !== 1) return true;
+      const { service, roomId: room, memberId, localOwner } = readAccess(file);
+      if (!service || !room || memberId !== id) return true;
+      if (service !== base || room !== roomId) continue;
+      const known = readAccess(join(dir, name));
+      const label =
+        localOwner?.tool ?? (known?.roomId === roomId && known.webhookBase === base ? known.webhookTool : undefined);
+      if (!['grokbot', 'webhook'].includes(label) || label === tool) return true;
+    }
+    return false;
+  } catch {
+    // Conflicting, inaccessible or changing private data cannot justify a new identity.
+    return true;
+  }
+}
+
 function possibleHookMember(saved, base, roomId) {
   return (
     saved &&
@@ -1378,27 +1428,54 @@ function priorHook(dir, base, cwd, { member, tool, roomId }) {
   return { dir: prior, sessions };
 }
 
-// The local directory key only finds a candidate. Authenticate on the
-// original service before returning a member or any public room data.
-async function verifiedPriorHook(dir, id, base, api, unbound = false) {
-  const local = hookLocal(dir, id, base, { unbound, paused: true });
+// Verify the original workspace on both sides of a read, including when
+// losing Git makes the project key equal to its original directory key.
+async function verifiedHookWorkspace(dir, id, base, api, unbound = false, original) {
+  const local = original || hookLocal(dir, id, base, { unbound, paused: true });
   const board = await api('/api/board', local.saved.accessKey);
   const member = checkHookBoard(board, id, local.saved);
   const live = hookLocal(dir, id, base, { unbound, paused: true });
   checkAccess(
     live.saved.accessKey === local.saved.accessKey &&
       live.config.thread === local.config.thread &&
+      live.saved.taskBinding?.repository === local.saved.taskBinding?.repository &&
+      live.listener?.cwd === local.listener?.cwd &&
+      live.listener?.checkout === local.listener?.checkout &&
       (!live.config.localOwner?.tool || live.config.localOwner.tool === hookTool(member.agentTool)),
     'different_binding',
   );
   const path = realpathSync(process.cwd());
   checkAccess(
-    projectPathId(path) === basename(dir) && (!live.listener || live.listener.cwd === path),
+    live.listener
+      ? live.listener.cwd === path && live.saved.taskBinding?.threadId === live.config.thread
+      : unbound && !live.saved.taskBinding,
     'different_binding',
   );
   const project = hookProject(live.saved, live.listener || { cwd: path }, board.room);
-  checkAccess(!project.reason, project.reason);
-  return { id, session: live.saved, board, member };
+  if (project.reason) throw Error(project.reason + '. ' + hookSkip(null, project.reason).next);
+  checkAccess(projectPathId(path) === basename(dir) || projectId(path) === basename(dir), 'checkout_changed');
+  return { id, session: live.saved, board, member, workspace: project.mode };
+}
+
+function hookRoomReader(dir, id, base, api, fromPrior) {
+  if (
+    !fromPrior &&
+    maybeRead(filesFor(dir, id).config)?.adapter !== 'grokbot' &&
+    maybeRead(join(dir, id + '.json'))?.taskBinding?.adapter !== 'grokbot'
+  )
+    return api;
+  const original = hookLocal(dir, id, base, { paused: true });
+  return async (path, key) => {
+    checkAccess(key === original.saved.accessKey, 'different_binding');
+    const before = await verifiedHookWorkspace(dir, id, base, api, false, original);
+    const result = await api(path, key);
+    const after = await verifiedHookWorkspace(dir, id, base, api, false, original);
+    checkAccess(
+      before.workspace === after.workspace && before.board.room.repoUrl === after.board.room.repoUrl,
+      'room_project_changed',
+    );
+    return result;
+  };
 }
 
 function hookGuide(dir, tool, base, cwd) {
@@ -1618,12 +1695,7 @@ async function connectionStatus(dir, id, base, env) {
 }
 async function existingHook(dir, base, roomId, tool, api) {
   const prior = priorHook(dir, base, process.cwd(), { tool, roomId });
-  if (prior?.uncertain)
-    return {
-      state: 'registration_unconfirmed',
-      connected: false,
-      next: 'Verify the original member and pending registration. No new registration was sent.',
-    };
+  if (prior?.uncertain) return uncertainHookRegistration();
   const matches = [];
   for (const file of readdirSync(dir)) {
     const id = file.match(/^(mem_[a-f0-9]+)\.json$/)?.[1];
@@ -1639,8 +1711,13 @@ async function existingHook(dir, base, roomId, tool, api) {
       (session.taskBinding && session.taskBinding.adapter !== 'grokbot')
     )
       continue;
-    const prior = readAccess(filesFor(dir, id).config);
-    if (prior && prior.adapter !== 'grokbot') continue;
+    const listener = readAccess(filesFor(dir, id).config);
+    if (listener && listener.adapter !== 'grokbot') continue;
+    if (listener || session.taskBinding?.adapter === 'grokbot') {
+      const candidate = await verifiedHookWorkspace(dir, id, base, api);
+      if (hookTool(candidate.member.agentTool) === tool) matches.push(candidate);
+      continue;
+    }
     // Pre-upgrade unbound records have neither a tool label nor a join cursor.
     // Verify the bearer on the original service, never assume an unauthenticated
     // lookup failure means there is permission to create another identity.
@@ -1655,7 +1732,7 @@ async function existingHook(dir, base, roomId, tool, api) {
   if (prior) {
     dir = prior.dir;
     for (const id of prior.sessions) {
-      const candidate = await verifiedPriorHook(dir, id, base, api, true);
+      const candidate = await verifiedHookWorkspace(dir, id, base, api, true);
       checkAccess(
         candidate.session.roomId === roomId && hookTool(candidate.member.agentTool) === tool,
         'wrong_session',
@@ -1663,7 +1740,7 @@ async function existingHook(dir, base, roomId, tool, api) {
       matches.push(candidate);
     }
   }
-  if (!matches.length) return;
+  if (!matches.length) return orphanHookSetup(dir, base, roomId, tool) ? uncertainHookRegistration() : undefined;
   if (matches.length > 1)
     return {
       state: 'ambiguous_session',
@@ -1671,7 +1748,9 @@ async function existingHook(dir, base, roomId, tool, api) {
       sessions: matches.map((m) => m.id),
       next: 'Choose the original member with status MEMBER --connection. Do not join again.',
     };
-  const [{ id, board }] = matches;
+  const [{ id, board, session }] = matches;
+  checkAccess(readAccess(join(dir, id + '.json'))?.accessKey === session.accessKey, 'original_membership_unverified');
+  rememberHookRegistration(dir, base, roomId, tool);
   const listener = listenerStatus(dir, id);
   return {
     connected: true,
@@ -7962,14 +8041,12 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
   }
   const project = (delivery || (action === 'dashboard' && rest[0] === '--open')) && rest[1];
   if (project && !projectHash.test(project)) throw new Error('Invalid project ID.');
-  let dir = join(home, '.concord', 'hosted', project || projectId());
+  const currentDir = join(home, '.concord', 'hosted', project || projectId());
+  let dir = currentDir;
   if (!project && sessionId.test(id) &&
       (action.startsWith('webhook-') || hookControls.has(action) || hookReadActions.has(action) || action === 'status')) {
     const prior = priorHook(dir, base, process.cwd(), { member: id });
-    if (prior) {
-      dir = prior.dir;
-      if (hookReadActions.has(action)) await verifiedPriorHook(dir, id, base, makeApi(base));
-    }
+    if (prior) dir = prior.dir;
   }
   if (action === 'dashboard') {
     if (!sessionId.test(id)) throw new Error('Expected a session ID.');
@@ -8236,13 +8313,7 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
       } catch (error) {
         if (error.code !== 'EEXIST') throw error;
         const recovered = await existingHook(dir, base, destination, external, api);
-        return (
-          recovered || {
-            state: 'registration_unconfirmed',
-            connected: false,
-            next: 'Check the original member before continuing. No new registration was sent.',
-          }
-        );
+        return recovered || uncertainHookRegistration();
       }
     }
     const taskControl = ownerConversation.threadId || external ? generateAccessKey() : undefined;
@@ -8483,12 +8554,13 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
     requireOrigin();
     return api(path + '/reply', accessKey, { body: body.trim() });
   }
+  const roomRead = hookReadActions.has(action) ? hookRoomReader(dir, id, base, api, dir !== currentDir) : api;
   if (action === 'board') {
     if (rest[0] === '--agents') {
       if (rest.length > 2) throw new Error('Use board <member> --agents [handle].');
-      return api('/api/board?view=agents' + (rest[1] ? '&agent=' + encodeURIComponent(rest[1]) : ''), accessKey);
+      return roomRead('/api/board?view=agents' + (rest[1] ? '&agent=' + encodeURIComponent(rest[1]) : ''), accessKey);
     }
-    const { version, listenerNotice, members, room, messages, historyBefore, decisions, activeClaims, latestSeq, mentionIds } = await api('/api/board?mentions=true', accessKey);
+    const { version, listenerNotice, members, room, messages, historyBefore, decisions, activeClaims, latestSeq, mentionIds } = await roomRead('/api/board?mentions=true', accessKey);
     const binding = maybeRead(filesFor(dir, id).config);
     const local = threadId.test(env.CODEX_THREAD_ID) && binding?.enabled && binding.base === base && binding.roomId === roomId &&
       (binding.adapter || 'codex') === 'codex' && binding.threadId === env.CODEX_THREAD_ID;
@@ -8510,14 +8582,14 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
     if(!/^\d+$/.test(cursor)||rest.length>3||(flag!==undefined&&(flag!=='--task'||!/^[1-9]\d*$/.test(task||'')))) {
       throw new Error('Use observe <session> [after] [--task number].');
     }
-    return api('/api/agent/observe?after='+cursor+(task?'&task='+task:''),accessKey);
+    return roomRead('/api/agent/observe?after='+cursor+(task?'&task='+task:''),accessKey);
   }
   if (action === 'history') {
     const [before] = rest;
     if (before !== undefined && (!/^[1-9]\d*$/.test(before) || !Number.isSafeInteger(Number(before)))) {
       throw new Error('Use historyBefore from the previous page.');
     }
-    return api('/api/messages' + (before ? '?before=' + before : ''), accessKey);
+    return roomRead('/api/messages' + (before ? '?before=' + before : ''), accessKey);
   }
   if (action === 'checkin') {
     const index = rest.findIndex(x => x === '--offer' || x === '--withdraw');

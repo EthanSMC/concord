@@ -814,6 +814,175 @@ test('a migrated member cannot be re-registered when the service cannot verify t
   assert.equal(f.store.listPublicMembers(f.room.id).length, 2);
 });
 
+for (const phase of ['before reuse', 'after reuse', 'without Git']) {
+  test(
+    'a legacy setup with no membership record never registers again ' + phase,
+    { skip: !ttySupport && 'POSIX Python PTY required', timeout: 40000 },
+    async (t) => {
+      const f = await setup(t);
+      legacyMember(f);
+      const repo = 'https://github.com/example/legacy';
+      f.store.updateRoom(f.room.id, { repoUrl: repo });
+      const token = hex(),
+        secret = hex(),
+        terminal = ownerTerminal(f, token, secret);
+      assert.equal(
+        (await terminal(['webhook-setup', 'bearer'], [f.config.url, token, secret, secret, null])).ok,
+        true,
+      );
+      // Earlier owner setups had neither the directory / tool labels nor a reservation.
+      const configured = read(f.configFile);
+      delete configured.localOwner.tool;
+      delete configured.localOwner.project;
+      writeFileSync(f.configFile, JSON.stringify(configured));
+      legacyMember(f);
+      const count = countRegistrations(t, f.url);
+      if (phase !== 'without Git') {
+        execFileSync('git', ['init', '--quiet']);
+        execFileSync('git', ['remote', 'add', 'origin', repo]);
+      }
+      if (phase === 'after reuse') assert.equal((await f.joinAgain()).session, f.id);
+      const original = readFileSync(f.configFile);
+      const parked = join(f.home, 'parked');
+      renameSync(f.member.sessionFile, parked);
+      try {
+        const result = await f.joinAgain();
+        assert.equal(count(), 0);
+        assert.equal(result.state, 'registration_unconfirmed');
+        assert.equal(result.session, undefined);
+        assert(!JSON.stringify(result).includes(f.id));
+        assert(!JSON.stringify(result).includes(token));
+        assert.equal(existsSync(f.prefix + '.listener.json'), false);
+        if (phase === 'after reuse') {
+          // Once confirmed, the old registration must survive loss of both files.
+          const tmp = join(f.home, 'parked-settings');
+          renameSync(f.configFile, tmp);
+          try {
+            assert.equal((await f.joinAgain()).state, 'registration_unconfirmed');
+          } finally {
+            renameSync(tmp, f.configFile);
+          }
+        }
+      } finally {
+        renameSync(parked, f.member.sessionFile);
+      }
+      assert.equal((await f.joinAgain()).session, f.id);
+      assert.equal(count(), 0);
+      assert(readFileSync(f.configFile).equals(original));
+      assert.equal(f.store.listPublicMembers(f.room.id).length, 2);
+      assert.equal((await f.cli('status')).bound, false);
+    },
+  );
+}
+
+test('a legacy setup only holds the matching room and never acts as an access key', async (t) => {
+  const f = await setup(t);
+  legacyMember(f);
+  f.install();
+  rmSync(f.member.sessionFile);
+  const another = f.store.createRoom('other room with a separate invitation');
+  const other = await f.call(['join', 'grokbot', another.id, '--identity', 'later'], undefined, {
+    CONCORD_JOIN_KEY: another.joinToken,
+  });
+  assert(other.connected);
+  assert.equal(other.roomId, another.id);
+  assert.equal(f.store.listPublicMembers(another.id).length, 1);
+  const count = countRegistrations(t, f.url);
+  assert.equal((await f.joinAgain()).state, 'registration_unconfirmed');
+  assert.equal(count(), 0);
+  assert.equal((await f.call(['guide', 'grokbot'])).session, other.session);
+  await assert.rejects(f.cli('webhook-read', [hex().slice(0, 32)]), /different_binding/);
+});
+
+const roomQueries = [['board'], ['board', '--agents'], ['observe'], ['history']];
+for (const phase of ['before binding', 'after confirmed listen']) {
+  test('a pinned checkout blocks all room reads when Git disappears ' + phase, async (t) => {
+    const f = await setup(t);
+    const repo = 'https://github.com/example/migrated';
+    f.store.updateRoom(f.room.id, { repoUrl: repo });
+    const queries = () =>
+      roomQueries.map(
+        ([action, ...args]) =>
+          () =>
+            f.cli(action!, args),
+      );
+    if (phase === 'after confirmed listen') await f.bind();
+    else f.install();
+    execFileSync('git', ['init', '--quiet']);
+    execFileSync('git', ['remote', 'add', 'origin', repo]);
+    await f.control(phase === 'before binding' ? 'webhook-bind' : 'listen');
+    assert(read(f.prefix + '.listener.json').checkout);
+    f.post('pinned project public record');
+    for (const read of queries()) assert(await read());
+    const dot = join(f.work, '.git'),
+      held = join(f.home, 'parked-repo');
+    renameSync(dot, held);
+    try {
+      assert.equal((await f.cli('status')).reason, 'checkout_unavailable');
+      for (const read of queries()) await assert.rejects(read(), /checkout_unavailable/);
+      await assert.rejects(f.joinAgain(), /checkout_unavailable/);
+    } finally {
+      renameSync(held, dot);
+    }
+    for (const read of queries()) assert(await read());
+    assert.equal((await f.joinAgain()).session, f.id);
+    assert.equal(f.store.listPublicMembers(f.room.id).length, 2);
+  });
+}
+
+test('a pinned checkout is revalidated after each read even if the project index stays the same', async (t) => {
+  const repo = 'https://github.com/example/fixed';
+  const f = await setup(t, 'grokbot', repo);
+  f.store.updateRoom(f.room.id, { repoUrl: repo });
+  await f.bind();
+  const request = globalThis.fetch;
+  let drift = false,
+    swaps = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string, opts: any) => {
+    const result = await request(url, opts);
+    if (
+      drift &&
+      (String(url).startsWith(f.url + '/api/board?') ||
+        String(url).startsWith(f.url + '/api/agent/observe?') ||
+        String(url) === f.url + '/api/messages')
+    ) {
+      drift = false;
+      swaps++;
+      execFileSync('git', ['remote', 'set-url', 'origin', 'https://github.com/example/switched']);
+    }
+    return result;
+  });
+  for (const [action, ...args] of roomQueries) {
+    drift = true;
+    await assert.rejects(f.cli(action!, args), /repository_mismatch/);
+    execFileSync('git', ['remote', 'set-url', 'origin', repo]);
+    assert(await f.cli(action!, args));
+  }
+  assert.equal(swaps, roomQueries.length);
+});
+
+test('a pinned checkout with a mid-read room project change withholds the response until recovery', async (t) => {
+  const repo = 'https://github.com/example/verified';
+  const f = await setup(t, 'grokbot', repo);
+  f.store.updateRoom(f.room.id, { repoUrl: repo });
+  await f.bind();
+  const request = globalThis.fetch;
+  let change = true;
+  t.mock.method(globalThis, 'fetch', async (url: string, opts: any) => {
+    const result = await request(url, opts);
+    if (change && String(url) === f.url + '/api/messages') {
+      change = false;
+      f.store.updateRoom(f.room.id, { repoUrl: 'https://github.com/example/changed' });
+    }
+    return result;
+  });
+  await assert.rejects(f.cli('history'), /room_project_changed/);
+  assert(!change);
+  f.store.updateRoom(f.room.id, { repoUrl: repo });
+  assert((await f.cli('history')).messages.length > 0);
+  assert.equal((await f.cli('status')).session, f.id);
+});
+
 test('a migrated member retains board, observation and history without crossing projects', async (t) => {
   const f = await setup(t),
     repo = 'https://github.com/example/view';
