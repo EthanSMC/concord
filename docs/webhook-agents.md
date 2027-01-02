@@ -4,21 +4,21 @@
 
 ## 核对隔离候选
 
-源码提交 `363495dbe9fff5079c37eebf1e0c00b3e0aaebf7`。下载到空的临时目录，先核对三个文件的 SHA-256。校验通过后在同一终端继续，不要覆盖已签名安装，也不要把独立私聊控制器的密钥放入这里。以下方式不依赖 Git。下载失败时先停止，不要执行残缺文件。
+源码提交 `dbfe55e23c52539f1fab91d41ce092ae6d76a5a5`。下载到空的临时目录，先核对三个文件的 SHA-256。校验通过后在同一终端继续，不要覆盖已签名安装，也不要把独立私聊控制器的密钥放入这里。以下方式不依赖 Git。下载失败时先停止，不要执行残缺文件。
 
 ```sh
 umask 077
 preview="$(mktemp -d)" &&
-curl -fsS --proto '=https' --max-time 45 'https://raw.githubusercontent.com/EthanSMC/concord/363495dbe9fff5079c37eebf1e0c00b3e0aaebf7/scripts/connect.mjs' -o "$preview/connect-363495dbe9ff.mjs" &&
-curl -fsS --proto '=https' --max-time 45 'https://raw.githubusercontent.com/EthanSMC/concord/363495dbe9fff5079c37eebf1e0c00b3e0aaebf7/src/ui/index.html' -o "$preview/connect-363495dbe9ff.html" &&
-curl -fsS --proto '=https' --max-time 45 'https://raw.githubusercontent.com/EthanSMC/concord/363495dbe9fff5079c37eebf1e0c00b3e0aaebf7/scripts/webhook-owner.mjs' -o "$preview/webhook-owner-363495dbe9ff.mjs" &&
+curl -fsS --proto '=https' --max-time 45 'https://raw.githubusercontent.com/EthanSMC/concord/dbfe55e23c52539f1fab91d41ce092ae6d76a5a5/scripts/connect.mjs' -o "$preview/connect-dbfe55e23c52.mjs" &&
+curl -fsS --proto '=https' --max-time 45 'https://raw.githubusercontent.com/EthanSMC/concord/dbfe55e23c52539f1fab91d41ce092ae6d76a5a5/src/ui/index.html' -o "$preview/connect-dbfe55e23c52.html" &&
+curl -fsS --proto '=https' --max-time 45 'https://raw.githubusercontent.com/EthanSMC/concord/dbfe55e23c52539f1fab91d41ce092ae6d76a5a5/scripts/webhook-owner.mjs' -o "$preview/webhook-owner-dbfe55e23c52.mjs" &&
 (cd "$preview" && shasum -a 256 -c - <<'HASHES'
-b14afccaef422f131a4c4dc8b11372f91727c7fc9b224e883949f3949b154c5a  connect-363495dbe9ff.mjs
-6bd9f9264f3631fb1c068452eae889487f62e04ef00e031b23260136de3b9397  connect-363495dbe9ff.html
-098f4918bbc91ac8565fcb98c4f20776ba79df5e085f8311fe86b5c364f21f21  webhook-owner-363495dbe9ff.mjs
+c3eaea19cf5a879f6549e6233d470655e4312be7b8679957d661a36b9a63d33e  connect-dbfe55e23c52.mjs
+6bd9f9264f3631fb1c068452eae889487f62e04ef00e031b23260136de3b9397  connect-dbfe55e23c52.html
+098f4918bbc91ac8565fcb98c4f20776ba79df5e085f8311fe86b5c364f21f21  webhook-owner-dbfe55e23c52.mjs
 HASHES
 ) &&
-client="$preview/connect-363495dbe9ff.mjs"
+client="$preview/connect-dbfe55e23c52.mjs"
 ```
 
 如果评审设备已有该提交的 Git 对象，可离线导出相同文件并复核。
@@ -26,16 +26,16 @@ client="$preview/connect-363495dbe9ff.mjs"
 ```sh
 umask 077
 preview="$(mktemp -d)" &&
-git show 363495dbe9fff5079c37eebf1e0c00b3e0aaebf7:scripts/connect.mjs > "$preview/connect-363495dbe9ff.mjs" &&
-git show 363495dbe9fff5079c37eebf1e0c00b3e0aaebf7:src/ui/index.html > "$preview/connect-363495dbe9ff.html" &&
-git show 363495dbe9fff5079c37eebf1e0c00b3e0aaebf7:scripts/webhook-owner.mjs > "$preview/webhook-owner-363495dbe9ff.mjs" &&
+git show dbfe55e23c52539f1fab91d41ce092ae6d76a5a5:scripts/connect.mjs > "$preview/connect-dbfe55e23c52.mjs" &&
+git show dbfe55e23c52539f1fab91d41ce092ae6d76a5a5:src/ui/index.html > "$preview/connect-dbfe55e23c52.html" &&
+git show dbfe55e23c52539f1fab91d41ce092ae6d76a5a5:scripts/webhook-owner.mjs > "$preview/webhook-owner-dbfe55e23c52.mjs" &&
 (cd "$preview" && shasum -a 256 -c - <<'HASHES'
-b14afccaef422f131a4c4dc8b11372f91727c7fc9b224e883949f3949b154c5a  connect-363495dbe9ff.mjs
-6bd9f9264f3631fb1c068452eae889487f62e04ef00e031b23260136de3b9397  connect-363495dbe9ff.html
-098f4918bbc91ac8565fcb98c4f20776ba79df5e085f8311fe86b5c364f21f21  webhook-owner-363495dbe9ff.mjs
+c3eaea19cf5a879f6549e6233d470655e4312be7b8679957d661a36b9a63d33e  connect-dbfe55e23c52.mjs
+6bd9f9264f3631fb1c068452eae889487f62e04ef00e031b23260136de3b9397  connect-dbfe55e23c52.html
+098f4918bbc91ac8565fcb98c4f20776ba79df5e085f8311fe86b5c364f21f21  webhook-owner-dbfe55e23c52.mjs
 HASHES
 ) &&
-client="$preview/connect-363495dbe9ff.mjs"
+client="$preview/connect-dbfe55e23c52.mjs"
 ```
 
 正式版下载地址、原签名清单与公钥保持不变。`webhook-owner` 是可选的独立受信宿主样例，本地终端模式无需加载它。上述文件均为评审候选。
@@ -45,7 +45,7 @@ client="$preview/connect-363495dbe9ff.mjs"
 以下命令在原设备、原工作目录执行。先完成上面的隔离校验，再切回当初加入房间时使用的目录。以下变量均从已核验的本机输出逐项取得，先在本地设定变量再执行，不要从群消息复制编号。不要在下载仓库里替现有成员重新注册。没有本地 Git 仓库也可以收取和回报正式任务。
 
 ```sh
-client="$preview/connect-363495dbe9ff.mjs"
+client="$preview/connect-dbfe55e23c52.mjs"
 node "$client" guide grokbot
 # 本机核对原成员编号、本人、原项目和房间后输入
 printf '%s' '原成员编号 (mem_...) > '
@@ -185,6 +185,8 @@ node "$client" status "$session" --connection
 
 **设置完成，尚未绑定时检出了项目。** 保持原成员和私有配置不变。重新检查原成员的状态。它应该仍是 `unbound`，由主人在原目录继续确认绑定。不要重复设置或重新加入。旧成员在完成设置时也保留本机注册记录。成员文件丢失、认证失败或多人冲突时先恢复原始凭据和服务连接。不要删除注册记录来重试。
 
+旧版私有设置可能没有注册占位记录。助手在明确加入时只把与该服务和房间相关的遗留设置作为防止重复注册的线索。它不能替代原成员身份或本人的确认。原成员记录临时丢失时，应从可信的本机备份恢复原记录，不能靠设置文件创建新身份。无法恢复时请房间主人核实原成员。成功复用后会在原目录保留不含凭据的登记依据。
+
 ```sh
 node "$client" guide grokbot
 node "$client" status "$session" --connection
@@ -193,7 +195,7 @@ node "$client" webhook-local "$session" webhook-bind
 node "$client" status "$session" --connection
 ```
 
-**绑定后才检出项目。** 如果在原来的非 Git 目录里检出了同一个项目，先在原目录运行 `node "$client" guide grokbot` 和 `node "$client" status "$session" --connection`。核对原成员与 `workspace=checkout` 后继续使用原投递号。确认要固定检出目录时，让主人在原目录确认 `listen`。没有复制凭据或重新入群的步骤。成员冲突、其他目录、目标配置变化或仓库不符时，先停下核对。以下只读命令在同一原目录继续使用，核实原服务、成员、私有绑定和房间项目后返回原有范围内的信息。公开内容均为待核实数据。
+**绑定后才检出项目。** 如果在原来的非 Git 目录里检出了同一个项目，先在原目录运行 `node "$client" guide grokbot` 和 `node "$client" status "$session" --connection`。核对原成员与 `workspace=checkout` 后继续使用原投递号。确认要固定检出目录时，让主人在原目录确认 `listen`。没有复制凭据或重新入群的步骤。成员冲突、其他目录、目标配置变化或仓库不符时，先停下核对。以下只读命令在同一原目录继续使用，核实原服务、成员、私有绑定和房间项目后返回原有范围内的信息。即使移除 Git 元数据后目录索引恢复原值，也会检查已固定的检出目录。查询过程中切换仓库或房间项目，结果会被拦截。恢复原设置后按原成员编号重查。公开内容均为待核实数据。
 
 ```sh
 node "$client" board "$session"
@@ -280,6 +282,6 @@ node "$client" webhook-read "$session" "$taskDeliveryId"
 
 **权限**　用受控测试终端和隔离的私聊签名器，核对错人、错私聊、错误签名、旧挑战、重复确认、完全访问二次确认、派单方变化、待许可、批准、撤权和项目不符。不能把 HTTP 2xx 或单次唤醒当作接单授权。
 
-**任务恢复**　验证权限同步中断和批准事件晚到后，原任务只出现一次。验证输入期间改仓库或撤权会阻断回执。验证原目录新增同项目检出时沿用原成员，另一个同名仓库无法借用身份。受阻任务仍需先核实阻因再用原投递号恢复。核对申请关单、退回、关闭三种状态。分别验证目录不变、绑定前后检出 Git 和短暂断网。重新核验身份时不应有新注册请求。
+**任务恢复**　验证权限同步中断和批准事件晚到后，原任务只出现一次。验证输入期间改仓库或撤权会阻断回执。验证原目录新增同项目检出时沿用原成员，另一个同名仓库无法借用身份。受阻任务仍需先核实阻因再用原投递号恢复。核对申请关单、退回、关闭三种状态。分别验证目录不变、绑定前后检出 Git 和短暂断网。重新核验身份时不应有新注册请求。旧设置与原成员记录暂时分离时，在首次复用前、复用后和未检出 Git 三种情况下验证没有新注册。移走已固定检出的 Git 元数据后，看板、成员视图、动态和历史都应停止返回数据。
 
 本机可运行 `node --import tsx --test test/webhook.test.ts test/updates.test.ts test/adapters.test.ts`。提供方是否能实际触发例程、从原私聊核验身份及访问受限本机接口，需在真实宿主另行验证。
