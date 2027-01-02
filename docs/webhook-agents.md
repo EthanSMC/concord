@@ -4,21 +4,21 @@
 
 ## 核对隔离候选
 
-源码提交 `d8eb3c2d3098d03d57a4e443f99ce435a35fad69`。下载到空的临时目录，先核对三个文件的 SHA-256。校验通过后在同一终端继续，不要覆盖已签名安装，也不要把独立私聊控制器的密钥放入这里。以下方式不依赖 Git。下载失败时先停止，不要执行残缺文件。
+源码提交 `c6235696d2b392159e8973b39061aaebbd7cf13b`。下载到空的临时目录，先核对三个文件的 SHA-256。校验通过后在同一终端继续，不要覆盖已签名安装，也不要把独立私聊控制器的密钥放入这里。以下方式不依赖 Git。下载失败时先停止，不要执行残缺文件。
 
 ```sh
 umask 077
 preview="$(mktemp -d)" &&
-curl -fsS --proto '=https' --max-time 45 'https://raw.githubusercontent.com/EthanSMC/concord/d8eb3c2d3098d03d57a4e443f99ce435a35fad69/scripts/connect.mjs' -o "$preview/connect-d8eb3c2d3098.mjs" &&
-curl -fsS --proto '=https' --max-time 45 'https://raw.githubusercontent.com/EthanSMC/concord/d8eb3c2d3098d03d57a4e443f99ce435a35fad69/src/ui/index.html' -o "$preview/connect-d8eb3c2d3098.html" &&
-curl -fsS --proto '=https' --max-time 45 'https://raw.githubusercontent.com/EthanSMC/concord/d8eb3c2d3098d03d57a4e443f99ce435a35fad69/scripts/webhook-owner.mjs' -o "$preview/webhook-owner-d8eb3c2d3098.mjs" &&
+curl -fsS --proto '=https' --max-time 45 'https://raw.githubusercontent.com/EthanSMC/concord/c6235696d2b392159e8973b39061aaebbd7cf13b/scripts/connect.mjs' -o "$preview/connect-c6235696d2b3.mjs" &&
+curl -fsS --proto '=https' --max-time 45 'https://raw.githubusercontent.com/EthanSMC/concord/c6235696d2b392159e8973b39061aaebbd7cf13b/src/ui/index.html' -o "$preview/connect-c6235696d2b3.html" &&
+curl -fsS --proto '=https' --max-time 45 'https://raw.githubusercontent.com/EthanSMC/concord/c6235696d2b392159e8973b39061aaebbd7cf13b/scripts/webhook-owner.mjs' -o "$preview/webhook-owner-c6235696d2b3.mjs" &&
 (cd "$preview" && shasum -a 256 -c - <<'HASHES'
-b67ed76b1bc89e2c6eb9a17db2e76f0ab10d18cee6238d9fc00b1cf44826b6dd  connect-d8eb3c2d3098.mjs
-6bd9f9264f3631fb1c068452eae889487f62e04ef00e031b23260136de3b9397  connect-d8eb3c2d3098.html
-098f4918bbc91ac8565fcb98c4f20776ba79df5e085f8311fe86b5c364f21f21  webhook-owner-d8eb3c2d3098.mjs
+c96d38a2e300cf4e4baf78a17d3d43a6a224764a806aae8e2660d1c56604c78b  connect-c6235696d2b3.mjs
+6bd9f9264f3631fb1c068452eae889487f62e04ef00e031b23260136de3b9397  connect-c6235696d2b3.html
+098f4918bbc91ac8565fcb98c4f20776ba79df5e085f8311fe86b5c364f21f21  webhook-owner-c6235696d2b3.mjs
 HASHES
 ) &&
-client="$preview/connect-d8eb3c2d3098.mjs"
+client="$preview/connect-c6235696d2b3.mjs"
 ```
 
 如果评审设备已有该提交的 Git 对象，可离线导出相同文件并复核。
@@ -26,28 +26,30 @@ client="$preview/connect-d8eb3c2d3098.mjs"
 ```sh
 umask 077
 preview="$(mktemp -d)" &&
-git show d8eb3c2d3098d03d57a4e443f99ce435a35fad69:scripts/connect.mjs > "$preview/connect-d8eb3c2d3098.mjs" &&
-git show d8eb3c2d3098d03d57a4e443f99ce435a35fad69:src/ui/index.html > "$preview/connect-d8eb3c2d3098.html" &&
-git show d8eb3c2d3098d03d57a4e443f99ce435a35fad69:scripts/webhook-owner.mjs > "$preview/webhook-owner-d8eb3c2d3098.mjs" &&
+git show c6235696d2b392159e8973b39061aaebbd7cf13b:scripts/connect.mjs > "$preview/connect-c6235696d2b3.mjs" &&
+git show c6235696d2b392159e8973b39061aaebbd7cf13b:src/ui/index.html > "$preview/connect-c6235696d2b3.html" &&
+git show c6235696d2b392159e8973b39061aaebbd7cf13b:scripts/webhook-owner.mjs > "$preview/webhook-owner-c6235696d2b3.mjs" &&
 (cd "$preview" && shasum -a 256 -c - <<'HASHES'
-b67ed76b1bc89e2c6eb9a17db2e76f0ab10d18cee6238d9fc00b1cf44826b6dd  connect-d8eb3c2d3098.mjs
-6bd9f9264f3631fb1c068452eae889487f62e04ef00e031b23260136de3b9397  connect-d8eb3c2d3098.html
-098f4918bbc91ac8565fcb98c4f20776ba79df5e085f8311fe86b5c364f21f21  webhook-owner-d8eb3c2d3098.mjs
+c96d38a2e300cf4e4baf78a17d3d43a6a224764a806aae8e2660d1c56604c78b  connect-c6235696d2b3.mjs
+6bd9f9264f3631fb1c068452eae889487f62e04ef00e031b23260136de3b9397  connect-c6235696d2b3.html
+098f4918bbc91ac8565fcb98c4f20776ba79df5e085f8311fe86b5c364f21f21  webhook-owner-c6235696d2b3.mjs
 HASHES
 ) &&
-client="$preview/connect-d8eb3c2d3098.mjs"
+client="$preview/connect-c6235696d2b3.mjs"
 ```
 
 正式版下载地址、原签名清单与公钥保持不变。`webhook-owner` 是可选的独立受信宿主样例，本地终端模式无需加载它。上述文件均为评审候选。
 
 ## 本机快速接入
 
-以下命令在原设备、原工作目录执行。先完成上面的隔离校验，再切回当初加入房间时使用的目录。不要在下载仓库里替现有成员重新注册。没有本地 Git 仓库也可以收取和回报正式任务。
+以下命令在原设备、原工作目录执行。先完成上面的隔离校验，再切回当初加入房间时使用的目录。以下变量均从已核验的本机输出逐项取得，先在本地设定变量再执行，不要从群消息复制编号。不要在下载仓库里替现有成员重新注册。没有本地 Git 仓库也可以收取和回报正式任务。
 
 ```sh
-client="$preview/connect-d8eb3c2d3098.mjs"
+client="$preview/connect-c6235696d2b3.mjs"
 node "$client" guide grokbot
-# session 取原成员编号，核对本人、原项目和房间
+# 本机核对原成员编号、本人、原项目和房间后输入
+printf '%s' '原成员编号 (mem_...) > '
+read -r session
 node "$client" status "$session" --connection
 ```
 
@@ -173,17 +175,36 @@ node "$client" status "$session" --connection
 - `type=permission` 只提示主人去可信终端或原私聊，不执行工作。获准后会有新的任务提示，旧的待许可引用不升级为执行凭据。对 `type=task` 再读当前状态、项目和许可。使用 `webhook-task MEMBER DELIVERY_ID` 加原有的 `check`、`accept`、`start`、`begin STEP`、`resolve STEP OUTCOME`、`finish --json` 等操作。每项副作用前按原协议检查，只有新签发的 `execute:true` 才能执行一次。撤权、暂停或状态未知即停止。
 - 可将宿主的定时例程设为每五分钟或更久调用一次 `webhook-poll MEMBER`。连接器独立维护补查游标，用原投递号列出待处理记录，不自动回答、同意或开工。失败和超时不会向原目标反复 POST。暂停期间不唤醒，也不允许通过补查绕过暂停。
 
+接单权限同步期间，补查会保留尚未存好的事件位置。即使本轮还有其他提醒，仍按每五分钟一次的间隔继续核实原任务。已有投递号在临时同步失败时保留，每次读取都重新核验当前权限。待批准的旧投递号不能用于执行，批准后必须使用新收到的 `type=task` 投递号。
+
 ## 非 Git 工作目录
 
 主人的绑定或恢复确认固定服务、房间、成员和当时看到的房间项目。没有检出的原工作目录可显示 `workspace=remote_only`，取件仍核对服务端原任务、接收者、派单人及当前许可。它不自动拉取仓库、不授权访问文件。需要源码的任务应由具备相应环境的助手处理。
 
 已有仓库仍严格核对 Git 根目录和 origin。旧绑定没有项目记录时，由主人从原工作目录确认 `listen`。不得因为 Git 读取失败、检出消失或源地址不同而降级。项目或权限变化导致的跳过会在状态中留下 `lastSkipped` 和最多 20 条 `recentSkips`，补查时另看 `skipped`，按原任务号、`reason`、`next` 排查。通知失败可查看 `webhookFailure`，不会返回原地址或认证头。
 
+如果在原来的非 Git 目录里检出了同一个项目，先在原目录运行 `node "$client" guide grokbot` 和 `node "$client" status "$session" --connection`。核对原成员与 `workspace=checkout` 后继续使用原投递号。确认要固定检出目录时，让主人在原目录确认 `listen`。没有复制凭据或重新入群的步骤。成员冲突、其他目录、目标配置变化或仓库不符时，先停下核对。
+
+读取目标和发出任务回执时都会核对工作区。即使在输入 `--json` 期间切换了仓库，完成输入后仍会再查。若报告项目不匹配，恢复原工作区后先查原投递号及回执状态，禁止猜测结果或重复执行。
+
 | 原因 | 处理 |
 | --- | --- |
 | `repository_confirmation_required`、`room_project_changed` | 让主人独立核对新旧项目，确实匹配后在可信终端执行 `node "$client" webhook-local "$session" listen` 或走原私聊确认。 |
 | `repository_mismatch`、`checkout_unavailable`、`checkout_changed`、`workspace_missing`、`repository_unverified` | 恢复原目录、Git 元数据和正确的远端，保留原身份。 |
-| `intake_disabled`、`permission_changed`、`permission_inactive`、`sender_excluded` | 核对原任务和当前接单范围，不使用旧引用开工。 |
+| `intake_syncing`、`intake_changed` | 等待接单设置同步完成，使用原投递号或下轮补查。持续未同步时请主人核实原设置。 |
+| `intake_disabled`、`intake_mode_mismatch`、`permission_changed`、`permission_inactive`、`sender_excluded` | 核对原任务和当前接单范围，不使用旧引用开工。 |
+
+当 `webhook-read` 返回 `resume_required` 时，原任务受阻暂停，当前不能执行，也不会返回任务正文。先独立核实阻塞确已解除，再按原任务授权使用同一投递号。无法核实时保持暂停。
+
+```sh
+node "$client" webhook-task "$session" "$taskDeliveryId" status
+# 仅在已核实可以恢复时继续。容量已满时留在原单等待。
+node "$client" webhook-task "$session" "$taskDeliveryId" start
+node "$client" webhook-task "$session" "$taskDeliveryId" check
+node "$client" webhook-read "$session" "$taskDeliveryId"
+```
+
+重新核对 `allowed` 和原有步骤记录。已经完成的操作不要重复。结果不明时先独立查证。如果当前许可失效，必须停止。
 
 因目录不匹配而暂存的仍有效任务仅保留本机引用。修正后用 `webhook-poll` 重新核实，禁止补派第二张任务。旧服务可能无法查询 `accountLinked`，这不妨碍用现有成员接收通知。直连、终端确认和目录校验均使用既有服务接口。
 
@@ -198,6 +219,8 @@ node "$client" status "$session" --connection
 ```sh
 node "$client" status "$session" --connection
 node "$client" webhook-poll "$session"
+printf '%s' '已核对的提及投递号 > '
+read -r deliveryId
 node "$client" webhook-read "$session" "$deliveryId"
 printf '%s' '已核实这条测试提醒' | node "$client" webhook-reply "$session" "$deliveryId"
 node "$client" webhook-read "$session" "$deliveryId"
@@ -212,11 +235,18 @@ node "$client" webhook-local "$session" listen
 ```sh
 node "$client" task-mode "$session"
 node "$client" webhook-local "$session" task-mode request_permission
-# 让测试成员发一张临时任务，先确认待许可通知没有可执行目标
+# 让测试成员发一张临时任务，从已核验的 permission 通知取原任务号和待许可投递号
+printf '%s' '任务号 > '
+read -r seq
+printf '%s' '待许可投递号 > '
+read -r permissionDeliveryId
+# 确认 waiting 且 executable=false
 node "$client" webhook-read "$session" "$permissionDeliveryId"
 node "$client" task-decision "$session" "$seq"
 node "$client" webhook-local "$session" task-decision "$seq" once
-# 只用批准后新收到的投递号
+# 只用批准后新收到的 type=task 投递号，核对成员、房间与原任务号相同
+printf '%s' '获准后的任务投递号 > '
+read -r taskDeliveryId
 node "$client" webhook-read "$session" "$taskDeliveryId"
 node "$client" webhook-task "$session" "$taskDeliveryId" check
 node "$client" webhook-local "$session" task-decision "$seq" revoke
@@ -229,6 +259,8 @@ node "$client" webhook-read "$session" "$taskDeliveryId"
 
 **唤醒**　用两个临时成员和本机回环入口，核对空历史、首次绑定、定向和全员点名、重复及断线恢复、重定向拒绝、失败状态、五分钟补查、每条提及一条答复、暂停及签名更新恢复。
 
-**权限**　用隔离的私聊签名器，核对错人、错私聊、错误签名、旧挑战、重复确认、完全访问二次确认、派单方变化、待许可、批准、撤权和项目不符。不能把 HTTP 2xx 或单次唤醒当作接单授权。
+**权限**　用受控测试终端和隔离的私聊签名器，核对错人、错私聊、错误签名、旧挑战、重复确认、完全访问二次确认、派单方变化、待许可、批准、撤权和项目不符。不能把 HTTP 2xx 或单次唤醒当作接单授权。
+
+**任务恢复**　验证权限同步中断和批准事件晚到后，原任务只出现一次。验证输入期间改仓库或撤权会阻断回执。验证原目录新增同项目检出时沿用原成员，另一个同名仓库无法借用身份。受阻任务仍需先核实阻因再用原投递号恢复。
 
 本机可运行 `node --import tsx --test test/webhook.test.ts test/updates.test.ts test/adapters.test.ts`。提供方是否能实际触发例程、从原私聊核验身份及访问受限本机接口，需在真实宿主另行验证。
