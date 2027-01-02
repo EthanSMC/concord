@@ -421,29 +421,44 @@ test('a paused or opted-out worker never starts an association and transient fai
   save(off.file, { ...read(off.file), networkAuto: false });
   const broken = old(mbp, c);
   const fetcher = globalThis.fetch;
-  let permitCalls = 0;
+  const reviews: string[] = [], permits: string[] = [];
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const listening = () =>
+    !!store.listPublicMembers(c.id)[0]?.listeningForMentions &&
+    !!store.listPublicMembers(b.id)[0]?.listeningForMentions;
   globalThis.fetch = async (input, init) => {
+    if (String(input).endsWith('/api/agent/network-review')) {
+      reviews.push(JSON.parse(String(init?.body)).memberId);
+      const response = await fetcher(input, init);
+      // Listening and association progress independently. Force the order
+      // observed on Windows without sleeping or changing the client.
+      await pending;
+      return response;
+    }
     if (String(input).endsWith('/api/human/network/permit')) {
-      permitCalls++;
+      permits.push(JSON.parse(String(init?.body)).memberId);
       throw new Error('temporary offline');
     }
     return fetcher(input, init);
   };
   const stops = [paused.runListener(), off.runListener(), broken.runListener()];
   try {
-    await until(
-      () =>
-        !!store.listPublicMembers(c.id)[0]?.listeningForMentions &&
-        !!store.listPublicMembers(b.id)[0]?.listeningForMentions
-    );
-    assert.equal(permitCalls, 1);
+    await until(() => reviews.length > 0 && listening());
+    assert.equal(permits.length, 0);
+    release();
+    await until(() => permits.length > 0 && listening());
     assert.equal(read(broken.config).enabled, true);
     assert.equal(read(paused.config).enabled, false);
+    assert.equal(read(off.file).networkAuto, false);
     assert.equal(entries().length, 0);
   } finally {
-    globalThis.fetch = fetcher;
-    await Promise.all(stops.map(stop => stop()));
+    release();
+    try { await Promise.all(stops.map(stop => stop())); }
+    finally { globalThis.fetch = fetcher; }
   }
+  assert.deepEqual(reviews, [broken.m.id]);
+  assert.deepEqual(permits, [broken.m.id]);
 });
 
 test('a removed original member cannot silently authorize a sibling without another live owner proof', async t => {
