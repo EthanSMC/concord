@@ -69,9 +69,20 @@ export function privateController({ privateKey, ownerId, conversationId, confirm
 
 // The receiving routine authenticates the exact body, but still has to look
 // up the delivery in the member's private local inbox before using it.
-export function verifyWake({ body, headers, senderKey, roomId, memberId, now = Date.now() }) {
-  const timestamp = headers?.['x-concord-timestamp'];
-  const signature = headers?.['x-concord-signature'];
+export function verifyWake({
+  body,
+  headers,
+  senderKey,
+  roomId,
+  memberId,
+  now = Date.now(),
+  authMode = 'concord',
+  signatureHeader = 'Stripe-Signature',
+}) {
+  const stripe = authMode === 'stripe';
+  const match = stripe && /^t=(\d{10}),v1=([a-f0-9]{64})$/.exec(headers?.[signatureHeader.toLowerCase()] ?? '');
+  const timestamp = stripe ? match?.[1] : headers?.['x-concord-timestamp'];
+  const signature = stripe ? 'sha256=' + match?.[2] : headers?.['x-concord-signature'];
   const invalid = () => {
     throw Error('Unverified webhook notice.');
   };
@@ -79,8 +90,10 @@ export function verifyWake({ body, headers, senderKey, roomId, memberId, now = D
     typeof body !== 'string' ||
     Buffer.byteLength(body) > 1024 ||
     typeof timestamp !== 'string' ||
-    !/^\d{13}$/.test(timestamp) ||
-    Math.abs(now - Number(timestamp)) > 300000 ||
+    !['concord', 'stripe'].includes(authMode) ||
+    !Number.isFinite(now) ||
+    !(stripe ? /^\d{10}$/ : /^\d{13}$/).test(timestamp) ||
+    Math.abs(now - Number(timestamp) * (stripe ? 1000 : 1)) > 300000 ||
     typeof senderKey !== 'string' ||
     senderKey.length < 16 ||
     typeof signature !== 'string' ||

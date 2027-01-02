@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Standalone client. Only Node built-ins, no installation or MCP restart needed.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { createHash, createHmac, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, randomUUID, sign, verify } from 'node:crypto';
+import { createHash, createHmac, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, randomUUID, scryptSync, sign, verify } from 'node:crypto';
 import {
   existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, watch, writeFileSync,
 } from 'node:fs';
@@ -143,7 +143,7 @@ const hookProof = Symbol('verified private controller');
 const hookId = /^wh_[a-f0-9]{64}$/;
 const hookConfigFile = (dir, id) => resolve(dir, '../../webhooks', id + '.json');
 const hookHint =
-  'Use this existing member. Provision its private webhook file and confirm webhook-bind in the owner chat.';
+  'Keep this member. Use webhook-setup MEMBER bearer at the owner terminal or provision the original private controller.';
 const hookControls = new Set([
   'webhook-bind',
   'listen',
@@ -159,6 +159,275 @@ const hookControls = new Set([
   'update',
   'finish',
 ]);
+// The original format remains the default for existing paired receivers.
+// Bind the wire format and all authentication material to that one target.
+function hookSignatureName(name = 'Stripe-Signature') {
+  // A custom signature must not replace authentication, routing or framing.
+  checkAccess(
+    typeof name === 'string' &&
+      name.length <= 80 &&
+      /^(?:x-[a-z0-9][a-z0-9_-]*|[a-z0-9][a-z0-9_-]*-signature)$/i.test(name) &&
+      !/^x-(?:concord(?:-|$)|forwarded(?:-|$)|real-ip$|original-url$|rewrite-url$|http-method-override$)/i.test(name),
+  );
+  return name.toLowerCase();
+}
+function hookTransport(c) {
+  const mode = c.authMode ?? (c.authorization === undefined ? 'concord' : 'bearer');
+  checkAccess(['concord', 'stripe', 'bearer'].includes(mode));
+  if (mode === 'bearer') {
+    checkAccess(
+      c.signatureHeader === undefined &&
+        c.senderKey === undefined &&
+        typeof c.authorization === 'string' &&
+        /^Bearer [A-Za-z0-9._~+\/=-]{1,2048}$/.test(c.authorization),
+    );
+    return { mode, authorization: c.authorization, senderKey: inputDigest(['hook-id-v1', c.authorization]) };
+  }
+  checkAccess(
+    c.authorization === undefined && typeof c.senderKey === 'string' && /^[\x21-\x7e]{16,256}$/.test(c.senderKey),
+  );
+  if (mode === 'stripe') {
+    return { mode, senderKey: c.senderKey, signatureHeader: hookSignatureName(c.signatureHeader) };
+  }
+  checkAccess(c.signatureHeader === undefined);
+  return { mode, senderKey: c.senderKey };
+}
+function hookHeaders(config, body) {
+  const headers = { 'content-type': 'application/json' };
+  if (config.mode === 'bearer') return { ...headers, authorization: config.authorization };
+  const stripe = config.mode === 'stripe';
+  const timestamp = String(stripe ? Math.floor(Date.now() / 1000) : Date.now());
+  const mac = createHmac('sha256', config.senderKey)
+    .update(timestamp + '.' + body)
+    .digest('hex');
+  if (stripe) headers[config.signatureHeader] = 't=' + timestamp + ',v1=' + mac;
+  else {
+    headers['x-concord-timestamp'] = timestamp;
+    headers['x-concord-signature'] = 'sha256=' + mac;
+  }
+  return headers;
+}
+
+// Interactive owner-only path. Never expose a flag, environment password,
+// injectable prompt callback or alternate signing command to a routine.
+function requireHookTerminal(input) {
+  checkAccess(
+    input === process.stdin &&
+      input.isTTY === true &&
+      process.stderr.isTTY === true &&
+      typeof input.setRawMode === 'function',
+    'trusted_terminal_required',
+  );
+}
+async function hookPrompt(input, label) {
+  requireHookTerminal(input);
+  const { Writable } = await import('node:stream');
+  const hidden = new Writable({
+    write(_chunk, _encoding, done) {
+      done();
+    },
+  });
+  const rl = createInterface({ input, output: hidden, terminal: true, historySize: 0 });
+  let timer;
+  try {
+    return await new Promise((resolve, reject) => {
+      const cancel = () => reject(Error('Owner confirmation cancelled.'));
+      timer = setTimeout(cancel, 120000);
+      rl.once('SIGINT', cancel);
+      rl.once('close', cancel);
+      rl.question('', (value) => (value.length <= 2048 ? resolve(value) : cancel()));
+      process.stderr.write(label + ' (hidden): ');
+    });
+  } finally {
+    clearTimeout(timer);
+    rl.close();
+    input.pause();
+    process.stderr.write('\n');
+  }
+}
+async function hookApproveStep(input, label) {
+  const code = randomBytes(4).toString('hex');
+  const answer = await hookPrompt(input, label + ' — type ' + code + ' to confirm');
+  checkAccess(answer === code, 'owner_cancelled');
+}
+function hookDisplay(fields) {
+  // Room-controlled text stays inside quoted JSON and cannot introduce
+  // terminal escapes, new prompts, bidi overrides or fake line boundaries.
+  const view = JSON.stringify(fields, null, 2).replace(
+    /[\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g,
+    (char) => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'),
+  );
+  process.stderr.write('\n' + view + '\n');
+}
+function hookDerive(secret, salt) {
+  checkAccess(
+    typeof secret === 'string' &&
+      secret.length >= 12 &&
+      secret.trim().length >= 12 &&
+      secret.length <= 256 &&
+      /^[0-9a-f]{32}$/.test(salt),
+    'invalid_owner_passphrase',
+  );
+  return scryptSync(secret, Buffer.from(salt, 'hex'), 32, { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 });
+}
+function hookEndpoint(text) {
+  try {
+    checkAccess(typeof text === 'string' && text.length <= 2048 && !/[\s\x00-\x1f\x7f]/.test(text));
+    const url = new URL(text);
+    checkAccess(
+      !url.username &&
+        !url.password &&
+        !url.hash &&
+        (url.protocol === 'https:' || (url.protocol === 'http:' && url.hostname === '127.0.0.1')),
+    );
+    return url;
+  } catch {
+    throw Error('Invalid private webhook target.');
+  }
+}
+async function hookSetup(dir, id, base, args, input) {
+  requireHookTerminal(input);
+  const [authMode = 'bearer', signatureHeader] = args;
+  checkAccess(
+    ['concord', 'stripe', 'bearer'].includes(authMode) && args.length <= (authMode === 'stripe' ? 2 : 1),
+    'invalid_profile',
+  );
+  const file = hookConfigFile(dir, id);
+  const saved = readAccess(join(dir, id + '.json'));
+  checkAccess(
+    saved &&
+      !saved.retiredBy &&
+      !saved.taskBinding &&
+      !saved.pendingBinding &&
+      !saved.admissionBinding &&
+      !existsSync(filesFor(dir, id).config) &&
+      !existsSync(file) &&
+      (!saved.webhookBase || saved.webhookBase === base),
+    'existing_configuration_or_binding',
+  );
+  const board = await makeApi(base)('/api/board', saved.accessKey);
+  const member = checkHookBoard(board, id, saved);
+  const roomId = saved.roomId;
+  if (signatureHeader !== undefined) hookSignatureName(signatureHeader);
+  hookDisplay({ operation: 'create private configuration only', roomId, memberId: id, authMode });
+  const url = hookEndpoint(await hookPrompt(input, 'Private webhook URL')).href;
+  const raw = await hookPrompt(input, authMode === 'bearer' ? 'Bearer key or full Bearer header' : 'Signing secret');
+  const credential = authMode === 'bearer' ? raw.replace(/^Authorization:\s*/i, '') : raw;
+  const auth =
+    authMode === 'bearer'
+      ? { authorization: credential.startsWith('Bearer ') ? credential : 'Bearer ' + credential }
+      : { senderKey: credential, ...(signatureHeader && { signatureHeader }) };
+  const options = { service: base, roomId, memberId: id, url, authMode, ...auth };
+  hookTransport(options);
+  const secret = await hookPrompt(input, 'New independent local passphrase (12-256 characters)');
+  checkAccess(
+    secret !== raw &&
+      secret !== credential &&
+      secret !== auth.authorization?.slice(7) &&
+      secret !== url &&
+      secret === (await hookPrompt(input, 'Repeat local passphrase')),
+    'passphrases_do_not_match',
+  );
+  await hookApproveStep(input, 'Create settings for this member');
+  const salt = randomHex(16),
+    passphrase = hookDerive(secret, salt);
+  try {
+    const pair = generateKeyPairSync('ed25519');
+    const ownerKey = pair.publicKey.export({ format: 'jwk' }).x;
+    const wrapped = pair.privateKey
+      .export({ type: 'pkcs8', format: 'der', cipher: 'aes-256-cbc', passphrase })
+      .toString('base64url');
+    const latest = readAccess(join(dir, id + '.json'));
+    checkAccess(
+      latest?.accessKey === saved.accessKey &&
+        latest.roomId === roomId &&
+        !latest.retiredBy &&
+        !latest.taskBinding &&
+        !latest.pendingBinding &&
+        !latest.admissionBinding &&
+        !existsSync(filesFor(dir, id).config),
+      'webhook_member_mismatch',
+    );
+    privateDirectory(dirname(file));
+    save(file, { ...options, ownerKey, channel: randomHex(32), localOwner: { salt, wrapped } });
+    return {
+      state: 'configured',
+      memberId: member.id,
+      authMode,
+      next: 'Use webhook-local MEMBER webhook-bind in the owner terminal.',
+    };
+  } finally {
+    passphrase.fill(0);
+  }
+}
+async function hookLocalConfirm(dir, id, base, env, args, input) {
+  requireHookTerminal(input);
+  const [operation, ...params] = args;
+  const lookup = threadId.test(operation || '') && !params.length;
+  checkAccess(lookup || (hookControls.has(operation) && operation !== 'respond'), 'invalid_local_operation');
+  let challenge, review;
+  if (lookup) {
+    const file = join(privateDirectory(join(dir, id + '.owner-requests')), operation + '.json');
+    challenge = readAccess(file);
+    checkAccess(challenge?.nonce === operation && challenge.expiresAt > Date.now(), 'expired_or_consumed');
+    const { nonce, expiresAt, ...requested } = challenge;
+    const current = await hookSnapshot(dir, id, base, requested.action, requested.args, requested.body);
+    checkAccess(inputDigest(requested) === inputDigest(current.intent), 'stale_confirmation');
+    review = current.review;
+  } else {
+    ({ challenge, review } = await hookAsk(dir, id, base, operation, params, input));
+  }
+  const { config } = hookLocal(dir, id, base, { unbound: challenge.action === 'webhook-bind', paused: true });
+  checkAccess(config.localOwner && challenge.target === config.thread, 'private_controller_required');
+  const fields = { ...challenge, ...(review && { untrustedReview: review }) };
+  const view = JSON.stringify(fields);
+  checkAccess(
+    ![
+      config.url,
+      config.rawUrl,
+      config.senderKey,
+      config.authorization,
+      config.authorization?.slice(7),
+      config.localOwner.wrapped,
+    ].some((value) => value && view.includes(value)),
+    'private_content',
+  );
+  const secret = await hookPrompt(input, 'Local owner passphrase');
+  const passphrase = hookDerive(secret, config.localOwner.salt);
+  let key;
+  try {
+    key = createPrivateKey({
+      key: Buffer.from(config.localOwner.wrapped, 'base64url'),
+      type: 'pkcs8',
+      format: 'der',
+      passphrase,
+    });
+    checkAccess(createPublicKey(key).export({ format: 'jwk' }).x === config.ownerKey);
+  } catch {
+    throw Error('Local owner authentication failed.');
+  } finally {
+    passphrase.fill(0);
+  }
+  hookDisplay(fields);
+  await hookApproveStep(input, 'Approve the exact operation above');
+  if (challenge.confirmTwice)
+    await hookApproveStep(
+      input,
+      challenge.includeFutureMembers
+        ? 'Full access including future senders except exclusions; may allow signing and publishing'
+        : 'Full access for the selected senders; may allow signing and publishing',
+    );
+  const proof = {
+    nonce: challenge.nonce,
+    signature: sign(null, accessBytes('webhook-owner', challenge), key).toString('base64url'),
+    ...(challenge.confirmTwice && {
+      secondSignature: sign(null, accessBytes('webhook-full-access', challenge), key).toString('base64url'),
+    }),
+  };
+  const { Readable } = await import('node:stream');
+  return hookConfirm(dir, id, base, env, Readable.from([JSON.stringify(proof)]));
+}
+
 function hookConfig(dir, id, base, saved, expected) {
   const file = hookConfigFile(dir, id);
   try {
@@ -181,20 +450,24 @@ function hookConfig(dir, id, base, saved, expected) {
         c.memberId === id &&
         typeof c.url === 'string' &&
         c.url.length <= 2048 &&
-        typeof c.senderKey === 'string' &&
-        /^[\x21-\x7e]{16,256}$/.test(c.senderKey) &&
         typeof c.ownerKey === 'string' &&
         keyPattern.test(c.ownerKey) &&
         Buffer.from(c.ownerKey, 'base64url').toString('base64url') === c.ownerKey &&
         /^[a-f0-9]{64}$/.test(c.channel),
     );
-    const url = new URL(c.url);
-    checkAccess(
-      !url.username &&
-        !url.password &&
-        !url.hash &&
-        (url.protocol === 'https:' || (url.protocol === 'http:' && url.hostname === '127.0.0.1')),
-    );
+    const transport = hookTransport(c);
+    const url = hookEndpoint(c.url);
+    if (c.localOwner !== undefined) {
+      checkAccess(
+        c.localOwner &&
+          typeof c.localOwner.salt === 'string' &&
+          /^[0-9a-f]{32}$/.test(c.localOwner.salt) &&
+          typeof c.localOwner.wrapped === 'string' &&
+          /^[\w-]{96,2048}$/.test(c.localOwner.wrapped),
+      );
+    }
+    if (c.localOwner || transport.mode === 'bearer')
+      checkAccess(process.platform === 'win32' || (stat.mode & 0o777) === 0o600);
     const thread =
       'wh_' +
       accessDigest('webhook-target', {
@@ -205,10 +478,23 @@ function hookConfig(dir, id, base, saved, expected) {
         endpoint: url.href,
         owner: c.ownerKey,
         channel: c.channel,
-        key: inputDigest(c.senderKey),
+        key: inputDigest(transport.senderKey),
+        ...(c.localOwner && { localOwner: inputDigest(c.localOwner) }),
+        ...(transport.mode !== 'concord' && {
+          authMode: transport.mode,
+          signatureHeader: transport.signatureHeader || '',
+        }),
       });
     checkAccess(!expected || thread === expected);
-    return { thread, url: url.href, senderKey: c.senderKey, ownerKey: c.ownerKey, channel: c.channel };
+    return {
+      thread,
+      url: url.href,
+      rawUrl: c.url,
+      ...transport,
+      ownerKey: c.ownerKey,
+      channel: c.channel,
+      localOwner: c.localOwner,
+    };
   } catch {
     throw Error('Webhook configuration missing, unsafe or changed. Verify the private target before continuing.');
   }
@@ -269,7 +555,15 @@ function hookPublicText(text, config) {
     typeof text === 'string' &&
       text.trim() &&
       !privateText.test(text) &&
-      ![config.thread, config.url, config.senderKey].some((value) => text.includes(value)) &&
+      ![
+        config.thread,
+        config.url,
+        config.rawUrl,
+        config.senderKey,
+        config.localOwner?.wrapped,
+        config.authorization,
+        config.authorization?.slice(7),
+      ].some((value) => value && text.includes(value)) &&
       !/\b(?:password|api[_ -]?key|secret)\s*[:=]\s*\S+/i.test(text),
     'private_reply',
   );
@@ -290,6 +584,8 @@ async function hookSnapshot(dir, id, base, action, args, body) {
     memberId: id,
     channel: config.channel,
     target: config.thread,
+    ...(config.localOwner && { localConfirmation: true }),
+    authMode: config.mode,
     action,
     args,
     enabled: !!listener?.enabled,
@@ -324,6 +620,13 @@ async function hookSnapshot(dir, id, base, action, args, body) {
   intent.handle = member.handle;
   intent.roomName = board.room.name;
   intent.repository = githubRepoUrl(board.room.repoUrl) || null;
+  if (action === 'webhook-bind' || action === 'listen') {
+    intent.previousRepository = saved.taskBinding?.repository ?? null;
+    intent.workspace =
+      listener?.checkout || readProjectGit(listener?.cwd ?? process.cwd(), ['rev-parse', '--show-toplevel'])
+        ? 'checkout'
+        : 'remote_only';
+  }
   if (action === 'webhook-bind' || action === 'listen') {
     checkAccess(member.status !== 'offline' && Number.isSafeInteger(board.latestSeq), 'inactive_member');
     if (action === 'webhook-bind') checkAccess(!listener, 'already_bound');
@@ -397,7 +700,9 @@ async function hookAsk(dir, id, base, action, args, input) {
     state: 'private_confirmation_required',
     challenge,
     ...(review && { review }),
-    next: 'Use the pinned private owner controller for this exact challenge. No operation performed.',
+    next: intent.localConfirmation
+      ? 'Run webhook-local MEMBER NONCE in your owner terminal. No operation performed.'
+      : 'Use the pinned private owner controller for this exact challenge. No operation performed.',
   };
 }
 
@@ -449,7 +754,13 @@ async function hookConfirm(dir, id, base, env, input) {
     if (action === 'tasks-on' || (action === 'task-mode' && args[0] !== 'chat_only'))
       checkAccess(env.CONCORD_TASKS !== '0', 'intake_opted_out');
     if (action === 'webhook-bind') {
-      const target = { adapter: 'grokbot', threadId: config.thread, base, roomId: saved.roomId };
+      const target = {
+        adapter: 'grokbot',
+        threadId: config.thread,
+        base,
+        roomId: saved.roomId,
+        repository: intent.repository,
+      };
       const cursor = saved.joinedSeq ?? board.latestSeq;
       checkAccess(Number.isSafeInteger(cursor) && cursor >= 0 && cursor <= board.latestSeq, 'invalid_cursor');
       const tool = hookTool(checkHookBoard(board, id, saved).agentTool);
@@ -502,6 +813,11 @@ async function hookConfirm(dir, id, base, env, input) {
     const location = filesFor(dir, id).config;
     replace(location, { ...fresh.listener, ownerGeneration: intent.generation + 1 });
     if (action === 'listen') {
+      checkAccess(fresh.saved.taskBinding?.threadId === config.thread, 'different_binding');
+      replace(memberFile, {
+        ...fresh.saved,
+        taskBinding: { ...fresh.saved.taskBinding, repository: intent.repository },
+      });
       return startListener(dir, id, base, auth, {
         ...fresh.listener,
         cursor: fresh.listener.cursor,
@@ -540,32 +856,96 @@ function hookLive(dir, id, base, local) {
   );
   return current;
 }
-async function hookTaskView(dir, id, base, local, seq, api) {
+
+// Keep the room's approved repository separate from the existence of a
+// local checkout. A vanished or retargeted checkout is never remote-only.
+function hookProject(saved, listener, room) {
+  const repo = githubRepoUrl(room.repoUrl)?.toLowerCase() || null;
+  if (room.repoUrl && !repo) return { reason: 'repository_unverified' };
+  const pinned = saved.taskBinding?.repository;
+  if (pinned !== undefined && (pinned?.toLowerCase() || null) !== repo) return { reason: 'room_project_changed' };
+  const cwd = listener.checkout || listener.cwd;
+  if (typeof cwd !== 'string' || !isAbsolute(cwd) || !existsSync(cwd)) return { reason: 'workspace_missing' };
+  try {
+    const top = readProjectGit(cwd, ['rev-parse', '--show-toplevel']);
+    if (top) {
+      if (listener.checkout && realpathSync(top) !== realpathSync(listener.checkout))
+        return { reason: 'checkout_changed' };
+      if (repo && localRepository(top)?.toLowerCase() !== repo) return { reason: 'repository_mismatch' };
+      return { mode: 'checkout' };
+    }
+    if (listener.checkout) return { reason: 'checkout_unavailable' };
+    // Missing Git, damaged metadata or a transient read error must not turn
+    // a directory inside a real checkout into a repository-free workspace.
+    for (let dir = cwd; ; dir = dirname(dir)) {
+      try {
+        lstatSync(join(dir, '.git'));
+        return { reason: 'checkout_unavailable' };
+      } catch (e) {
+        if (e.code !== 'ENOENT') return { reason: 'checkout_unavailable' };
+      }
+      if (dir === dirname(dir)) break;
+    }
+    if (repo && pinned === undefined) return { reason: 'repository_confirmation_required' };
+    return { mode: 'remote_only' };
+  } catch {
+    return { reason: 'repository_unverified' };
+  }
+}
+function hookSkip(seq, reason) {
+  const next =
+    reason.startsWith('repository_') ||
+    reason.startsWith('checkout_') ||
+    ['workspace_missing', 'room_project_changed'].includes(reason)
+      ? 'Check the original workspace and approved project. Restore the matching checkout or confirm the intended room with listen.'
+      : reason.startsWith('intake_') || reason.startsWith('permission_') || reason === 'sender_excluded'
+        ? 'Check task-mode and the original task permission with the owner.'
+        : 'Check the original event and current member before continuing. Do not resend.';
+  return { state: 'unavailable', seq, reason, next };
+}
+async function hookTaskView(dir, id, base, local, seq, api, reserveOnly = false) {
   const { saved, listener } = local;
-  const job = await api('/api/agent/tasks/' + seq, saved.accessKey);
-  if (job.seq !== seq || !matchesTask(listener, job) || job.routing?.replacement || !job.permission) return;
+  const skip = (reason) => hookSkip(seq, reason);
   const pref = taskIntake(dir, id);
-  if (pref.applying) throw Error('Task intake is syncing.');
-  if (!pref.enabled || pref.mode !== job.permission.mode || !['waiting', 'allowed'].includes(job.permission.state))
-    return;
+  if (pref.applying) return skip('intake_syncing');
+  if (!pref.enabled) return skip('intake_disabled');
+  const board = await api('/api/board', saved.accessKey);
+  const me = checkHookBoard(board, id, saved);
+  if (me.status === 'offline' || me.handle !== listener.handle) return skip('inactive_member');
+  const project = hookProject(saved, listener, board.room);
+  if (project.reason && !reserveOnly) return skip(project.reason);
+  let job;
+  try {
+    job = await api('/api/agent/tasks/' + seq, saved.accessKey);
+  } catch (e) {
+    if (e.status === 404) return skip('task_not_found');
+    throw e;
+  }
+  if (job.seq !== seq || job.message?.toHandle !== listener.handle || job.message?.roomId !== saved.roomId)
+    return skip('task_identity_mismatch');
+  if (job.routing?.replacement) return skip('task_reassigned');
+  if (job.status === 'task_done' || job.status === 'task_declined') return skip('task_closed');
+  if (!job.permission || !['waiting', 'allowed'].includes(job.permission.state)) return skip('permission_inactive');
+  if (!matchesTask(listener, job)) return skip(project.reason || 'task_invalid');
+  if (pref.mode !== job.permission.mode) return skip('intake_changed');
   const from = job.message.fromMemberId;
   if (
     pref.mode === 'full_access' &&
     (!sessionId.test(from || '') || (pref.excluded ? pref.excluded.includes(from) : !pref.trusted.includes(from)))
   )
-    return;
-  const board = await api('/api/board', saved.accessKey);
-  const me = checkHookBoard(board, id, saved);
-  if (me.status === 'offline' || me.handle !== listener.handle) return;
-  const repo = githubRepoUrl(board.room.repoUrl);
-  if (repo && (!listener.checkout || localRepository(listener.checkout)?.toLowerCase() !== repo.toLowerCase()))
-    return;
-  hookLive(dir, id, base, local);
-  return job;
+    return skip('sender_excluded');
+  const current = hookLive(dir, id, base, local);
+  const latest = taskIntake(dir, id);
+  if (!latest.enabled || latest.revision !== pref.revision || latest.mode !== pref.mode)
+    return skip('intake_changed');
+  if (current.saved.taskBinding?.repository !== saved.taskBinding?.repository) return skip('room_project_changed');
+  return { job, mode: project.mode, hold: project.reason };
 }
+
 async function hookEvent(dir, id, base, local, event, api) {
   const { saved, listener } = local;
-  if (!Number.isSafeInteger(event.seq) || event.seq <= listener.cursor || event.roomId !== saved.roomId) return;
+  if (!Number.isSafeInteger(event.seq) || event.seq <= listener.cursor || event.roomId !== saved.roomId)
+    return hookSkip(event.seq, 'wrong_room_or_cursor');
   const change = event.type === 'room_updated' && event.payload?.recipient === id && event.payload.authorizedTask;
   const assigned =
     event.type === 'message' &&
@@ -575,26 +955,30 @@ async function hookEvent(dir, id, base, local, event, api) {
   let seq = event.seq,
     type,
     messageId,
-    version = 0;
+    version = 0,
+    hold;
   if (change || assigned) {
     if (change) seq = change;
-    if (!Number.isSafeInteger(seq) || seq <= listener.cursor || seq > event.seq) return;
-    const job = await hookTaskView(dir, id, base, local, seq, api);
-    if (!job || job.status !== 'pending' || (assigned && job.message.id !== event.payload.message.id)) return;
+    if (!Number.isSafeInteger(seq) || seq <= listener.cursor || seq > event.seq)
+      return hookSkip(event.seq, 'task_outside_cursor');
+    const view = await hookTaskView(dir, id, base, local, seq, api, true);
+    if (!view.job) return view;
+    hold = view.hold;
+    const { job } = view;
+    if (job.status !== 'pending') return hookSkip(seq, 'task_not_pending');
+    if (assigned && job.message.id !== event.payload.message.id) return hookSkip(seq, 'task_identity_mismatch');
     version = job.permission.version;
-    if (change && (job.permission.state !== 'allowed' || event.payload.approvalVersion !== version)) return;
+    if (change && (job.permission.state !== 'allowed' || event.payload.approvalVersion !== version))
+      return hookSkip(seq, 'permission_changed');
     type = job.permission.state === 'waiting' ? 'permission' : 'task';
     messageId = job.message.id;
   } else {
-    if (event.type !== 'message' || event.payload?.message?.fromMemberId === id || event.payload?.assignment) return;
+    if (event.type !== 'message' || event.payload?.message?.fromMemberId === id || event.payload?.assignment)
+      return hookSkip(seq, 'not_addressed');
     const item = await api('/api/agent/mentions/' + seq, saved.accessKey);
-    if (
-      item.replyId ||
-      item.updateId ||
-      item.message?.roomId !== saved.roomId ||
-      item.message.id !== event.payload.message.id
-    )
-      return;
+    if (item.replyId || item.updateId) return hookSkip(seq, 'already_handled');
+    if (item.message?.roomId !== saved.roomId || item.message.id !== event.payload.message.id)
+      return hookSkip(seq, 'mention_mismatch');
     type = 'mention';
     messageId = item.message.id;
   }
@@ -604,50 +988,50 @@ async function hookEvent(dir, id, base, local, event, api) {
   const deliveryId = hookDeliveryId(local, row);
   const file = join(hookInbox(dir, id), deliveryId + '.json');
   checkAccess(inputDigest(writeAccess(file, row, true)) === inputDigest(row), 'conflicting_delivery');
+  // Retain only a reference for the scheduled inbox. A mismatched checkout
+  // cannot receive a wake or read the goal. The next read must verify again.
+  if (hold) return hookSkip(seq, hold);
   return { roomId: saved.roomId, memberId: id, seq, type, deliveryId };
 }
 
 async function hookWake(dir, id, base, event, api, signal, active, update) {
   const local = hookLocal(dir, id, base);
   const packet = await hookEvent(dir, id, base, local, event, api);
-  if (!packet || !active()) return;
+  if (!active()) return;
+  if (packet.state === 'unavailable') return packet;
   const claim = join(hookInbox(dir, id), packet.deliveryId + '.sent');
   try {
     save(claim, { seq: packet.seq });
   } catch (e) {
-    if (e.code === 'EEXIST') return;
+    if (e.code === 'EEXIST') return hookSkip(packet.seq, 'already_submitted_or_unknown');
     throw e;
   }
-  const { url, senderKey } = hookLive(dir, id, base, local).config;
-  if (!active() || (packet.type !== 'mention' && !taskIntake(dir, id).enabled)) return;
-  const body = JSON.stringify(packet),
-    timestamp = String(Date.now());
-  const signature = createHmac('sha256', senderKey)
-    .update(timestamp + '.' + body)
-    .digest('hex');
-  let ok = false;
+  const config = hookLive(dir, id, base, local).config;
+  if (!active()) return;
+  if (packet.type !== 'mention' && !taskIntake(dir, id).enabled) return hookSkip(packet.seq, 'intake_disabled');
+  const body = JSON.stringify(packet);
+  let ok = false,
+    failure = 'network_error';
   try {
-    const r = await fetch(url, {
+    const r = await fetch(config.url, {
       method: 'POST',
       redirect: 'error',
       body,
-      headers: {
-        'content-type': 'application/json',
-        'x-concord-timestamp': timestamp,
-        'x-concord-signature': 'sha256=' + signature,
-      },
+      headers: hookHeaders(config, body),
       signal: AbortSignal.any([signal, AbortSignal.timeout(6000)]),
     });
     ok = r.ok;
+    if (!ok) failure = 'http_' + r.status;
     await r.body?.cancel().catch(() => {});
-  } catch {
+  } catch (error) {
+    if (error?.name === 'TimeoutError') failure = 'timeout';
     /* A connection error is not authority to post again. */
   }
   if (active())
     update(
       ok
-        ? { lastSubmitted: packet.seq, lastFailed: null, state: 'listening' }
-        : { lastFailed: packet.seq, state: 'listening' },
+        ? { lastSubmitted: packet.seq, lastFailed: null, webhookFailure: null, state: 'listening' }
+        : { lastFailed: packet.seq, webhookFailure: failure, state: 'listening' },
     );
 }
 
@@ -655,7 +1039,7 @@ async function hookLookup(dir, id, base, local, ref, api) {
   checkAccess(typeof ref === 'string' && hookRef.test(ref), 'invalid_delivery');
   const file = join(hookInbox(dir, id), ref + '.json'),
     row = readAccess(file);
-  if (!row) return { state: 'unavailable' };
+  if (!row) return hookSkip(null, 'delivery_not_found');
   checkAccess(
     row.seq > local.listener.cursor && Number.isSafeInteger(row.seq) && hookDeliveryId(local, row) === ref,
     'wrong_delivery',
@@ -670,17 +1054,21 @@ async function hookLookup(dir, id, base, local, ref, api) {
     if (item.replyId || item.updateId) return { state: 'handled', alreadyReplied: !!item.replyId };
     return { state: 'pending', type, seq, messageId, path, item };
   }
-  const job = await hookTaskView(dir, id, base, local, seq, api);
-  if (!job || job.message.id !== messageId || job.permission.version !== version) return { state: 'unavailable' };
+  const view = await hookTaskView(dir, id, base, local, seq, api);
+  if (!view.job) return view;
+  const { job } = view;
+  if (job.message.id !== messageId) return hookSkip(seq, 'task_identity_mismatch');
+  if (job.permission.version !== version) return hookSkip(seq, 'permission_changed');
   if (type === 'permission' && job.permission.state === 'waiting') return { state: 'waiting', type, seq };
-  if (type !== 'task' || job.permission.state !== 'allowed') return { state: 'unavailable' };
-  return { state: 'allowed', type, seq, messageId, job };
+  if (type !== 'task' || job.permission.state !== 'allowed') return hookSkip(seq, 'permission_changed');
+  return { state: 'allowed', type, seq, messageId, job, workspace: view.mode };
 }
 
 async function hookPoll(dir, id, base, local, api) {
   const folder = hookInbox(dir, id),
     progress = join(folder, 'poll');
   const last = readAccess(progress);
+  const skipped = [];
   const now = Date.now();
   const since = last?.cursor ?? local.listener.cursor;
   checkAccess(Number.isSafeInteger(since) && since >= local.listener.cursor, 'bad_cursor');
@@ -700,7 +1088,8 @@ async function hookPoll(dir, id, base, local, api) {
     );
     for (const event of result.events) {
       checkAccess(event.seq > since && event.seq <= result.latestSeq, 'invalid_event');
-      await hookEvent(dir, id, base, local, event, api);
+      const notice = await hookEvent(dir, id, base, local, event, api);
+      if (notice.state === 'unavailable') skipped.push(notice);
     }
     hookLive(dir, id, base, local);
     replace(progress, { at: now, cursor: result.latestSeq });
@@ -711,6 +1100,21 @@ async function hookPoll(dir, id, base, local, api) {
     if (!ref) continue;
     const item = await hookLookup(dir, id, base, local, ref, api);
     if (['handled', 'unavailable'].includes(item.state)) {
+      skipped.push(item.reason ? item : hookSkip(item.seq ?? null, 'already_handled'));
+      if (
+        item.reason &&
+        [
+          'workspace_missing',
+          'checkout_changed',
+          'checkout_unavailable',
+          'repository_mismatch',
+          'repository_confirmation_required',
+          'repository_unverified',
+          'room_project_changed',
+          'intake_syncing',
+        ].includes(item.reason)
+      )
+        continue;
       try {
         unlinkSync(join(folder, name));
       } catch (e) {
@@ -718,10 +1122,18 @@ async function hookPoll(dir, id, base, local, api) {
       }
       continue;
     }
-    if (item.job && item.job.status !== 'pending') continue;
+    if (item.job && item.job.status !== 'pending') {
+      skipped.push(hookSkip(item.seq, 'task_not_pending'));
+      continue;
+    }
     items.push({ roomId: local.saved.roomId, memberId: id, seq: item.seq, type: item.type, deliveryId: ref });
   }
-  return { state: 'pending_deliveries', items: items.sort((a, b) => a.seq - b.seq), minimumIntervalSeconds: 300 };
+  return {
+    state: 'pending_deliveries',
+    items: items.sort((a, b) => a.seq - b.seq),
+    skipped: [...new Map(skipped.map((row) => [row.seq + ':' + row.reason, row])).values()],
+    minimumIntervalSeconds: 300,
+  };
 }
 async function hookWork(dir, id, base, action, args, input) {
   const local = hookLocal(dir, id, base),
@@ -735,7 +1147,9 @@ async function hookWork(dir, id, base, action, args, input) {
       state: 'waiting',
       seq: item.seq,
       executable: false,
-      next: 'Only the owner can review this task in the paired private conversation.',
+      next: local.config.localOwner
+        ? 'The owner must verify this task at the trusted local terminal.'
+        : 'Only the owner can review this task in the paired private conversation.',
     };
   const { seq, messageId } = item;
   if (item.type === 'mention') {
@@ -763,9 +1177,11 @@ async function hookWork(dir, id, base, action, args, input) {
   };
   if (action === 'webhook-read' && args.length === 1) {
     const permitted = await api('/api/agent/tasks/' + seq, local.saved.accessKey, { action: 'check' });
-    if (!permitted.allowed || permitted.seq !== seq) return { state: 'unavailable' };
+    if (!permitted.allowed || permitted.seq !== seq) return hookSkip(seq, 'permission_inactive');
     hookLive(dir, id, base, local);
-    return exchangeTask(dir, id, seq, base, origin, 'read');
+    const result = await exchangeTask(dir, id, seq, base, origin, 'read');
+    if (result.status === 'unavailable' || result.status === 'disabled') return hookSkip(seq, 'permission_changed');
+    return { ...result, workspace: item.workspace };
   }
   checkAccess(
     action === 'webhook-task' &&
@@ -779,7 +1195,9 @@ async function hookWork(dir, id, base, action, args, input) {
     if (text !== undefined) hookPublicText(text, local.config);
   }
   hookLive(dir, id, base, local);
-  return exchangeTask(dir, id, seq, base, origin, verb, result);
+  const receipt = await exchangeTask(dir, id, seq, base, origin, verb, result);
+  if (receipt.status === 'unavailable' || receipt.status === 'disabled') return hookSkip(seq, 'permission_changed');
+  return receipt;
 }
 
 function hookGuide(dir, tool, base) {
@@ -813,6 +1231,8 @@ function hookGuide(dir, tool, base) {
     actions: {
       status: command('status', '--connection'),
       bind: command('webhook-bind'),
+      setup: command('webhook-setup', 'bearer|stripe|concord'),
+      local: command('webhook-local', '<operation-or-nonce>'),
       pending: command('webhook-poll'),
       read: command('webhook-read', '<deliveryId>'),
       reply: command('webhook-reply', '<deliveryId>'),
@@ -919,6 +1339,11 @@ async function connectionStatus(dir, id, base, env) {
     failedVersion: listener.failedVersion,
     tasksEnabled: local.enabled,
     lastSubmitted: listener.lastSubmitted ?? listener.lastQueued,
+    ...(tool && {
+      lastSkipped: listener.lastSkipped,
+      recentSkips: listener.recentSkips ?? [],
+      webhookFailure: listener.webhookFailure,
+    }),
     lastFailed: listener.lastFailed,
     taskMode: remote?.mode ?? 'unknown',
     canReceiveTasks: !listening ? false : intake,
@@ -943,7 +1368,9 @@ async function connectionStatus(dir, id, base, env) {
       'unbound',
       tool ? 'private_confirmation_required' : listener.reason || 'no_bound_conversation',
       tool
-        ? 'Use webhook-bind MEMBER and confirm in the paired private chat.'
+        ? saved.webhookTool && readAccess(hookConfigFile(dir, id))?.localOwner
+          ? 'Use webhook-local MEMBER webhook-bind at the owner terminal.'
+          : 'Use webhook-bind MEMBER and confirm in the paired private chat.'
         : listener.hint || 'Run listen MEMBER in the original conversation.',
     );
   if (member?.status === 'offline')
@@ -962,6 +1389,15 @@ async function connectionStatus(dir, id, base, env) {
     );
   if (!remote)
     return stage('unknown', 'permission_unverified', 'Check the existing connection again before accepting work.');
+  if (tool && bound) {
+    const project = hookProject(saved, binding, board.room);
+    if (project.reason)
+      return {
+        ...stage('task_delivery_unavailable', project.reason, hookSkip(null, project.reason).next),
+        canReceiveTasks: false,
+      };
+    view.workspace = project.mode;
+  }
   if (tool && listener.lastFailed)
     return stage(
       'delivery_failed',
@@ -1389,7 +1825,9 @@ function listenerStatus(dir, id) {
     : delivery?.state || 'starting';
   return { state, adapter: binding.adapter || 'codex', enabled: binding.enabled, title: binding.title,
     lastQueued: delivery?.lastQueued, lastFailed: delivery?.lastFailed,
-    ...(binding.adapter==='grokbot'&&{lastSubmitted:delivery?.lastSubmitted}),
+    ...(binding.adapter==='grokbot'&&{lastSubmitted:delivery?.lastSubmitted,lastSkipped:delivery?.lastSkipped,
+      webhookFailure:delivery?.webhookFailure,
+      recentSkips:delivery?.recentSkips??[]}),
     lastSteered: delivery?.lastSteered, lastUnconfirmed: delivery?.lastUnconfirmed,
     version: binding.enabled && isRunning(lock) ? maybeRead(lock)?.version : undefined,
     autoUpdate: binding.autoUpdate !== false, failedVersion: delivery?.failedVersion,
@@ -3547,12 +3985,33 @@ export async function listenSession(dir, id, failedVersion) {
         if (!native && reminders.some(r => !r.handled && handled(r.messageId))) receiptsChanged = true;
         for (const event of batch.events) {
           if (!current() || signal.aborted) break;
-          if(webhook){
-            if(!Number.isSafeInteger(event.seq)||event.seq<=delivery.textCursor||event.seq>batch.latestSeq||
-              event.roomId!==session.roomId)throw Error('Invalid webhook event.');
-            await hookWake(dir,id,binding.base,event,api,signal,active,update);
-            if(!active())break;
-            update({cursor:event.seq});
+          if (webhook) {
+            if (
+              !Number.isSafeInteger(event.seq) ||
+              event.seq <= delivery.textCursor ||
+              event.seq > batch.latestSeq ||
+              event.roomId !== session.roomId
+            )
+              throw Error('Invalid webhook event.');
+            const record = (issue) => {
+              const recentSkips = [...(delivery.recentSkips || []).filter((row) => row.seq !== issue.seq), issue].slice(
+                -20,
+              );
+              update({ lastSkipped: issue, recentSkips });
+            };
+            let skipped;
+            try {
+              skipped = await hookWake(dir, id, binding.base, event, api, signal, active, update);
+            } catch (error) {
+              if (active()) record(hookSkip(event.payload?.authorizedTask ?? event.seq, 'verification_failed'));
+              throw error;
+            }
+            if (!active()) break;
+            if (skipped) {
+              record(skipped);
+              if (skipped.reason === 'intake_syncing') throw Error('Task intake is syncing.');
+            }
+            update({ cursor: event.seq });
             continue;
           }
           if (event.type==='room_updated' && event.roomId===session.roomId && event.payload?.memberId===id &&
@@ -7301,6 +7760,12 @@ export async function run(args, env, home, base = hosted, input = process.stdin)
     const installed = localRelease(dir, id);
     if (installed.damaged && action !== 'pause' && action !== 'status') throw Error('Damaged local release.');
     if (installed.script !== client) return (await releaseModule(installed)).run(args, env, home, base, input);
+  }
+  if (action === 'webhook-setup' || action === 'webhook-local') {
+    checkAccess(sessionId.test(id), 'invalid_member');
+    return action === 'webhook-setup'
+      ? hookSetup(dir, id, base, rest, input)
+      : hookLocalConfirm(dir, id, base, env, rest, input);
   }
   if (['webhook-read', 'webhook-reply', 'webhook-poll', 'webhook-task'].includes(action)) {
     checkAccess(sessionId.test(id), 'invalid_member');

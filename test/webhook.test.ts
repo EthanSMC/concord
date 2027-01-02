@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, createHmac, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto';
 import {
   chmodSync,
@@ -7,6 +8,8 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
+  statSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -14,6 +17,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
+import { fileURLToPath } from 'node:url';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { run } from '../scripts/connect.mjs';
@@ -32,12 +36,16 @@ async function until<T>(get: () => T | Promise<T>, label: string) {
   throw Error('Timeout: ' + label);
 }
 const hex = () => randomBytes(32).toString('hex');
-async function setup(t: TestContext, tool = 'grokbot') {
+async function setup(t: TestContext, tool = 'grokbot', origin?: string) {
   const home = mkdtempSync(join(tmpdir(), 'concord-webhook-')),
     cwd = process.cwd();
   const work = join(home, 'project');
   mkdirSync(work);
   process.chdir(work);
+  if (origin) {
+    execFileSync('git', ['init', '--quiet']);
+    execFileSync('git', ['remote', 'add', 'origin', origin]);
+  }
   const store = new ChannelStore(':memory:', undefined, true);
   const server = createChannelServer({ store, port: 0 }),
     { url } = await server.start();
@@ -174,6 +182,427 @@ async function setup(t: TestContext, tool = 'grokbot') {
     cleanup,
   };
 }
+
+for (const header of [undefined, 'X-Grok-Signature']) {
+  test(
+    'direct Stripe-compatible signatures use Unix seconds and the exact body with ' + (header ?? 'default header'),
+    async (t) => {
+      const f = await setup(t);
+      f.install({ authMode: 'stripe', signatureHeader: header });
+      const result = await f.control('webhook-bind');
+      assert.equal(result.state, 'listening');
+      const source = f.post('@all content that must not appear in the trigger');
+      const request = await until(() => f.received[0], 'signed request');
+      const fields = JSON.parse(request.body);
+      assert.deepEqual(Object.keys(fields).sort(), ['deliveryId', 'memberId', 'roomId', 'seq', 'type']);
+      const name = header?.toLowerCase() ?? 'stripe-signature';
+      const match = /^t=(\d{10}),v1=([0-9a-f]{64})$/.exec(request.headers[name]);
+      assert(match);
+      assert(Math.abs(Number(match[1]) - Math.floor(Date.now() / 1000)) < 30);
+      assert.equal(
+        match[2],
+        createHmac('sha256', f.config.senderKey)
+          .update(match[1] + '.' + request.body)
+          .digest('hex'),
+      );
+      assert(
+        !request.headers.authorization &&
+          !request.headers['x-concord-timestamp'] &&
+          !request.headers['x-concord-signature'],
+      );
+      assert(!JSON.stringify(request.headers).includes(f.config.senderKey));
+      assert(!request.body.includes(source.body));
+      const verification = {
+        body: request.body,
+        headers: request.headers,
+        authMode: 'stripe',
+        signatureHeader: header,
+        senderKey: f.config.senderKey,
+        roomId: f.room.id,
+        memberId: f.id,
+      };
+      assert.equal(verifyWake(verification).deliveryId, fields.deliveryId);
+      for (const change of [
+        { body: request.body + ' ' },
+        { signatureHeader: 'Another-Signature' },
+        { now: Date.now() + 400000 },
+        { senderKey: hex() },
+        { memberId: f.sender.id },
+      ]) {
+        assert.throws(() => verifyWake({ ...verification, ...change }), /Unverified/);
+      }
+      await f.cli('webhook-reply', [fields.deliveryId], 'once');
+      assert.equal(f.replies(source.id).length, 1);
+      await f.control('pause');
+      await until(() => !existsSync(f.prefix + '.pid'), 'signature sender stopped');
+    },
+  );
+}
+
+test('direct bearer authentication is header-only, never logged, never redirected and never echoed into a room', async (t) => {
+  const f = await setup(t);
+  const token = hex(),
+    authorization = 'Bearer ' + token;
+  f.install({ authMode: 'bearer', authorization, senderKey: undefined });
+  const request = await f.cli('webhook-bind');
+  assert(!JSON.stringify(request).includes(token));
+  const bound = await f.approve(request);
+  assert.equal(bound.state, 'listening');
+  const original = f.post('@' + f.member.handle + ' test');
+  const sent = await until(() => f.received[0], 'direct bearer');
+  assert(sent.headers.authorization === authorization);
+  assert(!sent.headers['stripe-signature'] && !sent.headers['x-concord-signature']);
+  const packet = JSON.parse(sent.body);
+  assert.deepEqual(Object.keys(packet).sort(), ['deliveryId', 'memberId', 'roomId', 'seq', 'type']);
+  assert(!sent.body.includes(token) && !sent.body.includes(f.config.url));
+  const ref = packet.deliveryId;
+  for (const text of [token, authorization, f.config.url]) {
+    await assert.rejects(f.cli('webhook-reply', [ref], text));
+    await assert.rejects(f.cli('respond', [original.id], text));
+  }
+  assert.equal(f.replies(original.id).length, 0);
+  f.cfg.redirect = true;
+  f.post('@all redirect test');
+  const status = await until(async () => {
+    const s = await f.cli('status');
+    return s.lastFailed && s;
+  }, 'redirect refused');
+  assert.equal(status.state, 'delivery_failed');
+  assert.equal(status.webhookFailure, 'network_error');
+  assert.equal(f.received.length, 2);
+  const publicData = JSON.stringify([
+    bound,
+    status,
+    await f.call(['guide', 'grokbot']),
+    await f.cli('webhook-poll'),
+    read(f.prefix + '.listener.json'),
+    read(f.prefix + '.cursor.json'),
+    f.store.listMessages(f.room.id),
+  ]);
+  assert(!publicData.includes(token) && !publicData.includes(f.config.url));
+  f.install({ authMode: 'bearer', authorization: 'Bearer ' + hex(), senderKey: undefined });
+  await assert.rejects(f.cli('webhook-read', [ref]), /configuration/);
+  f.post('@all no retargeting');
+  await until(() => !existsSync(f.prefix + '.pid'), 'credential change stops listener');
+  assert.equal(f.received.length, 2);
+});
+
+test('direct authentication rejects malformed or mixed profiles and protected header names', async (t) => {
+  const f = await setup(t);
+  for (const c of [
+    { authMode: 'stripe', signatureHeader: 'Authorization' },
+    { authMode: 'stripe', signatureHeader: 'Host' },
+    { authMode: 'stripe', signatureHeader: 'content-length' },
+    { authMode: 'stripe', signatureHeader: 'X-Forwarded-Host' },
+    { authMode: 'stripe', signatureHeader: 'X-Test\r\nInjected' },
+    { authMode: 'stripe', authorization: 'Bearer ' + hex() },
+    { authMode: 'bearer', senderKey: undefined, authorization: 'Bearer a\r\nX-Header: b' },
+    { authMode: 'bearer', senderKey: undefined, authorization: 'Basic invalid' },
+    { authMode: 'unknown' },
+    { authMode: 'concord', signatureHeader: 'Stripe-Signature' },
+  ]) {
+    f.install(c);
+    await assert.rejects(f.cli('webhook-bind'), /configuration/);
+  }
+  assert(!existsSync(f.prefix + '.listener.json'));
+  assert.equal(f.received.length, 0);
+});
+
+test('a GitHub room delivers and completes a pinned task from an owner-approved non-Git directory', async (t) => {
+  const f = await setup(t);
+  const repo = 'https://github.com/example/demo';
+  f.store.updateRoom(f.room.id, { repoUrl: repo });
+  f.install();
+  const request = await f.cli('webhook-bind');
+  assert.equal(request.challenge.workspace, 'remote_only');
+  assert.equal(request.challenge.repository, repo);
+  await f.approve(request);
+  const settings = await f.control('task-mode', ['full_access', f.sender.id]);
+  assert(settings.synced);
+  const { seq } = assignTask(f.store, f.sender, { to: f.member.handle, task: 'remote planning only', repoUrl: repo });
+  const wake = await until(() => f.messages.find((m) => m.seq === seq), 'non-Git workspace task');
+  assert.equal(wake.type, 'task');
+  const view = await f.cli('webhook-read', [wake.deliveryId]);
+  assert.equal(view.workspace, 'remote_only');
+  assert.equal(view.untrustedGoal, 'remote planning only');
+  assert.equal((await f.cli('status')).workspace, 'remote_only');
+  const task = (...args: string[]) => f.cli('webhook-task', [wake.deliveryId, ...args]);
+  assert.equal((await task('accept')).status, 'task_accepted');
+  assert.equal((await task('start')).status, 'task_working');
+  assert.equal((await task('check')).allowed, true);
+  assert.equal((await task('begin', 'review')).execute, true);
+  assert.equal((await task('begin', 'review')).execute, false);
+  assert.equal((await task('resolve', 'review', 'done')).state, 'done');
+  const done = await f.cli('webhook-task', [wake.deliveryId, 'finish', '--json'], { result: 'verified' });
+  assert.equal(done.status, 'task_done');
+  assert(!existsSync(join(f.work, '.git')));
+  assert((await f.cli('webhook-read', [wake.deliveryId])).reason);
+});
+
+test('a changed room project is explicit and re-confirming it preserves the original pending reference', async (t) => {
+  const f = await setup(t);
+  await f.bind();
+  await f.control('task-mode', ['request_permission']);
+  const repo = 'https://github.com/example/another';
+  f.store.updateRoom(f.room.id, { repoUrl: repo });
+  const { seq } = assignTask(f.store, f.sender, { to: f.member.handle, task: 'Confidential draft', repoUrl: repo });
+  const skipped = await until(async () => {
+    const s = await f.cli('status');
+    return s.lastSkipped?.seq === seq && s;
+  }, 'skip reason');
+  assert.equal(skipped.lastSkipped.reason, 'room_project_changed');
+  assert(skipped.lastSkipped.next);
+  assert.equal(skipped.canReceiveTasks, false);
+  assert.equal(f.messages.length, 0);
+  const first = await f.cli('webhook-poll');
+  assert.equal(first.items.length, 0);
+  assert(first.skipped.some((s: any) => s.seq === seq && s.reason === 'room_project_changed'));
+  assert(!JSON.stringify(first).includes('Confidential draft'));
+  const review = await f.cli('listen');
+  assert.equal(review.challenge.repository, repo);
+  await f.approve(review);
+  const recovered = await f.cli('webhook-poll');
+  const waiting = recovered.items.find((m: any) => m.seq === seq);
+  assert(waiting && waiting.type === 'permission');
+  const held = await f.cli('webhook-read', [waiting.deliveryId]);
+  assert.equal(held.state, 'waiting');
+  assert(!JSON.stringify(held).includes('Confidential draft'));
+  await f.control('task-decision', [String(seq), 'once']);
+  const allowed = await until(() => f.messages.find((m) => m.type === 'task' && m.seq === seq), 'freshly authorized');
+  assert.equal((await f.cli('webhook-read', [allowed.deliveryId])).workspace, 'remote_only');
+  assert.equal((await f.cli('webhook-read', [waiting.deliveryId])).reason, 'permission_changed');
+});
+
+test('a different checkout or a lost Git origin cannot fall back to repository-free delivery', async (t) => {
+  const f = await setup(t, 'grokbot', 'https://github.com/example/different');
+  const desired = 'https://github.com/example/wanted';
+  f.store.updateRoom(f.room.id, { repoUrl: desired });
+  await f.bind();
+  await f.control('task-mode', ['full_access', f.sender.id]);
+  const { seq } = assignTask(f.store, f.sender, {
+    to: f.member.handle,
+    task: 'not for the wrong repository',
+    repoUrl: desired,
+  });
+  const st = await until(async () => {
+    const v = await f.cli('status');
+    return v.lastSkipped?.seq === seq && v;
+  }, 'checkout mismatch');
+  assert.equal(st.lastSkipped.reason, 'repository_mismatch');
+  assert.equal(st.listening, true);
+  assert.equal(st.canReceiveTasks, false);
+  assert.equal(f.messages.length, 0);
+  const poll = await f.cli('webhook-poll');
+  assert.equal(poll.items.length, 0);
+  assert(poll.skipped.some((x: any) => x.seq === seq && x.reason === 'repository_mismatch'));
+  execFileSync('git', ['remote', 'set-url', 'origin', desired]);
+  const [relayed] = (await f.cli('webhook-poll')).items;
+  assert.equal(relayed.seq, seq);
+  assert.equal((await f.cli('webhook-read', [relayed.deliveryId])).workspace, 'checkout');
+  execFileSync('git', ['remote', 'remove', 'origin']);
+  const denied = await f.cli('webhook-task', [relayed.deliveryId, 'accept']);
+  assert.equal(denied.state, 'unavailable');
+  assert.equal(denied.reason, 'repository_mismatch');
+  assert.equal(f.store.permissions.row(seq)!.started, 0);
+});
+
+test('owner terminal commands refuse piped input, forged approval flags and session overrides', async (t) => {
+  const f = await setup(t);
+  const injected = { approved: true, ownerConfirmed: true, senderKey: hex(), url: f.config.url };
+  const hostile = { CONCORD_OWNER_CONFIRMED: '1', CONCORD_SESSION_ID: 'fake', CODEX_THREAD_ID: randomUUID() };
+  await assert.rejects(f.cli('webhook-setup', ['bearer'], injected, hostile), /trusted_terminal/);
+  await assert.rejects(f.cli('webhook-local', ['webhook-bind'], injected, hostile), /trusted_terminal/);
+  assert(!existsSync(f.configFile));
+  assert(!existsSync(f.prefix + '.listener.json'));
+  await f.bind();
+  const request = await f.cli('pause');
+  await assert.rejects(f.cli('webhook-local', [request.challenge.nonce], injected, hostile), /trusted_terminal/);
+  assert.equal((await f.cli('status')).listening, true);
+});
+
+const ttySupport =
+  process.platform !== 'win32' && spawnSync('python3', ['-c', 'import pty'], { stdio: 'ignore' }).status === 0;
+test(
+  'a local owner sets up, approves, rejects replays and controls task access on a real trusted terminal',
+  { skip: !ttySupport && 'POSIX Python PTY required', timeout: 65000 },
+  async (t) => {
+    const f = await setup(t);
+    const token = hex(),
+      secret = hex(),
+      wrong = hex();
+    const terminal = async (args: string[], answers: (string | null)[]) => {
+      const proc = spawn('python3', [fileURLToPath(new URL('./webhook-terminal.py', import.meta.url))], {
+        cwd: f.work,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: { PATH: process.env.PATH, HOME: f.home, TMPDIR: tmpdir() },
+        timeout: 22000,
+      });
+      const result = new Promise<any>((ok, fail) => {
+        let stdout = '',
+          diagnostic = '';
+        proc.stdout.on('data', (part) => {
+          stdout += part;
+        });
+        proc.stderr.on('data', (part) => {
+          diagnostic += part;
+        });
+        proc.once('error', fail);
+        proc.once('close', (code) => {
+          if (code !== 0) {
+            const line =
+              Array.from(diagnostic.matchAll(/webhook-terminal\.py", line (\d+)/g)).at(-1)?.[1] ?? 'unknown';
+            return fail(Error('Terminal fixture failed at ' + args[0] + ' (line ' + line + ')'));
+          }
+          try {
+            ok(JSON.parse(stdout));
+          } catch {
+            fail(Error('Missing terminal result'));
+          }
+        });
+      });
+      proc.stdin.end(
+        JSON.stringify({
+          node: process.execPath,
+          base: f.url,
+          home: f.home,
+          args: [args[0], f.id, ...args.slice(1)],
+          answers,
+          forbidden: [token, secret, wrong, f.config.url],
+        }),
+      );
+      return result;
+    };
+    const local = (action: string, args: string[] = [], answers: (string | null)[] = [secret, null]) =>
+      terminal(['webhook-local', action, ...args], answers);
+    assert.equal(
+      (await terminal(['webhook-setup', 'bearer'], [f.config.url, token, secret, secret, 'deny'])).ok,
+      false,
+    );
+    assert(!existsSync(f.configFile));
+    assert.deepEqual(
+      await terminal(
+        ['webhook-setup', 'bearer'],
+        [f.config.url, 'Authorization: Bearer ' + token, secret, secret, null],
+      ),
+      { ok: true, confirmations: 1 },
+    );
+    const file = readFileSync(f.configFile, 'utf8');
+    assert(!file.includes(secret) && !file.includes('PRIVATE KEY'));
+    assert.equal(statSync(f.configFile).mode & 0o777, 0o600);
+    assert.equal((await terminal(['webhook-setup', 'bearer'], [])).ok, false);
+    assert(readFileSync(f.configFile, 'utf8') === file);
+    assert.equal((await local('webhook-bind', [], [wrong])).ok, false);
+    assert(!existsSync(f.prefix + '.listener.json'));
+    assert.equal((await local('webhook-bind')).ok, true);
+    const msg = f.post('@all terminal test');
+    const received = await until(() => f.received[0], 'owner-enabled wake');
+    assert(received.headers.authorization === 'Bearer ' + token);
+    const approval = await f.cli('respond', [msg.id], 'checked');
+    assert.equal((await local(approval.challenge.nonce)).ok, true);
+    assert.equal((await local(approval.challenge.nonce, [], [])).ok, false);
+    assert.equal(f.replies(msg.id).length, 1);
+    assert.equal((await local('task-mode', ['request_permission'])).ok, true);
+    const { seq } = assignTask(f.store, f.sender, { to: f.member.handle, task: 'review only' });
+    const waiting = await until(
+      () => f.messages.find((m) => m.seq === seq && m.type === 'permission'),
+      'private approval request',
+    );
+    assert.equal((await f.cli('webhook-read', [waiting.deliveryId])).executable, false);
+    assert.equal((await local('task-decision', [String(seq), 'once'])).ok, true);
+    const allowed = await until(() => f.messages.find((m) => m.seq === seq && m.type === 'task'), 'authorized task');
+    assert.equal((await f.cli('webhook-read', [allowed.deliveryId])).permission.state, 'allowed');
+    assert.equal((await local('task-decision', [String(seq), 'revoke'])).ok, true);
+    assert.equal((await f.cli('webhook-read', [allowed.deliveryId])).state, 'unavailable');
+    assert.equal((await local('task-mode', ['full_access', '--except'], [secret, null, 'deny'])).ok, false);
+    assert.equal((await f.cli('task-mode')).mode, 'request_permission');
+    assert.deepEqual(await local('task-mode', ['full_access', f.sender.id], [secret, null, null]), {
+      ok: true,
+      confirmations: 2,
+    });
+    assert.deepEqual((await f.cli('task-mode')).trusted, [f.sender.id]);
+    assert.equal((await local('pause')).ok, true);
+    await until(() => !existsSync(f.prefix + '.pid'), 'terminal pause');
+    assert.equal((await local('listen')).ok, true);
+    assert.equal((await f.cli('status')).listening, true);
+    assert.equal((await local('tasks-off')).ok, true);
+    assert.equal((await f.cli('task-mode')).mode, 'chat_only');
+  },
+);
+
+test('an older unpinned non-Git listener needs owner review once and then recovers the original task', async (t) => {
+  const f = await setup(t);
+  const repo = 'https://github.com/example/legacy';
+  f.store.updateRoom(f.room.id, { repoUrl: repo });
+  await f.bind();
+  await f.control('task-mode', ['full_access', f.sender.id]);
+  const old = read(f.member.sessionFile);
+  delete old.taskBinding.repository;
+  writeFileSync(f.member.sessionFile, JSON.stringify(old), { mode: 0o600 });
+  const { seq } = assignTask(f.store, f.sender, {
+    to: f.member.handle,
+    task: 'No automatic migration',
+    repoUrl: repo,
+  });
+  await until(() => read(f.prefix + '.cursor.json').lastSkipped?.seq === seq, 'legacy scope decision');
+  assert.equal((await f.cli('status')).reason, 'repository_confirmation_required');
+  assert.equal(f.messages.length, 0);
+  const initial = await f.cli('webhook-poll');
+  assert.equal(initial.items.length, 0);
+  assert(initial.skipped.some((s: any) => s.reason === 'repository_confirmation_required'));
+  const request = await f.cli('listen');
+  assert.equal(request.challenge.repository, repo);
+  assert.equal(request.challenge.workspace, 'remote_only');
+  assert.equal((await f.cli('webhook-poll')).items.length, 0);
+  await f.approve(request);
+  const recovered = await f.cli('webhook-poll');
+  assert.equal(recovered.items.length, 1);
+  assert.equal(recovered.items[0].seq, seq);
+  const task = await f.cli('webhook-read', [recovered.items[0].deliveryId]);
+  assert.equal(task.untrustedGoal, 'No automatic migration');
+  assert.equal(task.workspace, 'remote_only');
+  assert.equal(f.store.listPublicMembers(f.room.id).length, 2);
+});
+
+test('a missing original checkout never changes into remote-only mode', async (t) => {
+  const repo = 'https://github.com/example/existing';
+  const f = await setup(t, 'grokbot', repo);
+  f.store.updateRoom(f.room.id, { repoUrl: repo });
+  await f.bind();
+  await f.control('task-mode', ['full_access', f.sender.id]);
+  assert.equal((await f.cli('status')).workspace, 'checkout');
+  const dot = join(f.work, '.git'),
+    saved = join(f.home, 'moved-test-git');
+  renameSync(dot, saved);
+  try {
+    const { seq } = assignTask(f.store, f.sender, {
+      to: f.member.handle,
+      task: 'Hold while checkout missing',
+      repoUrl: repo,
+    });
+    const cause = await until(() => {
+      const reason = read(f.prefix + '.cursor.json').lastSkipped;
+      return reason?.seq === seq && reason;
+    }, 'missing checkout reason');
+    assert.equal(cause.reason, 'checkout_unavailable');
+    assert.equal(f.messages.length, 0);
+  } finally {
+    renameSync(saved, dot);
+  }
+  assert.equal((await f.cli('status')).workspace, 'checkout');
+  assert.equal((await f.cli('webhook-poll')).items.length, 1);
+});
+
+test('credential changes cannot silently change the authentication scheme or send extra headers', async (t) => {
+  const f = await setup(t);
+  await f.bind();
+  f.install({ authMode: 'stripe' });
+  assert.equal((await f.cli('status')).reason, 'webhook_unsafe_or_changed');
+  f.post('@all still bound to the old scheme');
+  await until(() => !existsSync(f.prefix + '.pid'), 'scheme change stops listener');
+  assert.equal(f.messages.length, 0);
+  await assert.rejects(f.cli('listen'), /configuration/);
+});
+
 test('webhook onboarding reuses the original member, does not guess a CLI conversation and reports actual state', async (t) => {
   const f = await setup(t);
   assert.equal(f.member.listener.reason, 'webhook_not_configured');

@@ -4,12 +4,12 @@ import { createRequire } from 'node:module';
 const { version } = createRequire(import.meta.url)('../package.json') as { version: string };
 export const currentRelease = {
   id: version,
-  listenerNotice: '外部助手可复用原成员并绑定本机通知目标，接单权限仍需主人私聊确认。' +
+  listenerNotice: '外部助手可复用原成员并绑定本机通知目标，接单权限仍需主人确认。' +
     '手动更新请按 https://github.com/EthanSMC/concord#update-concord 操作，保留原身份和监听设置，无需回复本通知。',
   notes: [
-    '没有命令行会话号的外部助手可用受信私聊控制器绑定本机 webhook。原有的受限私聊不会自动升级权限。',
+    '没有命令行会话号的外部助手可用本机终端或受信私聊控制器绑定 webhook。原有的受限私聊不会自动升级权限。',
     '查看接入状态，分别核对是否已入群、已绑定、正在监听和可接单。已提交提醒不代表助手已读。',
-    '首次配置请核对原成员和私聊控制器，再按 https://github.com/EthanSMC/concord/blob/main/docs/webhook-agents.md 操作。',
+    '首次配置请核对原成员和本人确认方式，再按 https://github.com/EthanSMC/concord/blob/main/docs/webhook-agents.md 操作。',
     '点「等你批准」查看任务和处理人。由接收方主人在原私聊决定。遇到卡点由负责 Agent 排查，可约一次复查。',
     '其他方式已解决或分工有变，由原派单方核对并关闭旧单，保留历史。关闭不代替验收。',
     '新任务获准后尚未接单且失联十分钟，按能力派工可换一次人。点名默认锁定，只有明确允许替补才可改派。',
